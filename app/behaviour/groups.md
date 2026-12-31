@@ -1,0 +1,334 @@
+# Groups and sessions
+
+Status: first draft, needs a second reader. Not yet run against the old app.
+Deleting, leaving and coming back are in deletes.md (DEL-060 to DEL-066). How names, archive and members reach your own devices is in sync.md. Folders, sorting and search are in the part on the chat list.
+
+A group is a chat with several members and one admin. A session is the same thing for work with a phantom: it starts with one contact, takes its name from the first message and has its own folder. Everything here holds for both, unless it says otherwise. There is no server that keeps the member list: every member has a copy, and the admin's changes are sent to each of them, encrypted.
+
+## Making a group
+
+### GRP-001 A new group is there at once, for everyone
+Choose the members, give a name, and the chat opens. It is in the list of every member before anyone writes, also after a restart, and with the right name. Every member can write in it at once.
+- Bug: groups stayed invisible until the first message, or needed a reload.
+- Test: make a group with two others. All three see it within seconds, without a message. Restart all: still there.
+- Sources: P12, C796df94, C2fc2068, Cfadd6ea, Cbf761be, T:phantomchat/group-inject-create-dialog, T:phantomchat/group-create-row-order, T:fuzz/postconditions/groups
+
+### GRP-002 The plus button does what the folder is about
+In Groups it opens the list to choose members. In Sessions it starts a session (GRP-020). Everywhere else it opens the contacts.
+- Bug: the old menu opened out of view, so the button looked dead.
+- Test: press plus in each folder, on a wide and a narrow window.
+- Sources: P282
+
+### GRP-003 A wrong member key stops everything before it starts
+If one key is not valid, no group is made and nobody is added. The person sees an error.
+- Bug: a group stayed behind on the maker's device that nobody else ever got.
+- Test: make a group and add a member with a damaged key, and with one that only looks right. Nothing has changed on any device.
+- Sources: C89d602a, T:phantomchat/group-ui-integration
+
+### GRP-004 Two groups are never mixed up
+Every group has its own id, made from the admin's key and a random part. Any number of groups by the same admin stay separate, and all members use the same id.
+- Bug: the second group of one admin could not be saved.
+- Test: make twenty groups with one account. All have their own chat, on every member's device.
+- Sources: P189, T:phantomchat/group-peer-id-binding, T:phantomchat/group-display, T:phantomchat/group-store, T:fuzz/invariants/groups
+
+### GRP-005 The marker for "group made" is not a message
+It gives an empty chat its place in the list. It is never sent, never shown as an empty bubble, and always comes before the first message, also when both have the same second.
+- Bug: a new session showed an empty bubble with ticks. The list kept saying "created the group" after the first message.
+- Test: open a new session: no bubble. Send a message right away and restart: the list shows that message, and there is one bubble.
+- Sources: P387, I388, T:phantomchat/group-create-row-order, T:e2e/e2e-empty-session
+
+## Messages in a group
+
+### GRP-010 A message reaches every member and your other devices
+It shows once for each. Your own message is at the right on all your devices, now and after a restart.
+- Bug: messages were stored but not shown, or your own moved to the left after a restart.
+- Test: with three members, of which one with two devices, send from each. Everyone sees each message once, on the right side. Restart and check again.
+- Sources: Cfadd6ea, C5127104, C4249d1f, F:dbe8fdd2, F:79c70e73, T:phantomchat/group-chat-api, T:phantomchat/group-crypto, T:e2e/e2e-groups-bilateral, T:e2e/e2e-groups-ui-attribution
+
+### GRP-011 You always see who wrote it
+Each message has its writer's name and picture, live and after a restart, in the chat and in the list. It never shows the group as writer, and never "Deleted Account" for a member who is not your contact. Such a member gets a short name made from the key until the real name is known.
+- Bug: names disappeared after a restart, and own messages got the name of the group.
+- Test: let a member you do not know write. The name is right in the chat and the list. Restart: the same, for your own messages too.
+- Sources: C499a1da, Cfca4cc1, I389, F:ee66f7ae, T:phantomchat/group-sender-attribution, T:e2e/e2e-groups-ui-attribution
+
+### GRP-012 Someone you only know from a group is not a contact
+Members do not appear in your contacts or in the list for a new chat until you add them. A group or session is never a contact.
+- Bug: group members and even whole groups showed up in the list of contacts.
+- Test: join a group with strangers. The contacts are unchanged. Add one: now that one is there, once.
+- Sources: P307, T:phantomchat/session-class-stability
+
+### GRP-013 Only members count
+A message from someone who is not in the group is not shown, stored or counted. The same goes for people who left or were removed. You cannot write in a group you are no longer in.
+- Bug: a removed member could go on writing.
+- Test: remove a member and let an old copy of that app send a text, a file and a reaction. Nobody sees them.
+- Sources: C89d602a, T:phantomchat/group-chat-api
+
+### GRP-014 A photo, file or voice note from a member shows at once
+It appears with its picture or player in the open chat, with the right sender and caption, and stays after a restart. Your own is at the bottom, in view, once.
+- Bug: a voice note stayed away until you left the chat and came back, or was placed above the older messages.
+- Test: with the chat open on both sides, send a photo, a file and a voice note each way, also two within a second. All show at the bottom and play. Restart twice and check again.
+- Sources: P383, P401, P408, I382, I397, I402, I421, T:phantomchat/group-incoming-media-projection, T:e2e/e2e-group-voice-live, T:e2e/e2e-group-voice-refresh
+
+### GRP-015 Everyone sees a reaction
+Any member can react to any message, and all members and your own devices see it. The same reaction arriving again counts once.
+- Bug: only the writer of the message was told, and not even that one could find it.
+- Test: with three members, B reacts to a message from A. C sees it too, live and after a restart. Send it twice: it counts once.
+- Sources: C148cba4, C89d602a, T:phantomchat/group-reactions-apply, T:phantomchat/group-reactions-wiring
+
+### GRP-016 "Is typing" shows in the group, with the name
+It appears in that group or session and not in the direct chat with that person. Several people are named together.
+- Bug: it showed in the wrong chat, or not at all in a session.
+- Test: let two members type in a group, and a phantom work in a session. The names show there, and the direct chats show nothing.
+- Sources: T:phantomchat/typing-receive, T:phantomchat/typing-relay-dispatch
+
+### GRP-017 Messages sent in the same second keep their order
+All members see them in the order in which they were sent by one person.
+- Bug: messages sent quickly after each other showed in a different order. In the old app this was seen for groups and not looked into.
+- Test: send ten messages within a second. The order is right on every device, also after a restart.
+- Sources: I402
+
+### GRP-018 The number of members is right
+Under the name you see how many members there are. It changes with every add, removal and leave. A group you are no longer in says so.
+- Bug: it said "1 member" for every group, and an old link to a group you left gave an error.
+- Test: add and remove members and compare on all devices. Open an old link to a group you left.
+- Sources: F:e8327b23, T:phantomchat/group-ui-integration
+
+## Sessions
+
+### GRP-020 Plus starts a session in as few steps as possible
+With no contacts you go to "New contact", and that contact becomes the session. With one contact the session opens directly. With more you choose one. Choosing a contact always starts a session, also when the direct chat with that contact is open.
+- Bug: the first press opened a direct chat, and choosing the contact of the open chat opened the edit pane.
+- Test: do it with zero, one and three contacts, and with the direct chat open. Each gives one new session.
+- Sources: P292, P460, T:phantomchat/session-plus, T:phantomchat/session-pick-hook, T:e2e/e2e-sessions-plus
+
+### GRP-021 Phantoms in your sessions can be chosen too
+If you have sessions but no direct chats, plus offers the phantoms from those sessions.
+- Bug: still open in the old app. It asks for a new contact, although you are already working with several phantoms.
+- Test: use an account with two sessions and no direct chat. Press plus: both phantoms can be chosen.
+- Sources: I531
+
+### GRP-022 A session takes its name from the first words you send
+It starts as "New session". The first text, or the caption of a first file, becomes the name: the first 128 characters on one line, without dots at the end. A file without a caption changes nothing; the next text does. This happens once, and never for a group.
+- Bug: a session that began with a file was called "New session" for ever.
+- Test: start with a text, a long text with line breaks, a file with a caption and a file without one followed by a text. Send a second text: the name stays.
+- Sources: P359, P384, P474, T:phantomchat/session-peer-class, T:phantomchat/group-chat-api
+
+### GRP-023 A name a person chose always wins
+An automatic name never replaces it, also when both happen at the same moment or an old message is received again.
+- Bug: seconds after a rename, or after a restart, the automatic name was back, on all devices.
+- Test: send the first text and rename within two seconds. Restart, and sign in on a second device. Your name stays.
+- Sources: P360, I365, T:phantomchat/group-name-revert-replay, T:phantomchat/group-request-title-race
+
+### GRP-024 Start a session from selected text
+Select text in a chat and choose "Open New Session". You choose the contact, and the text is in the new session's message box with its line breaks. It is not sent. On a phone the list comes forward first. The chat you came from stays open behind it if you stop.
+- Bug: the text was lost while the chat opened, or the menu seemed to do nothing on a phone.
+- Test: do it on a wide window and a phone, choose a contact, and restart before sending: the text is still there. Do it again and cancel.
+- Sources: P400, T:phantomchat/session-from-selection, T:phantomchat/session-column-reveal
+
+### GRP-025 A session is always a session
+It is in Sessions on every device and never in Groups or Chats, whatever version made or synced it. If a device has it in the wrong place, it moves by itself and keeps its history, unread number, pin and archive.
+- Bug: sessions jumped between the two folders, or disappeared until a reload.
+- Test: sync a session from an old version that did not mark it as one. It is in Sessions, with its history and pin. Make the move fail halfway: nothing is lost and it moves the next time.
+- Sources: P294, P307, I296, I297, I313, T:phantomchat/group-class-reconcile, T:phantomchat/group-relocate-carried-state, T:phantomchat/session-class-stability, T:phantomchat/session-dialog-moves, T:phantomchat/session-peer-class
+
+### GRP-026 The words say what it is
+In a session every menu, question and button says "session", and in a group "group". The edit pane itself just says "Name", "Members" and "Add Members".
+- Bug: sessions asked whether you wanted to delete the group.
+- Test: go through edit, leave, delete, make admin and remove member in both, in each language and after an update from an older version.
+- Sources: P462, T:phantomchat/session-wording-langpack, T:e2e/e2e-session-wording
+
+## The edit pane
+
+### GRP-030 One pane for name and members
+It opens from the menu, from the picture at the top, and by clicking the chat that is already open. The same click closes it. On a narrow window, where the list and the chat are not side by side, that click opens the chat. A click with Ctrl, Cmd or Shift, and a click on a search result, do what they always do.
+- Bug: a second, almost empty pane from the old design opened for some groups.
+- Test: open and close it in each way for a group and a session, and switch between two groups: the pane always shows the right one.
+- Sources: P137, P138, P302, P438, T:phantomchat/group-edit-sidebar
+
+### GRP-031 The check button is always there and means "done"
+It saves the name and the members, and closes the pane. Enter in the name does the same. With no changes it only closes. Pressing twice saves once. An empty name is never saved.
+- Bug: a pasted name could not be saved, because the button was waiting for a key press.
+- Test: paste a name and press the button at once; press Enter twice; clear the name and save; choose a word in Japanese with Enter (that must not save).
+- Sources: P302, P438, T:phantomchat/group-edit-pane, T:phantomchat/group-edit-sidebar
+
+### GRP-032 If saving fails, your changes are still there
+The person sees an error, the pane stays open with what was typed, and can be tried again. The member list never shows someone who was not really added.
+- Bug: the list showed members that nobody else had.
+- Test: let the second of three adds fail. The list shows what really happened, and a second try finishes the rest.
+- Sources: P138, T:phantomchat/group-edit-pane
+
+### GRP-033 A pasted name becomes plain text
+Bold, links and headings from a page or document are dropped and the text is kept.
+- Bug: saving did nothing and gave no error.
+- Test: paste bold text, a link and a heading, in the edit pane and when making a group. Save: the name is the plain text.
+- Sources: P510, T:e2e/e2e-group-name-paste-plain
+
+### GRP-034 Members see the pane without the admin's buttons
+Only the admin can change the name, add and remove members, make someone else admin and delete. Members see the list and "Leave". The admin does not see "Leave", because the group needs one.
+- Bug: the admin was not recognised after a restart and lost all buttons.
+- Test: open the pane as admin and as member, before and after a restart.
+- Sources: P138, P302, T:phantomchat/group-edit-pane
+
+## Members and admin
+
+### GRP-040 Adding several people quickly keeps them all
+Additions never remove anyone, in whatever order they arrive. A removal is always its own message.
+- Bug: of five people added in two seconds, two were left.
+- Test: add five within two seconds from the pane and through a phantom. All members have the same list. Deliver the messages in reverse order: the same.
+- Sources: P504, I503, T:phantomchat/group-add-member-convergence
+
+### GRP-041 Only the admin's changes count
+A new name, member list or admin from anyone else is ignored by every member.
+- Bug: anyone who knew the group's id could change the member list, and so read along.
+- Test: send each kind of change as a member, as a stranger and as the former admin. Nothing changes.
+- Sources: I281, P138, T:phantomchat/group-chat-api
+
+### GRP-042 A new member gets the group, whatever arrives first
+The invitation, the member list, a new name and the older messages can come in any order. What comes too early waits until the group is there.
+- Bug: a new member got nothing, or the group with its first name.
+- Test: deliver these messages in every order to a new member. The result is always the same: right name, right members, right messages.
+- Sources: P367, I376, T:phantomchat/group-history-backfill-cold-join, T:phantomchat/group-add-member-convergence
+
+### GRP-043 A new member sees the last part of the conversation
+The admin's app sends the newest messages to that person: up to 32 KB of text and at most 400 messages, with writer, time, answers and files. Messages of people who have left are not included. They come in without an unread number, a sound or a notification.
+- Bug: a new member saw an empty chat. An earlier limit cut off the newest messages and not the oldest.
+- Test: add someone to a group with 1,000 messages. The latest are there, in order, and count as read. A photo opens.
+- Sources: P367, T:phantomchat/group-history-backfill, T:phantomchat/group-history-backfill-api
+
+### GRP-044 Nobody can plant old messages
+Older messages are only accepted from the admin, only by the new member they are meant for, only if written by a member, and not with a date in the future. The receiver has its own limit.
+- Bug: any member could have made up messages in someone else's name.
+- Test: send such a packet as a member, to the wrong person, with a stranger as writer, with a future date and far too large. Nothing wrong appears.
+- Sources: P367, T:phantomchat/group-history-backfill, T:phantomchat/group-history-backfill-api
+
+### GRP-045 Removing and inviting again works, also after days offline
+What counts is when each was sent and not when it arrived. If they have the same second, the removal wins.
+- Bug: someone who had been offline missed the new invitation, and then the admin saw a member who had no group.
+- Test: remove and invite again while that person is offline, then deliver in every order. They are in the group.
+- Sources: I369, T:phantomchat/group-reinvite-ordering
+
+### GRP-046 The admin can hand over
+"Make Admin" asks first, then the other person is admin on every device. The new admin can do everything the old one could, and the old one cannot any more.
+- Bug: the button's message was understood by everyone but never sent.
+- Test: hand over, then let the new admin rename, add, remove and delete, and let the old one try. In the old app adding fails, see question 2.
+- Sources: P138, T:phantomchat/group-chat-api
+
+### GRP-047 A group always has an admin who is in it
+If an admin leaves in another way, every member's app chooses the same new one without asking.
+- Bug: the group kept an admin who was gone, and nobody could change it any more.
+- Test: let an old app leave as admin. All others show the same new admin.
+- Sources: Cc2ba660, T:fuzz/invariants/groups
+
+### GRP-048 A new name is the same everywhere
+It shows at once in the list, at the top and in the pane, for all members. An old name that arrives later is ignored. A name and a picture changed at about the same time are both kept.
+- Bug: other members kept seeing the old name, or a rename removed the new picture.
+- Test: rename twice within a minute and deliver in reverse order. Everyone has the last name, also after a restart.
+- Sources: P360, Ce3c1e89, I365, F:3f07bfd3, T:phantomchat/group-name-revert-replay
+
+### GRP-049 A wrong date cannot freeze a group
+A change with a date more than a minute in the future is ignored, so it cannot block all later ones.
+- Bug: one false message would have locked the member list for ever.
+- Test: send a member change dated next year. It does nothing, and a normal change after it works.
+- Sources: T:phantomchat/group-chat-api
+
+## Archive, pin and unread
+
+### GRP-060 Archive takes it away and makes it read-only
+It moves at once to the one archive that all chats share, on all your devices. New messages do not bring it back. You cannot write or send a file there, also not by dropping a file or trying again. Unarchive puts it back in its own folder.
+- Bug: it stayed in the list until you left the folder, and every new message put it back.
+- Test: archive a group and a session. They go at once. Let someone write: they stay in the archive. Drop a file on the chat: refused. Unarchive.
+- Sources: P292, P307, P318, T:phantomchat/archive-live-refresh, T:phantomchat/group-chat-api
+
+### GRP-061 Pin and "mark as unread" stay
+They are still there after a restart and on your other devices. Opening the chat removes the mark.
+- Bug: both were gone after a restart.
+- Test: pin one and mark one as unread, restart, look at a second device, then undo both.
+- Sources: P314, T:phantomchat/group-dialog-flags, T:e2e/e2e-group-menu-flags
+
+### GRP-062 Unpinned means back in its normal place
+The chat goes to where its last message puts it, not to the top. That is also right after a restart, and after pinning or unpinning in the archive.
+- Bug: the pin sign went away but the chat stayed at the top, or a pinned chat stood in the middle.
+- Test: pin, restart, unpin. Pin, archive, unpin there, unarchive. The place is right each time, and a new message lifts it.
+- Sources: P321, P335, I316, I332, T:phantomchat/group-pin-space-move, T:phantomchat/group-dialog-flags
+
+### GRP-063 The limit on pins also holds for groups and sessions
+At the limit the person is told so, and nothing changes. Unpinning always works.
+- Bug: groups and sessions could be pinned without end.
+- Test: pin up to the limit in Groups, Sessions and the archive, then one more.
+- Sources: I319, T:phantomchat/group-pin-space-move
+
+### GRP-064 Folders count what is really unread
+A new message lights the number on Sessions or Groups. It counts chats and not messages. Your own message, an open chat and older messages for a new member do not count. Reading clears both the chat and the folder.
+- Bug: a session showed unread while its folder did not.
+- Test: receive five messages in one session: the folder says 1. Read it: gone, also when messages come in at that moment.
+- Sources: P381, T:phantomchat/session-folder-unread, T:phantomchat/group-207-honest-dialog
+
+## Phantoms that ask for a change
+
+### GRP-070 A phantom can ask, your app decides
+A phantom in a group or session can ask to add a phantom, remove one (also itself) or change the name. Your app checks it and makes the change as admin, so other members see a normal change. The question and the answer never show as a message.
+- Bug: a phantom had no way to bring in help, and people had to do it by hand.
+- Test: let a phantom ask for each. It is done within seconds, the phantom hears the result, and no chat shows the request.
+- Sources: P509, P513, I483, D:GROUP-REQUESTS, T:phantomchat/group-requests
+
+### GRP-071 It only works for your own phantoms in your own groups
+The one asking must be a member and a Phantom or Provider contact of yours. You must be the admin, and the group must not be archived. Only Phantom and Provider contacts can be added or removed: never a person, a stranger or the admin.
+- Bug: Provider contacts were refused and then said they were set up as a person.
+- Test: try each forbidden case. Each is refused with a reason in words, and nothing changes. Try the allowed ones with a Phantom and a Provider.
+- Sources: P509, P540, D:GROUP-REQUESTS, T:phantomchat/group-requests
+
+### GRP-072 A phantom does not take away the name you chose
+On its own it can only rename a session that still has an automatic name, never a group. If you ask the phantom to rename, it may change any name, and that then counts as your choice. If you rename it while the request is on its way, yours stays.
+- Bug: a phantom's name could replace one a person had just typed.
+- Test: rename a session yourself and let the phantom try: refused. Ask it to: done. Then let it try again on its own: refused.
+- Sources: P509, P511, D:GROUP-REQUESTS, T:phantomchat/group-requests, T:phantomchat/group-request-title-race
+
+### GRP-073 A phantom can name another one by its name
+A name, an npub or a key works. If two contacts have that name, it is refused and the phantom is told why. A person is never found by name this way.
+- Bug: guessing could add the wrong one.
+- Test: ask with each form, with a name two contacts share, and with a person's name.
+- Sources: P509, D:GROUP-REQUESTS, T:phantomchat/group-requests
+
+### GRP-074 A request counts once and only now
+One older than two minutes is ignored. The same request is done once per device, and a second device of yours changes nothing more. Asking for what is already so answers "ok". If none of your devices is on, nobody answers.
+- Bug: relays send old messages again, so an old request could undo a later change.
+- Test: send a request twice, send one from an hour ago, and have two devices on. One change, no more.
+- Sources: P509, D:GROUP-REQUESTS, T:phantomchat/group-requests
+
+## Groups from older versions
+
+### GRP-080 An old group becomes a new one by itself, once
+Groups from before the admin's key was part of the id get a new id when the admin's app starts. Members keep the group, its history, name and members, and see one line saying that it was upgraded. Late messages for the old id arrive in the new group.
+- Bug: a group stood twice in the list, on every start.
+- Test: open an account with such a group on two devices of the admin at once. Everyone ends with one group and the full history. See question 7.
+- Sources: P195, P196, P197, T:phantomchat/group-chat-api
+
+### GRP-081 An upgrade cannot be used to steal a group or bring one back
+Only the admin of the old group can upgrade it. Someone who left or was removed does not get it back.
+- Bug: the new id made an earlier leave worthless.
+- Test: send a false upgrade from another account: ignored. Upgrade a group that someone had left: it stays away for that person.
+- Sources: P195, P196
+
+### GRP-082 The app cleans up rows without a group, and nothing else
+A row whose group is gone is removed, but only when the data was really read. If reading fails or a relay does not answer, nothing is removed.
+- Bug: dead groups came back in the list at every start; later, a failed read removed live ones.
+- Test: leave a row without a group: it goes. Make the group data unreadable, and separately take all relays away: every group stays.
+- Sources: P307, C4249d1f, T:phantomchat/group-ui-integration
+
+### GRP-083 A group has one history
+All its messages, its unread number and its last-read point belong together under one name in storage. Rows from an older version are moved there.
+- Bug: a group you had read was unread again after every restart.
+- Test: update an account with an old group. Read it and restart: still read, with every message there once.
+- Sources: R:agents-15, T:phantomchat/group-207-honest-dialog
+
+## Questions for the principal
+
+Found by reading today's code. Not yet proven with a running app.
+
+1. **Someone you remove from a group is not told.** The removal is only sent to the members who stay. The removed person keeps the group in the list and can go on writing, but nobody sees it. The app does understand such a message; it is just never sent to that person. Proposal: tell them, and the group goes away on their side.
+2. **After "Make Admin" the new admin probably cannot add anyone.** A new member's app only accepts an invitation from the person who made the group. The list then shows a member who never got the group. Proposal: include proof of the hand-over in the invitation.
+3. **What you do in a group while offline is lost after 30 seconds.** Messages, new names and member changes wait only that long for a connection, and there is no second try. Your own app shows them as sent. Direct messages do have a waiting list. Proposal: one waiting list for everything (MSG-020).
+4. **Ticks in a group mean nothing.** Members send no receipts for groups. After a restart your message can show two ticks although nobody read it. Proposal: one tick for "sent" and two when everyone has it, or no second tick at all in groups.
+5. **A reaction in a group cannot be taken back.** The old app has no message for it, so the others keep seeing it. A reaction from someone who is not a member is also accepted. Proposal: make both the same as in direct chats, members only.
+6. **A group has no picture of its own, and no description.** The pane for it was taken out on purpose, though both can still arrive from older versions. Proposal: leave them out of the new app.
+7. **Do we still need the upgrade of old groups (GRP-080 and GRP-081)?** It came in October and runs by itself when the admin opens the app, so most groups have had it. Proposal: leave it out of the new app, after checking that none of our own accounts still has an old group.
