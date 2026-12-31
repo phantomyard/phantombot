@@ -47,3 +47,6 @@ Read the repo-root AGENTS.md first; these rules add to it for `app/`.
     socket or reads the clock; times are arguments. Its tests also run in a
     browser, so a new test module there starts with the `wasm_bindgen_test`
     import its neighbours have (`guards/tests/engine_rules.rs`).
+12. **`chat-core/` decides, the platform does.** The new chat app's rules go
+    there, as pure as `chat-protocol/`, and it gets its random numbers handed in
+    too. Read `chat-core/README.md` before adding to it.

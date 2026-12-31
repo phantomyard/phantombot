@@ -309,6 +309,7 @@ jobs:
           set -euo pipefail
           cargo fmt --all -- --check
           cargo test --locked -p phantomyard-chat-protocol
+          cargo test --locked -p phantomyard-chat-core -p phantomyard-chat-native
           cargo test --locked -p phantomyard-engine --lib
       # A merge no longer builds the app, so a mistake in its own code has to
       # show here. In this job because `test` is a required check.
@@ -347,6 +348,7 @@ jobs:
           export PATH="$RUNNER_TEMP/$name:$PATH" CHROMEDRIVER="$CHROMEWEBDRIVER/chromedriver"
           rustup target add wasm32-unknown-unknown
           cargo test --locked -p phantomyard-chat-protocol --lib --target wasm32-unknown-unknown
+          cargo check --locked -p phantomyard-chat-core --target wasm32-unknown-unknown
 
   test-windows:
     needs: changes
