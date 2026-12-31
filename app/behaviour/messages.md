@@ -137,7 +137,7 @@ Opening a direct chat tells the other person what you have read. With the settin
 The app listens for everything addressed to you from the start. Opening a chat does not restart the connection.
 - Bug: only the open chat got messages, and switching chats cut the connection.
 - Test: with chat A open, send to B's chat and switch quickly between chats during it. All messages arrive.
-- Sources: R:message-receive-pipeline-1, R:message-receive-pipeline-2, R:virtual-mtproto-middleware-rules-7
+- Sources: R:message-receive-pipeline-1, R:message-receive-pipeline-2, R:virtual-mtproto-middleware-rules-7, T:e2e/e2e-bidirectional, T:e2e/e2e-p2p-messaging, T:e2e/e2e-p2p-full
 
 ### MSG-041 Received means stored
 A message counts as received only after it is safely saved. Until then the app asks the relays for it again.

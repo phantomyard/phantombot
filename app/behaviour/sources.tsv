@@ -852,7 +852,7 @@ T:e2e/e2e-group-voice-refresh
 T:e2e/e2e-groups-bilateral		
 T:e2e/e2e-groups-ui-attribution		
 T:e2e/e2e-hamburger-avatar-reload		
-T:e2e/e2e-local-relay-smoke		
+T:e2e/e2e-local-relay-smoke		test tooling only
 T:e2e/e2e-logout		
 T:e2e/e2e-message-requests		removed feature: a stranger no longer opens a chat; MSG-046 is the rule now
 T:e2e/e2e-p2p-edit		
@@ -977,7 +977,7 @@ T:phantomchat/contacts-residue-wipe
 T:phantomchat/contacts-sync-adapter		
 T:phantomchat/crdt-sync-shard		
 T:phantomchat/crdt-sync		
-T:phantomchat/crypto-latency		
+T:phantomchat/crypto-latency		test tooling only
 T:phantomchat/custom-emoji-never-settles		
 T:phantomchat/decision-model-settings		
 T:phantomchat/delete-contact		
@@ -1102,14 +1102,14 @@ T:phantomchat/message-identity-triple
 T:phantomchat/message-loss-recovery		
 T:phantomchat/message-requests-cache		
 T:phantomchat/message-requests		removed feature: requests from strangers; MSG-046 is the rule now
-T:phantomchat/message-router		
+T:phantomchat/message-router		code that never ran: passing messages on through other contacts was built but not connected
 T:phantomchat/message-store-cache		
 T:phantomchat/message-store-retention		
 T:phantomchat/message-store-uncapped		
 T:phantomchat/message-store		
 T:phantomchat/messageport-bridge		
 T:phantomchat/migration		
-T:phantomchat/mini-relay		
+T:phantomchat/mini-relay		code that never ran: passing messages on through other contacts was built but not connected
 T:phantomchat/mirror-idb-coherent		
 T:phantomchat/mtproto-stub		
 T:phantomchat/multiaccount-migration-folder-survival		
@@ -1199,7 +1199,7 @@ T:phantomchat/relay-failover
 T:phantomchat/relay-offline-gate		
 T:phantomchat/relay-readback-quarantine		
 T:phantomchat/relay-shared-transport		
-T:phantomchat/relay-store		
+T:phantomchat/relay-store		code that never ran: passing messages on through other contacts was built but not connected
 T:phantomchat/relays-json		
 T:phantomchat/rename-p2p-contact		
 T:phantomchat/resume-breadcrumbs		
@@ -1223,7 +1223,7 @@ T:phantomchat/session-wording-langpack
 T:phantomchat/settle-dialog-top-after-send		
 T:phantomchat/settle-dialog-top-callsites		
 T:phantomchat/sidebar-search-folder		
-T:phantomchat/signaling		
+T:phantomchat/signaling		code that no screen uses any more; REL-060 to REL-063 are the rules now
 T:phantomchat/state-migration-folder-survival		
 T:phantomchat/storage-single-store		
 T:phantomchat/stored-mapping-cache-eviction		
@@ -1242,7 +1242,7 @@ T:phantomchat/transport-capability
 T:phantomchat/transport-idle-controller		
 T:phantomchat/transport-selector		
 T:phantomchat/transport-status		
-T:phantomchat/transport		
+T:phantomchat/transport		code that no screen uses any more; REL-060 to REL-063 are the rules now
 T:phantomchat/typing-receive		
 T:phantomchat/typing-relay-dispatch		
 T:phantomchat/ui-batch6		
