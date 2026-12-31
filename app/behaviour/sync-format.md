@@ -190,4 +190,4 @@ At most the newest 500 messages, 25 per answer, oldest first. Nothing to send is
 
 ## 7. What has no place yet
 
-The new app must sync more than today's (SYN-001): mute, pin and "marked as unread" of a direct chat, the type of a contact, whether a name was typed, and more than about 190 contacts. Today's app reads and rewrites the contacts record without fields it does not know, and stops at a catalog key it does not know. So none of this may go in those two. It needs an address of its own, that today's app never asks for. That design is part of the PR about devices.
+The new app must sync more than today's (SYN-001): the mute of every chat, also of a group or task (NTF-002); pin and "marked as unread" of a direct chat; which chats were deleted, and when (DEL-010); the type of a contact; whether a name was typed; and more than about 190 contacts. Today's app reads and rewrites the contacts record without fields it does not know, and stops at a catalog key it does not know. So none of this may go in those two. It needs an address of its own, that today's app never asks for. That design is part of the PR about devices.
