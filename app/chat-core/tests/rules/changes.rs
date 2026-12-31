@@ -424,6 +424,73 @@ fn del_001_nothing_of_a_deleted_message_comes_back() {
     }
 }
 
+/// The chat is deleted after the press, before or after the message was looked up.
+#[test]
+fn del_005_what_was_pressed_before_a_delete_does_nothing_after_it() {
+    for looked_up in [false, true] {
+        for press in ["edit", "react", "retry"] {
+            let mut world = World::new();
+            let [anna, ben] = ["anna", "ben"].map(|name| world.device(name));
+            world.relays[0].refuses = press == "retry";
+            world.send(anna, "ben", "Hello");
+            world.wait(if press == "retry" { 25 * HOUR } else { 60_000 });
+            world.relays[0].refuses = false;
+            let message = first(&world, anna, "ben");
+            let before = world.relays[0].events.len();
+            world.store_is_stuck(anna, true);
+            match press {
+                "edit" => edit(&mut world, anna, &message, "Goodbye"),
+                "react" => react(&mut world, anna, &message, "👍", true),
+                _ => world.command(anna, Command::Retry { id: message }),
+            }
+            if looked_up && press != "retry" {
+                world.step_store(anna);
+            }
+            delete_chat(&mut world, anna, "ben");
+            world.store_is_stuck(anna, false);
+            world.settle();
+            world.restart(anna);
+            world.wait(60_000);
+            let what = format!("{press}, looked up: {looked_up}");
+            assert_eq!(world.relays[0].events.len(), before, "{what}");
+            assert!(world.shown(ben, "anna").iter().all(|t| *t == "Hello"));
+            for table in ["message", "early", "reaction", "chat"] {
+                let left = format!("SELECT 1 FROM {table}").leak();
+                assert!(world.sql(anna, left, &[]).is_empty(), "{table}: {what}");
+            }
+        }
+    }
+}
+
+/// Nor does it go out later: a text, a change, a reaction or a confirmation.
+#[test]
+fn del_001_what_waits_for_a_relay_goes_with_its_chat() {
+    let mut world = World::new();
+    let [anna, ben] = ["anna", "ben"].map(|name| world.device(name));
+    world.send(anna, "ben", "Hello");
+    world.send(ben, "anna", "Hi");
+    world.settle();
+    world.relay_goes_away(0);
+    world.open(anna, "ben");
+    world.settle();
+    let message = first(&world, anna, "ben");
+    edit(&mut world, anna, &message, "Goodbye");
+    react(&mut world, anna, &message, "👍", true);
+    world.send(anna, "ben", "too late");
+    world.send(anna, "carl", "for Carl");
+    world.settle();
+    let waiting = |world: &mut World| world.sql(anna, "SELECT 1 FROM outgoing", &[]).len();
+    // Each for the other person and the own devices, but the confirmation.
+    assert_eq!(waiting(&mut world), 4 * 2 + 1);
+    delete_chat(&mut world, anna, "ben");
+    assert_eq!(waiting(&mut world), 2);
+    let before = world.relays[0].events.len();
+    world.restart(anna);
+    world.relay_comes_back(0);
+    world.settle();
+    assert_eq!(world.relays[0].events.len(), before + 2);
+}
+
 /// An edit and a reaction from before the delete, for a message that was never here.
 #[test]
 fn del_001_a_late_edit_for_a_deleted_chat_leaves_no_text() {

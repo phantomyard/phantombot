@@ -96,6 +96,7 @@ END;
 CREATE TRIGGER deleted_message AFTER INSERT ON deleted WHEN new.what = 'message' BEGIN
   DELETE FROM early WHERE message = new.id;
   DELETE FROM reaction WHERE message = new.id;
+  DELETE FROM outgoing WHERE about = new.id;
 END;
 
 -- Apart from the chat, because it can arrive before the chat does. `chat` is the
@@ -121,6 +122,7 @@ CREATE TABLE outgoing (
   id TEXT NOT NULL,
   reader TEXT NOT NULL,
   event TEXT NOT NULL,
+  about TEXT NOT NULL, -- the message it is, changes or confirms
   UNIQUE (id, reader)
 ) STRICT;
 

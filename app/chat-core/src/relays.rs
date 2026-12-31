@@ -84,8 +84,8 @@ impl Packet {
     pub(crate) fn save(&self, about: &str, edited: Option<u64>) -> Statement {
         let event = serde_json::to_string(&self.event).expect("an event is always JSON");
         Statement::new(
-            "INSERT INTO outgoing (id, reader, event)
-             SELECT ?1, ?2, ?3 WHERE EXISTS (
+            "INSERT INTO outgoing (id, reader, event, about)
+             SELECT ?1, ?2, ?3, ?4 WHERE EXISTS (
                  SELECT 1 FROM message WHERE id = ?4 AND (?5 IS NULL OR edited_at = ?5))
              ON CONFLICT DO NOTHING RETURNING 1",
             [
