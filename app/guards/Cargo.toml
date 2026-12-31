@@ -13,7 +13,8 @@ repository.workspace = true
 [dependencies]
 
 [dev-dependencies]
-# Only the guard tests use these; both are already in Cargo.lock.
+# Only the guard tests use these; all are already in Cargo.lock.
+brotli = "9"
 regex = "1"
 tempfile = "3"
 

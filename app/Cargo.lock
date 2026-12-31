@@ -3787,6 +3787,7 @@ dependencies = [
 name = "phantomyard-guards"
 version = "0.1.0"
 dependencies = [
+ "brotli",
  "regex",
  "tempfile",
 ]

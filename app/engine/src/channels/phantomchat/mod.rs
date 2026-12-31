@@ -25,6 +25,8 @@ pub mod transport;
 pub mod working;
 
 #[cfg(test)]
+mod recorded_tests;
+#[cfg(test)]
 mod tests;
 
 use std::path::Path;

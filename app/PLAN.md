@@ -22,7 +22,11 @@ PRs, not dates.
   `phantombot`, `phantombot-host` and the PhantomChat Electron app, and its
   own migration removes them. The Rust port (Rig) is planned work and starts
   now (decided 2026-12-19, see "Single binary" below).
-- A lean Solid UI is still NOT planned work; the desktop keeps the PWA.
+- **Our own chat interface is planned work** (#1283, decided 2026-12-30): Solid
+  screens on a shared Rust core, MIT, for the desktop app and the PWA. Until it
+  takes over, the desktop keeps today's PWA. How big it may get is in
+  `guards/tests/size_limits.rs`; what it must do is in `behaviour/`; what today's
+  app sends is recorded in `engine/tests/fixtures/`.
 
 ## PR train
 
