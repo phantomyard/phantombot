@@ -44,7 +44,7 @@ Turning on a PIN first asks whether you have your backup, with a button to see i
 The screen that asks for the PIN has "forgotten". With the 12 words, or the key for an account without words, you set a new one and keep your chats. Words of another account are refused.
 - Bug: none reported.
 - Test: use it with the right words, with those of another account, and for an account with a key only.
-- Old app: that button is only inside the settings, where you cannot come without the PIN, and it does not accept a key.
+- Old app: the screen that asks for the PIN has such a button, but it does nothing, and that screen never appears (SEC-010). The recovery that works is inside the settings, where you cannot come without the PIN, and it accepts only the words, not a key.
 - Sources: T:phantomchat/lock-screen, CODE
 
 ### SEC-013 The PIN can be changed or removed
@@ -57,7 +57,7 @@ Both ask for the current one first. If saving fails, the old one keeps working.
 After five wrong tries you wait, longer each time, also after a restart. Nothing is ever deleted because of wrong tries.
 - Bug: none reported.
 - Test: enter six wrong codes, restart, and try again. You still have to wait.
-- Old app: there is no limit.
+- Old app: the PIN that protects the key has no limit. A second, older passcode screen makes you wait 60 seconds after more than five wrong tries, also after a restart, but that screen cannot be reached (SEC-015).
 - Sources: CODE
 
 ### SEC-015 You can lock the app while it runs

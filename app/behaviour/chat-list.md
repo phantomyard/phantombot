@@ -91,7 +91,7 @@ The message for an empty folder waits until loading is ready, and goes away with
 It says which folder you are in and offers the next step: add a contact, make a group, or start a session.
 - Bug: an empty screen looks like a fault.
 - Test: open every folder on a new account. Each has its own text and a button that works.
-- Old app: without contacts, the text in Chats tells you to sync with the Telegram app for Android or iOS. The other folders only say that they are empty.
+- Old app: without contacts, the text in Chats tells you to sync your contacts with the PhantomChat app for Android or iOS, but its links open telegram.org. The other folders only say that they are empty.
 - Sources: CODE
 
 ### LST-024 A folder you have opened is there at once
