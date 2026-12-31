@@ -1,13 +1,14 @@
-//! Sending, receiving and showing messages. So far: a text in a direct chat.
-use nostr::{Event, PublicKey};
-use phantomyard_chat_protocol::crypto::{create_rumor, envelope, unwrap_nip17, Rumor};
-use phantomyard_chat_protocol::envelope::{parse_envelope, Envelope};
+//! What a message is, how it is stored and how it gets on screen. Sending,
+//! receiving and unread have a file each beside this one.
+use nostr::PublicKey;
+use phantomyard_chat_protocol::crypto::{create_rumor, Rumor};
 use phantomyard_chat_protocol::group_control::rumor_instant;
 use phantomyard_chat_protocol::numbers::message_position;
+use serde_json::json;
 
-use crate::relays;
+use crate::relays::Packet;
 use crate::store::{Answer, Row, Statement, StoreError, Value};
-use crate::{Change, Core, Outside};
+use crate::{receiving, sending, unread, Change, Core, Outside};
 
 /// How far an own message got. It only moves forward.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -29,6 +30,19 @@ pub struct Message {
     pub text: String,
     /// `None` for a message from someone else.
     pub state: Option<State>,
+    pub edited_at: Option<i64>,
+    /// The message it answers, by its id.
+    pub reply_to: Option<String>,
+    /// That message, once it is on this device.
+    pub quote: Option<Quote>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Quote {
+    pub sender: String,
+    /// With the id, the [`Place`] to go to.
+    pub written_at: i64,
+    pub text: String,
 }
 
 /// Where a message stands in its chat: by time, and by id within one millisecond.
@@ -38,48 +52,145 @@ pub struct Place {
     pub id: String,
 }
 
+/// A row in the chat list.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Chat {
     pub id: String,
     pub last: Option<Message>,
+    pub unread: i64,
+}
+
+/// Which part of a chat's history. A place need not be that of a message.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Page {
+    Before(Place),
+    After(Place),
+    /// Both sides of the first message from `from` on. When there is none before
+    /// `until`, of the nearest one. For a day: its first moment and the next day's.
+    Around {
+        from: Place,
+        until: i64,
+    },
 }
 
 pub(crate) enum After {
-    Sent {
-        id: String,
-        packets: Vec<relays::Packet>,
-    },
-    /// Was this envelope handled before?
-    LookedUp(Box<Event>),
+    Sending(sending::After),
+    Receiving(receiving::After),
+    Unread(unread::After),
     History {
         chat: String,
+        around: Option<(Place, i64)>,
     },
 }
 
 const PAGE: i64 = 50;
 
+/// The columns [`Message::read`] reads, of `m` and the message `q` it answers.
+macro_rules! columns {
+    () => {
+        "m.id, m.chat, m.sender, m.written_at, m.text,
+         min(m.state, (SELECT iif(shows_activity, 3, 2) FROM account)),
+         m.edited_at, m.reply_to, q.sender, q.written_at, q.text"
+    };
+}
+macro_rules! messages {
+    () => {
+        concat!(
+            "SELECT ",
+            $crate::messages::columns!(),
+            " FROM message AS m
+             LEFT JOIN message AS q ON q.id = m.reply_to AND q.chat = m.chat "
+        )
+    };
+}
+macro_rules! chats {
+    () => {
+        concat!(
+            "SELECT chat.id,
+                 (SELECT count(*) FROM message WHERE chat = chat.id AND unread = 1), ",
+            $crate::messages::columns!(),
+            " FROM chat LEFT JOIN message AS m ON m.id = (
+                 SELECT id FROM message WHERE message.chat = chat.id
+                 ORDER BY written_at DESC, id DESC LIMIT 1)
+             LEFT JOIN message AS q ON q.id = m.reply_to AND q.chat = m.chat "
+        )
+    };
+}
+pub(crate) use columns;
+
 pub(crate) fn chats() -> Statement {
-    Statement::new(
-        "SELECT chat.id, last.id, last.chat, last.sender, last.written_at, last.text, last.state
-         FROM chat LEFT JOIN message AS last ON last.id = (
-             SELECT id FROM message WHERE message.chat = chat.id
-             ORDER BY written_at DESC, id DESC LIMIT 1)
-         ORDER BY last.written_at DESC, chat.id",
-        [],
-    )
+    Statement::new(concat!(chats!(), "ORDER BY m.written_at DESC, chat.id"), [])
 }
 
 pub(crate) fn chat_list(rows: &[Row]) -> Change {
-    let chat = |row: &Row| {
-        let id = row.text(0).ok()?.to_owned();
-        let last = Message::read(&row.0[1..]).ok();
-        Some(Chat { id, last })
-    };
-    Change::Chats(rows.iter().filter_map(chat).collect())
+    Change::Chats(rows.iter().filter_map(|row| Chat::read(row).ok()).collect())
+}
+
+/// What the screen needs after a write, always the last two statements of the
+/// batch: these messages with every answer to them, and the row of the chat that
+/// `of` is in.
+pub(crate) fn views(ids: &[&str], of: &str) -> [Statement; 2] {
+    let messages = Statement::new(
+        concat!(
+            messages!(),
+            "WHERE m.id IN (SELECT value FROM json_each(?1))
+                OR m.reply_to IN (SELECT value FROM json_each(?1))"
+        ),
+        [(&*json!(ids).to_string()).into()],
+    );
+    let chat = Statement::new(
+        concat!(
+            chats!(),
+            "WHERE chat.id = (SELECT chat FROM message WHERE id = ?1)"
+        ),
+        [of.into()],
+    );
+    [messages, chat]
+}
+
+/// The text in small letters, if SQLite's LIKE needs help with it.
+pub(crate) fn folded(text: &str) -> Value {
+    let small = text.to_lowercase();
+    if small == text.to_ascii_lowercase() {
+        Value::Null
+    } else {
+        Value::Text(small)
+    }
+}
+
+fn optional(text: Option<&str>) -> Value {
+    text.map_or(Value::Null, Value::from)
+}
+
+impl Chat {
+    fn read(row: &Row) -> Result<Self, StoreError> {
+        Ok(Self {
+            id: row.text(0)?.into(),
+            unread: row.integer(1)?,
+            last: Message::read(&row.0[2..]).ok(),
+        })
+    }
 }
 
 impl Message {
-    fn read(columns: &[Value]) -> Result<Self, StoreError> {
+    pub(crate) fn new(rumor: &Rumor, chat: &str, text: String, state: Option<State>) -> Self {
+        let answers = |tag: &&Vec<String>| {
+            tag.len() > 1 && tag[0] == "e" && matches!(tag.get(3).map_or("", |m| m), "" | "reply")
+        };
+        Self {
+            id: rumor.id.clone(),
+            chat: chat.into(),
+            sender: rumor.pubkey.clone(),
+            written_at: written_at(rumor),
+            text,
+            state,
+            edited_at: None,
+            reply_to: rumor.tags.iter().find(answers).map(|tag| tag[1].clone()),
+            quote: None,
+        }
+    }
+
+    pub(crate) fn read(columns: &[Value]) -> Result<Self, StoreError> {
         let row = Row(columns.to_vec());
         let state = match row.integer(5).ok() {
             None => None,
@@ -89,6 +200,13 @@ impl Message {
             Some(2) => Some(State::Delivered),
             Some(_) => Some(State::Read),
         };
+        let quote = |row: &Row| {
+            Some(Quote {
+                sender: row.text(8).ok()?.into(),
+                written_at: row.integer(9).ok()?,
+                text: row.text(10).ok()?.into(),
+            })
+        };
         Ok(Self {
             id: row.text(0)?.into(),
             chat: row.text(1)?.into(),
@@ -96,16 +214,23 @@ impl Message {
             written_at: row.integer(3)?,
             text: row.text(4)?.into(),
             state,
+            edited_at: row.integer(6).ok(),
+            reply_to: row.text(7).ok().map(str::to_owned),
+            quote: quote(&row),
         })
     }
 
     /// Saves it unless it is there already or was deleted, in one step with that
-    /// check. Two statements; the first returns a row only when it was new.
-    fn save(&self, position: i64) -> [Statement; 2] {
+    /// check. The first statement returns a row only when it was new; the others
+    /// put the chat in the list and use what came before the message.
+    pub(crate) fn save(&self, rumor: &Rumor) -> [Statement; 5] {
         let state = self.state.map_or(Value::Null, |s| Value::Integer(s as i64));
+        let id = || Vec::from([(&*self.id).into()]);
         let insert = Statement::new(
-            "INSERT INTO message (id, chat, sender, written_at, text, state, position)
-             SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7
+            "INSERT INTO message
+                 (id, chat, sender, written_at, text, state, position, folded, reply_to, unread)
+             SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?6 IS NULL AND ?7 > coalesce(
+                 (SELECT elsewhere FROM read_position WHERE chat = ?2), 0)
              WHERE NOT EXISTS (SELECT 1 FROM deleted WHERE what = 'message' AND id = ?1)
                AND NOT EXISTS (SELECT 1 FROM deleted WHERE what = 'chat' AND id = ?2 AND at >= ?4)
              ON CONFLICT DO NOTHING RETURNING 1",
@@ -116,180 +241,213 @@ impl Message {
                 self.written_at.into(),
                 (&*self.text).into(),
                 state,
-                position.into(),
+                position(rumor).into(),
+                folded(&self.text),
+                optional(self.reply_to.as_deref()),
             ],
         );
         let list = Statement::new(
             "INSERT INTO chat (id) SELECT chat FROM message WHERE id = ?1 ON CONFLICT DO NOTHING",
-            [(&*self.id).into()],
+            id(),
         );
-        [insert, list]
+        let tick = Statement::new(
+            "UPDATE message SET state = max(state, early.rank) FROM early
+             WHERE message.id = ?1 AND early.message = ?1 AND what = 'tick'
+               AND early.sender = message.chat",
+            id(),
+        );
+        let edit = Statement::new(
+            "UPDATE message SET text = early.text, folded = early.folded, edited_at = rank
+             FROM early
+             WHERE message.id = ?1 AND early.message = ?1 AND what = 'edit'
+               AND early.sender = message.sender AND rank <= written_at + 172800000",
+            id(),
+        );
+        let used = Statement::new(
+            "DELETE FROM early
+             WHERE message = ?1 AND EXISTS (SELECT 1 FROM message WHERE id = ?1)",
+            id(),
+        );
+        [insert, list, tick, edit, used]
     }
+}
+
+pub(crate) fn written_at(rumor: &Rumor) -> i64 {
+    i64::try_from(rumor_instant(rumor)).unwrap_or(i64::MAX)
 }
 
 /// A place in a direct chat, for a read position.
 fn position(rumor: &Rumor) -> i64 {
-    let label = rumor
-        .tags
-        .iter()
-        .find(|tag| tag.len() > 1 && tag[0] == "ms");
-    let ms = label.and_then(|tag| tag[1].parse().ok());
+    let ms = tag(rumor, "ms").and_then(|ms| ms.parse().ok());
     message_position(rumor.created_at, ms, &rumor.id)
 }
 
-/// The text to show, if this is a text in a direct chat at all. What other parts
-/// will handle is left alone and not marked as handled.
-fn direct_text(rumor: &Rumor) -> Option<String> {
-    let other = ["group", "control", "receipt-type", "phantomchat-edit"];
-    let named = |tag: &Vec<String>| tag.first().is_some_and(|name| other.contains(&&**name));
-    if rumor.kind != 14 || rumor.tags.iter().any(named) {
-        return None;
-    }
-    match parse_envelope(&rumor.content) {
-        Envelope::Plain(text) | Envelope::Text { content: text, .. } => Some(text),
-        _ => None,
-    }
+/// The value of the first tag with this name.
+pub(crate) fn tag<'a>(rumor: &'a Rumor, name: &str) -> Option<&'a str> {
+    let tag = rumor
+        .tags
+        .iter()
+        .find(|tag| tag.len() > 1 && tag[0] == name);
+    tag.map(|tag| &*tag[1])
 }
 
 impl Core {
-    pub(crate) fn send(&mut self, chat: String, text: String, out: &mut Outside) {
-        let me = self.keys.public_key();
-        let reader = PublicKey::from_hex(&chat).ok().filter(|key| *key != me);
-        // Two messages of one millisecond would stand in the order of their ids.
-        let now = out.clock.now_ms().max(self.last_written + 1);
-        let tags = vec![vec!["p".into(), chat.clone()]];
-        let rumor = create_rumor(&self.keys, text, tags, now);
-        let (Some(reader), Ok(rumor)) = (reader, rumor) else {
-            let reason = "this chat cannot be written to";
-            return self.changes.push(Change::Failed(reason.into()));
-        };
-        // Else it would wait for ever: no later attempt can do better. Its copy for
-        // the own devices is just as long.
-        if envelope(&mut out.random, &rumor, &self.keys, &reader, now).is_err() {
-            let reason = "this message is too long to send";
-            return self.changes.push(Change::Failed(reason.into()));
-        }
-        self.last_written = now;
-        let message = Message {
-            id: rumor.id.clone(),
-            chat,
-            sender: rumor.pubkey.clone(),
-            written_at: now as i64,
-            text: rumor.content.clone(),
-            state: Some(State::Sending),
-        };
-        let mut batch = message.save(position(&rumor)).to_vec();
-        self.changes.push(Change::Message(message));
-        let packets = [reader, me].map(|reader| relays::Packet::new(rumor.clone(), reader));
-        batch.extend(packets.iter().map(relays::Packet::save));
-        let (id, packets) = (rumor.id, packets.into());
-        self.submit(batch, After::Sent { id, packets }.into(), out);
+    pub(crate) fn me(&self) -> String {
+        self.keys.public_key().to_hex()
     }
 
-    pub(crate) fn history(&mut self, chat: String, before: Option<Place>, out: &mut Outside) {
-        let before = before.unwrap_or(Place {
+    /// The other person, if this is a direct chat.
+    pub(crate) fn reader(&self, chat: &str) -> Option<PublicKey> {
+        let reader = PublicKey::from_hex(chat).ok();
+        reader.filter(|key| *key != self.keys.public_key())
+    }
+
+    /// The time for something this device writes. Two messages of one millisecond
+    /// would stand in the order of their ids.
+    pub(crate) fn next_time(&mut self, out: &Outside) -> u64 {
+        self.last_written = out.clock.now_ms().max(self.last_written + 1);
+        self.last_written
+    }
+
+    /// Something from this account to `reader`, and only to them.
+    pub(crate) fn rumor(
+        &self,
+        reader: &PublicKey,
+        content: String,
+        tags: &[&[&str]],
+        now: u64,
+    ) -> Rumor {
+        let reader = reader.to_hex();
+        let to: [&[&str]; 1] = [&["p", &reader]];
+        let tags = to.iter().chain(tags);
+        let tags = tags.map(|tag| tag.iter().map(|&part| part.to_owned()).collect());
+        create_rumor(&self.keys, content, tags.collect(), now).expect("text is always JSON")
+    }
+
+    /// Shows what a batch changed and hands over what it saved to be sent. The
+    /// batch ends with a [`Packet::save`] for each of `packets` and the [`views`];
+    /// its first statement returned a row if it did anything.
+    pub(crate) fn show(
+        &mut self,
+        rows: &[Vec<Row>],
+        packets: Vec<Packet>,
+        out: &mut Outside,
+    ) -> bool {
+        let [before @ .., messages, chat] = rows else {
+            return false;
+        };
+        let saved = before[before.len() - packets.len()..].iter().zip(packets);
+        let saved = saved.filter(|(row, _)| !row.is_empty());
+        let saved = saved.map(|(_, packet)| packet).collect();
+        self.relays.add(saved, out.clock.now_ms());
+        if before[0].is_empty() {
+            return false;
+        }
+        for message in messages.iter().filter_map(|r| Message::read(&r.0).ok()) {
+            if message.state >= Some(State::Delivered) {
+                self.relays.delivered(&message.id);
+            }
+            if self.is_open(&message.chat) {
+                self.changes.push(Change::Message(message));
+            }
+        }
+        if let Some(mut chat) = chat.first().and_then(|row| Chat::read(row).ok()) {
+            // Read only now that it is on screen: the person may have left while
+            // it was being saved (MSG-083).
+            if chat.unread > 0 && self.is_open(&chat.id) {
+                chat.unread = 0;
+                self.look_for_unread(chat.id.clone(), out);
+            }
+            self.changes.push(Change::Chat(chat));
+        }
+        true
+    }
+
+    /// The newest messages without a `page`.
+    pub(crate) fn history(&mut self, chat: String, page: Option<Page>, out: &mut Outside) {
+        let end = Place {
             written_at: i64::MAX,
             id: String::new(),
-        });
-        let page = Statement::new(
-            "SELECT id, chat, sender, written_at, text, state FROM message
-             WHERE chat = ?1 AND (written_at, id) < (?2, ?3)
-             ORDER BY written_at DESC, id DESC LIMIT ?4",
-            [
+        };
+        let (place, older, newer, around) = match page {
+            None => (end, PAGE, 0, None),
+            Some(Page::Before(place)) => (place, PAGE, 0, None),
+            Some(Page::After(place)) => (place, 0, PAGE, None),
+            Some(Page::Around { from, until }) => (from.clone(), PAGE, PAGE, Some((from, until))),
+        };
+        let except = if older == 0 { &*place.id } else { "" };
+        let values = |last: Vec<Value>| {
+            let place = [
                 (&*chat).into(),
-                before.written_at.into(),
-                (&*before.id).into(),
-                PAGE.into(),
-            ],
-        );
-        self.submit(vec![page], After::History { chat }.into(), out);
-    }
-
-    /// Relays send everything again at every connection, so first look whether
-    /// this one is known. Opening it is the expensive part.
-    pub(crate) fn envelope(&mut self, event: Box<Event>, out: &mut Outside) {
-        if !self.busy.insert(event.id.to_hex()) {
-            return;
-        }
-        let known = Statement::new(
-            "SELECT 1 FROM handled WHERE event = ?1",
-            [(&*event.id.to_hex()).into()],
-        );
-        self.submit(vec![known], After::LookedUp(event).into(), out);
-    }
-
-    fn open(&mut self, event: &Event, out: &mut Outside) {
-        let Ok(rumor) = unwrap_nip17(event, &self.keys) else {
-            return;
+                place.written_at.into(),
+                (&*place.id).into(),
+            ];
+            Vec::from_iter(place.into_iter().chain(last))
         };
-        let Some(text) = direct_text(&rumor) else {
-            return;
-        };
-        let own = rumor.pubkey == self.keys.public_key().to_hex();
-        let reader = rumor.tags.iter().find(|tag| tag.len() > 1 && tag[0] == "p");
-        let reader = reader.and_then(|tag| PublicKey::from_hex(&tag[1]).ok());
-        let chat = match reader {
-            Some(reader) if own => reader.to_hex(),
-            None if own => return,
-            _ => rumor.pubkey.clone(),
-        };
-        let message = Message {
-            id: rumor.id.clone(),
-            chat,
-            sender: rumor.pubkey.clone(),
-            written_at: i64::try_from(rumor_instant(&rumor)).unwrap_or(i64::MAX),
-            text,
-            // Another device of this account sent it, and a relay has it.
-            state: own.then_some(State::Sent),
-        };
-        let mut batch = message.save(position(&rumor)).to_vec();
-        batch.push(Statement::new(
-            "INSERT INTO handled (event) VALUES (?1) ON CONFLICT DO NOTHING",
-            [(&*event.id.to_hex()).into()],
-        ));
-        self.keep(event.id.to_hex(), batch, Change::Message(message), out);
-    }
-
-    /// A relay has the packet for this reader. The copy for the own devices sets no
-    /// tick.
-    pub(crate) fn confirmed(&mut self, packet: &relays::Packet, out: &mut Outside) {
-        let id = packet.event.id.clone();
-        let mut batch = vec![packet.remove()];
-        if packet.reader != self.keys.public_key() {
-            let sent = Statement::new(
-                "UPDATE message SET state = ?2 WHERE id = ?1 AND state < ?2 RETURNING 1",
-                [(&*id).into(), (State::Sent as i64).into()],
-            );
-            batch.insert(0, sent);
-        }
-        let name = format!("{id} {}", packet.reader);
-        let state = State::Sent;
-        self.keep(name, batch, Change::State { id, state }, out);
+        let batch = vec![
+            Statement::new(
+                concat!(
+                    messages!(),
+                    "WHERE m.chat = ?1 AND (m.written_at, m.id) < (?2, ?3)
+                     ORDER BY m.written_at DESC, m.id DESC LIMIT ?4"
+                ),
+                values(vec![older.into()]),
+            ),
+            Statement::new(
+                concat!(
+                    messages!(),
+                    "WHERE m.chat = ?1 AND (m.written_at, m.id) >= (?2, ?3) AND m.id != ?5
+                     ORDER BY m.written_at, m.id LIMIT ?4"
+                ),
+                values(vec![newer.into(), except.into()]),
+            ),
+            Statement::new(
+                "SELECT (SELECT written_at FROM message WHERE chat = ?1
+                         ORDER BY written_at LIMIT 1),
+                        (SELECT written_at FROM message WHERE chat = ?1
+                         ORDER BY written_at DESC LIMIT 1)",
+                [(&*chat).into()],
+            ),
+        ];
+        self.submit(batch, After::History { chat, around }.into(), out);
     }
 
     pub(crate) fn message_stored(&mut self, after: After, answer: Answer, out: &mut Outside) {
         match (after, answer) {
-            (After::Sent { packets, .. }, Ok(rows)) if !rows[0].is_empty() => {
-                self.relays.add(packets, out.clock.now_ms());
-            }
-            // Not saved, or refused because the chat was deleted later than this.
-            (After::Sent { id, .. }, _) => self.changes.push(Change::NotSent { id }),
-            (After::LookedUp(event), answer) => {
-                self.busy.remove(&event.id.to_hex());
-                // Also when the look failed: better a second look than a lost message.
-                if answer.map_or(true, |rows| rows[0].is_empty()) {
-                    self.open(&event, out);
-                }
-            }
-            (After::History { chat }, Ok(rows)) => {
+            (After::Sending(after), answer) => self.sending_stored(after, answer, out),
+            (After::Receiving(after), answer) => self.receiving_stored(after, answer, out),
+            (After::Unread(after), answer) => self.unread_stored(after, answer, out),
+            (After::History { chat, around }, Ok(rows)) => {
+                let rows_in_order = rows[0].iter().rev().chain(&rows[1]);
                 // One damaged message does not hide the others.
                 let read = |row: &Row| Message::read(&row.0).ok();
-                let messages = rows[0].iter().rev().filter_map(read).collect();
-                self.changes.push(Change::History { chat, messages });
+                let messages: Vec<_> = rows_in_order.filter_map(read).collect();
+                let span = &rows[2][0];
+                self.changes.push(Change::History {
+                    at: around.and_then(|(from, until)| nearest(&messages, &from, until)),
+                    span: span.integer(0).ok().zip(span.integer(1).ok()),
+                    chat,
+                    messages,
+                });
             }
             (After::History { .. }, Err(error)) => self.changes.push(Change::Failed(error.0)),
         }
     }
+}
+
+fn nearest(messages: &[Message], from: &Place, until: i64) -> Option<String> {
+    let first = messages.partition_point(|m| (m.written_at, &m.id) < (from.written_at, &from.id));
+    let before = first.checked_sub(1).map(|last| &messages[last]);
+    let found = match (before, messages.get(first)) {
+        (Some(before), Some(after))
+            if after.written_at >= until
+                && from.written_at - before.written_at < after.written_at - until =>
+        {
+            before
+        }
+        (before, after) => after.or(before)?,
+    };
+    Some(found.id.clone())
 }
 
 impl From<After> for crate::After {

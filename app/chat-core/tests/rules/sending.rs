@@ -1,0 +1,356 @@
+//! Long texts, a second press, secrets, "try again" and restarts.
+use phantomyard_chat_core::{Change, Command, State};
+
+use crate::direct::delete_chat;
+use crate::world::{id, World};
+
+#[test]
+fn msg_003_a_second_press_sends_nothing() {
+    let mut world = World::new();
+    let [anna, ben] = ["anna", "ben"].map(|name| world.device(name));
+    world.settle();
+    world.store_is_stuck(anna, true);
+    world.send(anna, "ben", "Hello");
+    world.send(anna, "ben", "Hello");
+    world.send(anna, "ben", "Something else");
+    world.store_is_stuck(anna, false);
+    world.settle();
+    assert_eq!(world.shown(ben, "anna"), ["Hello", "Something else"]);
+    // The next one is a new message, also with the same words.
+    world.send(anna, "ben", "Hello");
+    world.settle();
+    let shown = ["Hello", "Something else", "Hello"];
+    assert_eq!(world.shown(ben, "anna"), shown);
+}
+
+#[test]
+fn msg_006_a_long_text_arrives_whole_in_several_messages() {
+    let mut world = World::new();
+    let [anna, ben] = ["anna", "ben"].map(|name| world.device(name));
+    // Characters of four bytes, and the ones that grow most on the way.
+    for sign in ["a", "👋", "\0", "\"", "\\"] {
+        let text = sign.repeat(10_000);
+        world.send(anna, "ben", &text);
+        world.settle();
+        let shown = world.shown(ben, "anna");
+        let new = &shown[shown.len() - 3..];
+        assert_eq!(new.concat(), text);
+        assert_eq!(new[0].chars().count(), 4096);
+    }
+    world.send(anna, "ben", &"b".repeat(4096));
+    world.send(anna, "ben", "");
+    world.settle();
+    assert_eq!(world.shown(ben, "anna").len(), 5 * 3 + 1);
+}
+
+#[test]
+fn msg_007_a_long_text_is_saved_whole_or_not_at_all() {
+    let mut world = World::new();
+    let [anna, ben] = ["anna", "ben"].map(|name| world.device(name));
+    world.settle();
+    world.store_fails(anna, 1);
+    world.send(anna, "ben", &"a".repeat(10_000));
+    world.settle();
+    assert!(world.shown(anna, "ben").is_empty());
+    assert!(world.shown(ben, "anna").is_empty());
+    assert!(world.list(anna).is_empty());
+}
+
+#[test]
+fn msg_008_sending_works_right_after_a_restart() {
+    let mut world = World::new();
+    let [anna, ben] = ["anna", "ben"].map(|name| world.device(name));
+    world.send(ben, "anna", "Hello");
+    world.settle();
+    world.restart(anna);
+    world.send(anna, "ben", "Hello yourself");
+    world.settle();
+    assert_eq!(world.shown(ben, "anna"), ["Hello", "Hello yourself"]);
+}
+
+const SECRET: &str = "correct-horse-battery";
+
+/// Every text in every table, and everything the devices showed.
+fn everything(world: &mut World, device: usize) -> String {
+    let mut all = format!("{:?}", world.changes(device));
+    let tables = "SELECT name FROM sqlite_schema WHERE type = 'table'";
+    for table in world.sql(device, tables, &[]) {
+        let select = format!("SELECT * FROM \"{}\"", table.text(0).unwrap());
+        all += &format!("{:?}", world.sql(device, select.leak(), &[]));
+    }
+    all
+}
+
+#[test]
+fn msg_009_a_secret_is_kept_nowhere() {
+    let mut world = World::new();
+    let [anna, laptop, kai] = ["anna", "anna", "kai"].map(|name| world.device(name));
+    world.knows(anna, "kai", "phantom");
+    let before = world.relays[0].events.len();
+    world.send(anna, "kai", &format!(" /SECRET@kai  TOKEN {SECRET}\n"));
+    world.wait(100_000);
+    // It went out, to the phantom only and once.
+    assert_eq!(world.relays[0].events.len() - before, 1);
+    assert_eq!(world.shown(anna, "kai"), ["/secret TOKEN ••••••"]);
+    let state = world.messages(anna, "kai")[0].state;
+    assert_eq!(state, Some(State::Sent));
+    for device in [anna, laptop, kai] {
+        assert!(!everything(&mut world, device).contains(SECRET));
+    }
+}
+
+/// As a phantom reads it (`engine/src/channels/vault_secret.rs`).
+#[test]
+fn msg_009_a_phantom_gets_name_and_value() {
+    use phantomyard_chat_protocol::crypto::unwrap_nip17;
+    let mut world = World::new();
+    let anna = world.device("anna");
+    world.knows(anna, "kai", "phantom");
+    world.send(anna, "kai", &format!("/secret TOKEN  {SECRET} and more "));
+    world.settle();
+    let event = world.relays[0].events.last().unwrap();
+    let rumor = unwrap_nip17(event, &crate::world::keys("kai")).unwrap();
+    let content: serde_json::Value = serde_json::from_str(&rumor.content).unwrap();
+    assert_eq!(content["type"], "vault-secret");
+    let inside: serde_json::Value =
+        serde_json::from_str(content["content"].as_str().unwrap()).unwrap();
+    let expected = serde_json::json!({"name": "TOKEN", "value": format!("{SECRET} and more")});
+    assert_eq!(inside, expected);
+    // Else a short value could be found from the id, which is stored.
+    assert_eq!(content["id"].as_str().unwrap().len(), 32);
+}
+
+#[test]
+fn msg_009_a_secret_never_waits() {
+    let mut world = World::new();
+    let anna = world.device("anna");
+    world.knows(anna, "kai", "phantom");
+    let text = format!("/secret TOKEN {SECRET}");
+    // Without a connection nothing is even shown.
+    world.relay_goes_away(0);
+    world.changes(anna);
+    world.send(anna, "kai", &text);
+    world.settle();
+    let changes = world.changes(anna);
+    assert!(matches!(&changes[..], [Change::Failed(_)]), "{changes:?}");
+    world.relay_comes_back(0);
+    // A relay that does not take it: the person hears of it, and it is not repeated.
+    world.relays[0].refuses = true;
+    world.send(anna, "kai", &text);
+    world.wait(20_000);
+    let message = world.messages(anna, "kai")[0].clone();
+    assert_eq!(message.state, Some(State::Failed));
+    // It is gone, so there is nothing to try again with.
+    world.changes(anna);
+    world.relays[0].refuses = false;
+    world.command(anna, Command::Retry { id: message.id });
+    world.wait(3_600_000);
+    let changes = world.changes(anna);
+    assert!(matches!(&changes[..], [Change::Failed(_)]), "{changes:?}");
+    assert!(world.relays[0].events.is_empty());
+    assert!(!everything(&mut world, anna).contains(SECRET));
+}
+
+#[test]
+fn msg_009_a_secret_does_not_go_out_when_the_connection_was_lost_meanwhile() {
+    let mut world = World::new();
+    let anna = world.device("anna");
+    world.knows(anna, "kai", "phantom");
+    world.store_is_stuck(anna, true);
+    world.send(anna, "kai", &format!("/secret TOKEN {SECRET}"));
+    world.relay_goes_away(0);
+    world.store_is_stuck(anna, false);
+    world.settle();
+    world.relay_comes_back(0);
+    world.wait(60_000);
+    assert!(world.relays[0].events.is_empty());
+    let state = world.messages(anna, "kai")[0].state;
+    assert_eq!(state, Some(State::Failed));
+}
+
+#[test]
+fn msg_009_a_secret_that_a_stop_cut_off_has_failed() {
+    let mut world = World::new();
+    let anna = world.device("anna");
+    world.knows(anna, "kai", "phantom");
+    world.relays[0].silent = true;
+    world.send(anna, "kai", &format!("/secret TOKEN {SECRET}"));
+    world.settle();
+    world.restart(anna);
+    world.settle();
+    let state = world.messages(anna, "kai")[0].state;
+    assert_eq!(state, Some(State::Failed));
+}
+
+#[test]
+fn msg_009_to_a_person_it_is_an_ordinary_text() {
+    let mut world = World::new();
+    let [anna, ben] = ["anna", "ben"].map(|name| world.device(name));
+    world.knows(anna, "ben", "human");
+    let text = format!("/secret TOKEN {SECRET}");
+    world.send(anna, "ben", &text);
+    world.settle();
+    assert_eq!(world.shown(ben, "anna"), [&*text]);
+    // While it is not known what the contact is, it goes neither way.
+    let carl = world.device("carl");
+    world.changes(anna);
+    world.send(anna, "carl", &text);
+    world.settle();
+    let changes = world.changes(anna);
+    assert!(matches!(&changes[..], [Change::Failed(_)]), "{changes:?}");
+    assert!(world.shown(carl, "anna").is_empty());
+}
+
+#[test]
+fn msg_009_a_phantoms_secret_cannot_come_in_through_a_change_or_without_a_value() {
+    let mut world = World::new();
+    let anna = world.device("anna");
+    world.knows(anna, "kai", "phantom");
+    world.send(anna, "kai", "Hello");
+    world.settle();
+    let id = world.messages(anna, "kai")[0].id.clone();
+    let text = format!("/secret TOKEN {SECRET}");
+    world.command(anna, Command::Edit { id, text });
+    // Forgot the name.
+    world.send(anna, "kai", &format!("/secret {SECRET}"));
+    world.settle();
+    assert_eq!(world.shown(anna, "kai"), ["Hello"]);
+    assert!(!everything(&mut world, anna).contains(SECRET));
+}
+
+#[test]
+fn msg_020_a_message_that_fails_for_good_says_so_and_can_be_tried_again() {
+    let mut world = World::new();
+    let [anna, ben] = ["anna", "ben"].map(|name| world.device(name));
+    world.relays[0].refuses = true;
+    world.send(anna, "ben", "Hello");
+    world.wait(23 * 3_600_000);
+    let state = |world: &World| world.messages(anna, "ben")[0].state;
+    assert_eq!(state(&world), Some(State::Sending));
+    world.wait(2 * 3_600_000);
+    assert_eq!(state(&world), Some(State::Failed));
+    // It does not go out by itself any more, also after a restart.
+    world.relays[0].refuses = false;
+    world.restart(anna);
+    world.wait(3_600_000);
+    assert_eq!(state(&world), Some(State::Failed));
+    assert!(world.shown(ben, "anna").is_empty());
+
+    let id = world.messages(anna, "ben")[0].id.clone();
+    for _ in 0..2 {
+        world.command(anna, Command::Retry { id: id.clone() });
+    }
+    world.changes(anna);
+    world.settle();
+    let failed = |change: &Change| matches!(change, Change::Failed(_));
+    assert!(!world.changes(anna).iter().any(failed));
+    assert_eq!(world.shown(ben, "anna"), ["Hello"]);
+    assert_eq!(state(&world), Some(State::Delivered));
+}
+
+/// A weekend without a connection is no reason to give up.
+#[test]
+fn msg_020_being_offline_is_not_failing() {
+    let mut world = World::new();
+    let [anna, ben] = ["anna", "ben"].map(|name| world.device(name));
+    world.settle();
+    world.relay_goes_away(0);
+    world.send(anna, "ben", "Hello");
+    world.wait(100 * 3_600_000);
+    world.relays[0].refuses = true;
+    world.relay_comes_back(0);
+    world.wait(60_000);
+    let state = world.messages(anna, "ben")[0].state;
+    assert_eq!(state, Some(State::Sending));
+    world.relays[0].refuses = false;
+    world.wait(100_000);
+    assert_eq!(world.shown(ben, "anna"), ["Hello"]);
+}
+
+#[test]
+fn del_001_a_failed_message_of_a_deleted_chat_cannot_be_tried_again() {
+    let mut world = World::new();
+    let anna = world.device("anna");
+    world.relays[0].refuses = true;
+    world.send(anna, "ben", "Hello");
+    world.wait(25 * 3_600_000);
+    let retry = Command::Retry {
+        id: world.messages(anna, "ben")[0].id.clone(),
+    };
+    delete_chat(&mut world, anna, "ben");
+    world.relays[0].refuses = false;
+    world.command(anna, retry);
+    world.wait(60_000);
+    assert!(world.relays[0].events.is_empty());
+    assert!(world.sql(anna, "SELECT 1 FROM message", &[]).is_empty());
+}
+
+#[test]
+fn msg_022_no_confirmation_means_three_more_attempts() {
+    let mut world = World::new();
+    let anna = world.device("anna");
+    world.settle();
+    world.send(anna, "ben", "Hello");
+    world.settle();
+    let mut to_ben = Vec::new();
+    for second in 0..120 {
+        let reader = id("ben");
+        let sent = |e: &&nostr::Event| e.tags.public_keys().any(|key| key.to_hex() == reader);
+        to_ben.push(world.relays[0].events.iter().filter(sent).count());
+        world.wait(if second == 119 { 24 * 3_600_000 } else { 1_000 });
+    }
+    let more = |n: usize| to_ben.iter().position(|count| *count > n).unwrap();
+    assert_eq!([more(1), more(2), more(3)], [8, 20, 45]);
+    assert_eq!(to_ben.last(), Some(&4));
+    // One copy for the own devices is enough.
+    assert_eq!(world.relays[0].events.len(), 5);
+}
+
+/// The repeats that fell into a time without a connection are not made up for.
+#[test]
+fn msg_022_a_new_connection_gets_one_repeat_at_a_time() {
+    let mut world = World::new();
+    let anna = world.device("anna");
+    world.send(anna, "ben", "Hello");
+    world.settle();
+    world.relay_goes_away(0);
+    world.wait(3_600_000);
+    world.relay_comes_back(0);
+    world.settle();
+    assert_eq!(world.relays[0].events.len(), 3);
+    world.wait(3_600_000);
+    assert_eq!(world.relays[0].events.len(), 5);
+}
+
+#[test]
+fn msg_022_a_connection_that_comes_and_goes_does_not_hurry_a_repeat() {
+    let mut world = World::new();
+    let anna = world.device("anna");
+    world.send(anna, "ben", "Hello");
+    world.settle();
+    for _ in 0..5 {
+        world.wait(1_000);
+        world.relay_goes_away(0);
+        world.relay_comes_back(0);
+        world.settle();
+    }
+    assert_eq!(world.relays[0].events.len(), 2);
+}
+
+#[test]
+fn msg_022_the_first_confirmation_ends_it() {
+    for shows_activity in [true, false] {
+        let mut world = World::new();
+        let anna = world.device("anna");
+        world.command(anna, Command::ShowActivity(shows_activity));
+        world.send(anna, "ben", "Hello");
+        world.wait(10_000);
+        let before = world.relays[0].events.len();
+        assert_eq!(before, 3);
+        let ben = world.device("ben");
+        world.wait(3_600_000);
+        assert_eq!(world.shown(ben, "anna"), ["Hello"]);
+        // Two envelopes had come in, and Ben confirms each.
+        assert_eq!(world.relays[0].events.len(), before + 2);
+    }
+}

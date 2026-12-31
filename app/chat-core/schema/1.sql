@@ -5,7 +5,8 @@
 CREATE TABLE account (
   only_row INTEGER PRIMARY KEY CHECK (only_row = 1),
   pubkey TEXT NOT NULL,
-  device TEXT NOT NULL -- random, names this device's own part of the catalog
+  device TEXT NOT NULL, -- random, names this device's own part of the catalog
+  shows_activity INTEGER NOT NULL DEFAULT 1 -- the one switch of REL-075
 ) STRICT;
 
 CREATE TABLE contact (
@@ -40,6 +41,9 @@ CREATE TABLE message (
   written_at INTEGER NOT NULL,
   position INTEGER NOT NULL, -- to compare with a read position
   text TEXT NOT NULL,
+  -- The text in small letters, only where SQLite cannot do that itself: it knows
+  -- A to Z and nothing else.
+  folded TEXT,
   file TEXT, -- address, key and facts, as JSON
   reply_to TEXT, -- a message id, perhaps of one that is not here yet
   edited_at INTEGER,
@@ -49,6 +53,21 @@ CREATE TABLE message (
 ) STRICT;
 CREATE INDEX message_order ON message (chat, written_at, id);
 CREATE INDEX message_unread ON message (chat, position) WHERE unread = 1;
+CREATE INDEX message_sending ON message (id) WHERE state = 0;
+CREATE INDEX message_answer ON message (reply_to) WHERE reply_to IS NOT NULL;
+
+-- Ticks and edits of a message that is not here yet. One row for each sender,
+-- because only the message itself will say whose tick or edit counts.
+CREATE TABLE early (
+  message TEXT NOT NULL,
+  what TEXT NOT NULL CHECK (what IN ('tick', 'edit')),
+  sender TEXT NOT NULL,
+  chat TEXT NOT NULL,
+  rank INTEGER NOT NULL, -- the highest wins: the state, or the time of the edit
+  text TEXT,
+  folded TEXT,
+  PRIMARY KEY (message, what, sender)
+) STRICT, WITHOUT ROWID;
 
 -- Kept for ever. Deleting a chat adds the chat and each of its messages.
 CREATE TABLE deleted (
@@ -57,6 +76,13 @@ CREATE TABLE deleted (
   at INTEGER NOT NULL,
   PRIMARY KEY (what, id)
 ) STRICT, WITHOUT ROWID;
+-- Whoever deletes does not have to think of these.
+CREATE TRIGGER deleted_chat AFTER INSERT ON deleted WHEN new.what = 'chat' BEGIN
+  DELETE FROM early WHERE chat = new.id;
+END;
+CREATE TRIGGER deleted_message AFTER INSERT ON deleted WHEN new.what = 'message' BEGIN
+  DELETE FROM early WHERE message = new.id;
+END;
 
 -- Apart from the chat, because it can arrive before the chat does. `chat` is the
 -- chat's own id, the same as chat.id and message.chat. The read-state record has

@@ -1,9 +1,11 @@
 //! The stored form: sync records keep every field, and queries stay quick.
 use phantomyard_chat_core::records::{CatalogEntry, Contact, Entry, Group};
 use phantomyard_chat_core::store::Statement;
+use phantomyard_chat_core::Command;
 use serde::{de::DeserializeOwned, Serialize};
 use serde_json::{json, Value};
 
+use crate::ticks::by_hand;
 use crate::world::World;
 
 /// Reads an entry into its type and back.
@@ -92,20 +94,49 @@ fn msg_070_every_query_uses_an_index() {
     world.ran.clear();
     world.restart(anna);
     world.settle();
-    world.open(anna, "ben", None);
+    world.open(anna, "ben");
     world.send(anna, "ben", "Hello");
+    world.settle();
+    // Everything that can come in or be done with a message.
+    let message = world.messages(anna, "ben")[0].id.clone();
+    let now = world.now();
+    let tags: [&[&[&str]]; 3] = [
+        &[&["e", &message, "", "reply"]],
+        &[&["e", &message], &["receipt-type", "read"]],
+        &[&["phantomchat-edit", &message]],
+    ];
+    for (tags, content) in tags.into_iter().zip(["Hi", "", "x"]) {
+        world.deliver(by_hand("ben", "anna", content, tags, now));
+    }
+    world.settle();
+    let commands = [
+        Command::Edit {
+            id: message.clone(),
+            text: "Goodbye".into(),
+        },
+        Command::Retry {
+            id: message.clone(),
+        },
+        Command::ShowActivity(true),
+    ];
+    for command in commands {
+        world.command(anna, command);
+    }
     world.settle();
     let unread = "SELECT count(*) FROM message WHERE chat = '' AND unread = 1 AND position > 0";
     let mut queries = std::mem::take(&mut world.ran);
-    assert!(queries.len() > 8);
+    assert!(queries.len() > 60);
     queries.push(Statement::new(unread, []));
     let mut steps = Vec::new();
     for Statement { sql, values } in queries {
         let explain = format!("EXPLAIN QUERY PLAN {sql}").leak();
         for step in world.run_sql(anna, Statement::new(explain, values)) {
             let step = step.text(3).unwrap();
-            let all = ["message", "last", "handled"].map(|table| format!("SCAN {table}"));
-            let reads_all = all.iter().any(|scan| step.starts_with(scan));
+            let all =
+                ["message", "m", "q", "handled", "early"].map(|table| format!("SCAN {table}"));
+            // This index holds only what is being sent.
+            let reads_all =
+                all.iter().any(|scan| step.starts_with(scan)) && !step.ends_with("message_sending");
             assert!(!reads_all, "{step} in {sql}");
             steps.push(step.to_owned());
         }

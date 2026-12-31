@@ -10,7 +10,7 @@ use phantomyard_chat_protocol::relay::{
 };
 use serde_json::Value as Json;
 
-use crate::store::{Row, Statement, StoreError};
+use crate::store::{Row, Statement, StoreError, Value};
 use crate::Outside;
 
 /// How many envelopes are made in one go, so that a person who types does not
@@ -24,6 +24,10 @@ const AGAIN_MS: u64 = 10_000;
 /// How many envelopes of one packet are remembered for a late yes. At the longest
 /// wait that is more than an hour.
 const REMEMBERED: usize = 8;
+/// A message that no relay takes has failed (MSG-020) when it is older than this
+/// and was tried so many times since the app started. Being offline is no attempt.
+const HOPELESS_MS: u64 = 24 * 3_600_000;
+const HOPELESS_ATTEMPTS: u32 = 10;
 
 /// The wait after so many earlier attempts.
 pub(crate) fn wait_ms(attempts: u32) -> u64 {
@@ -35,6 +39,9 @@ pub(crate) fn wait_ms(attempts: u32) -> u64 {
 pub(crate) struct Packet {
     pub(crate) event: Rumor,
     pub(crate) reader: PublicKey,
+    /// For what goes out so many times and no more, whatever a relay says: the waits
+    /// after each attempt but the last. It is never saved.
+    waits: Option<&'static [u64]>,
     attempts: u32,
     next_at: u64,
 }
@@ -44,21 +51,42 @@ impl Packet {
         Self {
             event,
             reader,
+            waits: None,
             attempts: 0,
             next_at: 0,
         }
     }
 
-    /// Comes after the message in the batch, and saves nothing if that was refused.
-    pub(crate) fn save(&self) -> Statement {
+    /// Goes out at `next_at` and after each of the `waits`, and then no more.
+    pub(crate) fn limited(&self, next_at: u64, waits: &'static [u64]) -> Self {
+        Self {
+            waits: Some(waits),
+            attempts: 0,
+            next_at,
+            ..self.clone()
+        }
+    }
+
+    pub(crate) fn is_limited(&self) -> bool {
+        self.waits.is_some()
+    }
+
+    /// `about` is the message it is or belongs to, `edited` the time of an edit.
+    /// Comes after those in the batch. Saves nothing, and returns no row, if they
+    /// were refused.
+    pub(crate) fn save(&self, about: &str, edited: Option<u64>) -> Statement {
         let event = serde_json::to_string(&self.event).expect("an event is always JSON");
         Statement::new(
             "INSERT INTO outgoing (id, reader, event)
-             SELECT ?1, ?2, ?3 WHERE EXISTS (SELECT 1 FROM message WHERE id = ?1)",
+             SELECT ?1, ?2, ?3 WHERE EXISTS (
+                 SELECT 1 FROM message WHERE id = ?4 AND (?5 IS NULL OR edited_at = ?5))
+             ON CONFLICT DO NOTHING RETURNING 1",
             [
                 (&*self.event.id).into(),
                 (&*self.reader.to_hex()).into(),
                 (&*event).into(),
+                about.into(),
+                edited.map_or(Value::Null, |at| (at as i64).into()),
             ],
         )
     }
@@ -77,10 +105,28 @@ impl Packet {
         let reader = reader.map_err(|_| StoreError("a waiting event has no reader".into()))?;
         Ok(Self::new(event, reader))
     }
+
+    /// Whether to stop trying.
+    fn is_over(&self, now: u64) -> bool {
+        let written = self.event.created_at.saturating_mul(1000);
+        let hopeless = self.attempts >= HOPELESS_ATTEMPTS && now > written + HOPELESS_MS;
+        self.next_at <= now
+            && if self.is_limited() {
+                self.attempts > 0
+            } else {
+                hopeless
+            }
+    }
 }
 
+/// All that waits, except what has failed: that waits for "try again".
 pub(crate) fn outgoing() -> Statement {
-    Statement::new("SELECT reader, event FROM outgoing ORDER BY number", [])
+    Statement::new(
+        "SELECT reader, event FROM outgoing WHERE NOT EXISTS (
+             SELECT 1 FROM message WHERE message.id = outgoing.id AND state = -1)
+         ORDER BY number",
+        [],
+    )
 }
 
 struct Relay {
@@ -146,10 +192,20 @@ impl Relays {
     pub(crate) fn add(&mut self, packets: Vec<Packet>, now: u64) {
         for packet in packets {
             self.numbers += 1;
-            let next_at = now;
+            let next_at = packet.next_at.max(now);
             let packet = Packet { next_at, ..packet };
             self.packets.insert(self.numbers, packet);
         }
+    }
+
+    pub(crate) fn is_connected(&self) -> bool {
+        self.relays.values().any(|r| r.connection.is_some())
+    }
+
+    /// The other device has this message: no more repeats.
+    pub(crate) fn delivered(&mut self, id: &str) {
+        self.packets
+            .retain(|_, p| !p.is_limited() || p.event.id != id);
     }
 
     pub(crate) fn connected(&mut self, url: &str, out: &mut Outside) {
@@ -162,7 +218,7 @@ impl Relays {
             out.sockets.send(url, frame.to_string());
         }
         let now = out.clock.now_ms();
-        for packet in self.packets.values_mut() {
+        for packet in self.packets.values_mut().filter(|p| !p.is_limited()) {
             packet.next_at = now;
         }
     }
@@ -175,16 +231,18 @@ impl Relays {
     }
 
     pub(crate) fn next_wake(&self) -> Option<u64> {
-        let connected = self.relays.values().any(|r| r.connection.is_some());
-        let packets = self.packets.values().filter(|_| connected);
+        let connected = self.is_connected();
+        let ends = |packet: &&Packet| connected || (packet.is_limited() && packet.attempts > 0);
+        let packets = self.packets.values().filter(ends);
         let unanswered = self.relays.values().flat_map(|r| r.unanswered.values());
         let attempts = packets.map(|packet| packet.next_at);
         attempts.chain(unanswered.map(|last| last.until)).min()
     }
 
     /// Gives every packet that is due to all connected relays, in a new envelope:
-    /// a relay does not pass on one that it has already delivered.
-    pub(crate) fn wake(&mut self, keys: &Keys, out: &mut Outside) {
+    /// a relay does not pass on one that it has already delivered. Returns those
+    /// that no relay took and that are not tried again.
+    pub(crate) fn wake(&mut self, keys: &Keys, out: &mut Outside) -> Vec<Packet> {
         let now = out.clock.now_ms();
         for relay in self.relays.values_mut() {
             let packets = &self.packets;
@@ -193,12 +251,22 @@ impl Relays {
             };
             relay.unanswered.retain(wanted);
         }
+        let over = self.packets.extract_if(.., |_, packet| packet.is_over(now));
+        let over = over.map(|(_, packet)| packet).collect();
+        if !self.is_connected() {
+            return over;
+        }
         let due = self.packets.iter_mut().filter(|(_, p)| p.next_at <= now);
         for (number, packet) in due.take(AT_ONCE) {
-            packet.next_at = now + wait_ms(packet.attempts);
-            packet.attempts += 1;
+            if let Some([wait, rest @ ..]) = packet.waits {
+                packet.next_at = now + wait;
+                packet.waits = Some(rest);
+            } else {
+                packet.next_at = now + wait_ms(packet.attempts);
+                packet.attempts += 1;
+            }
             let made = envelope(&mut out.random, &packet.event, keys, &packet.reader, now);
-            // `send` made one before the message was saved, so this one works too.
+            // It fails for a text that is too long, and `send` keeps those out.
             let Ok(event) = made else {
                 continue;
             };
@@ -223,6 +291,7 @@ impl Relays {
                 }
             }
         }
+        over
     }
 
     pub(crate) fn heard(&mut self, url: &str, text: &str, out: &mut Outside) -> News {
@@ -255,6 +324,9 @@ impl Relays {
             }
             !yes
         });
+        // A repeat waits for the other device, not for a relay.
+        let goes_on = |n: &u64| self.packets[n].is_limited() && self.packets[n].attempts == 0;
+        arrived.retain(|n| self.packets.contains_key(n) && !goes_on(n));
         let arrived = arrived.iter().filter_map(|n| self.packets.remove(n));
         news.confirmed.extend(arrived);
         if let Heard::Incoming(Incoming::Event { event, .. }) = heard {

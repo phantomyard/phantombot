@@ -46,7 +46,7 @@ fn msg_002_a_crash_leaves_all_of_a_message_or_nothing() {
     world.store_is_stuck(anna, true);
     world.send(anna, "ben", "not saved");
     world.restart(anna);
-    world.open(anna, "ben", None);
+    world.open(anna, "ben");
     world.settle();
     assert_eq!(world.shown(anna, "ben"), ["saved"]);
     assert_eq!(count(&mut world, anna, "SELECT count(*) FROM outgoing"), 2);
@@ -80,7 +80,14 @@ fn msg_007_a_chat_that_cannot_be_written_to_gives_an_error() {
     for chat in ["no key".to_owned(), id("anna")] {
         world.changes(anna);
         let text = "Hello".into();
-        world.give(anna, Input::Command(Command::Send { chat, text }));
+        world.give(
+            anna,
+            Input::Command(Command::Send {
+                chat,
+                text,
+                reply_to: None,
+            }),
+        );
         world.settle();
         let changes = world.changes(anna);
         assert!(matches!(&changes[..], [Change::Failed(_)]), "{changes:?}");
@@ -151,7 +158,8 @@ fn msg_021_every_attempt_is_a_new_envelope_around_the_same_message() {
     world.relays[0].delay_ms = 15_000;
     world.send(anna, "ben", "Hello");
     world.wait(3_600_000);
-    assert_eq!(world.relays[0].events.len(), 4);
+    // Two attempts for each reader, and one repeat until Ben's confirmation is here.
+    assert_eq!(given(&world, anna, 0).len(), 5);
     assert_eq!(world.shown(ben, "anna"), ["Hello"]);
     assert_eq!(count(&mut world, anna, "SELECT count(*) FROM outgoing"), 0);
 }
@@ -246,7 +254,8 @@ fn a_silent_relay_does_not_fill_the_memory_with_what_another_confirmed() {
         world.send(anna, "ben", "Hello");
         world.wait(60_000);
     }
-    assert_eq!(world.relays[0].events.len(), 100);
+    // With three repeats each, because no Ben confirms.
+    assert_eq!(world.relays[0].events.len(), 250);
     assert_eq!(still_unanswered(&mut world, anna, 1), 0);
     // And then the app rests again.
     let before = world.log.len();
@@ -282,6 +291,7 @@ fn msg_030_a_yes_that_comes_after_the_next_attempt_counts() {
         world.wait(1);
         assert_eq!(state(&world, anna), State::Sent);
         assert_eq!(count(&mut world, anna, "SELECT count(*) FROM outgoing"), 0);
+        world.wait(60_000);
         let before = given(&world, anna, 0).len();
         world.wait(24 * 3_600_000);
         assert_eq!(given(&world, anna, 0).len(), before);
@@ -370,8 +380,9 @@ fn msg_030_a_yes_is_not_lost_when_it_cannot_be_saved() {
         let mut world = World::new();
         world.relays[0].silent = true;
         let anna = world.device("anna");
-        for _ in 0..messages {
-            world.send(anna, "ben", "Hello");
+        world.open(anna, "ben");
+        for n in 0..messages {
+            world.send(anna, "ben", &format!("Hello {n}"));
         }
         world.settle();
         let first = given(&world, anna, 0);
@@ -386,7 +397,9 @@ fn msg_030_a_yes_is_not_lost_when_it_cannot_be_saved() {
         world.wait(3_600_000);
         assert!(!world.messages(anna, "ben").iter().any(sending));
         assert_eq!(count(&mut world, anna, "SELECT count(*) FROM outgoing"), 0);
-        assert_eq!(given(&world, anna, 0), first);
+        // Only the three repeats for Ben came after it, and those need a relay.
+        let repeats = if goes_away { 0 } else { 3 * messages };
+        assert_eq!(given(&world, anna, 0).len(), first.len() + repeats);
     }
 }
 
@@ -425,20 +438,6 @@ fn msg_030_a_store_that_keeps_failing_causes_no_rush() {
     assert_eq!(world.fails_left(anna), 1_000 - 2 * 11);
 }
 
-/// Until long texts are split (MSG-006), an envelope cannot hold this one.
-#[test]
-fn msg_007_a_text_too_long_to_send_gives_an_error() {
-    let mut world = World::new();
-    let anna = world.device("anna");
-    world.settle();
-    world.changes(anna);
-    world.send(anna, "ben", &"a".repeat(70_000));
-    world.settle();
-    let changes = world.changes(anna);
-    assert!(matches!(&changes[..], [Change::Failed(_)]), "{changes:?}");
-    assert_eq!(count(&mut world, anna, "SELECT count(*) FROM message"), 0);
-}
-
 /// Someone may listen at the slower relay only.
 #[test]
 fn rel_013_a_yes_from_one_relay_does_not_end_the_sign_in_at_another() {
@@ -450,7 +449,7 @@ fn rel_013_a_yes_from_one_relay_does_not_end_the_sign_in_at_another() {
     world.settle();
     let envelopes = |world: &World| [0, 1].map(|relay| world.relays[relay].events.len());
     assert_eq!(envelopes(&world), [2, 0]);
-    world.wait(9_000);
+    world.wait(7_000);
     assert_eq!(envelopes(&world), [2, 2]);
 }
 
@@ -464,7 +463,7 @@ fn rel_013_a_next_message_does_not_end_the_sign_in_either() {
         world.send(anna, "ben", "Hello");
         world.wait(600);
     }
-    world.wait(8_000);
+    world.wait(6_000);
     assert_eq!(world.relays[1].events.len(), 4);
 }
 
@@ -535,7 +534,7 @@ fn syn_048_the_file_of_another_account_is_not_used() {
 #[test]
 fn nothing_is_due_when_nothing_waits() {
     let mut world = World::new();
-    let anna = world.device("anna");
+    let [anna, _ben] = ["anna", "ben"].map(|name| world.device(name));
     world.send(anna, "ben", "Hello");
     world.settle();
     let before = world.log.len();
@@ -550,8 +549,8 @@ fn msg_049_much_work_is_done_in_small_steps() {
     let anna = world.device("anna");
     world.settle();
     world.relay_goes_away(0);
-    for _ in 0..50 {
-        world.send(anna, "ben", "Hello");
+    for n in 0..50 {
+        world.send(anna, "ben", &format!("Hello {n}"));
     }
     world.settle();
     world.relay_comes_back(0);

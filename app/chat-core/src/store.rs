@@ -86,5 +86,5 @@ pub(crate) fn open_account(pubkey: &str, random: [u8; 16]) -> Statement {
 }
 
 pub(crate) fn account() -> Statement {
-    Statement::new("SELECT pubkey FROM account", [])
+    Statement::new("SELECT pubkey, shows_activity FROM account", [])
 }
