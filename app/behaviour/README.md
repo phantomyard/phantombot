@@ -4,6 +4,7 @@ What the new chat app (issue #1283) must keep from the old one: every bug fix an
 every behaviour people rely on, written as plain rules with a test for each.
 
 - One file per part of the app, one `###` entry per behaviour.
+- `sync-format.md` is no list of behaviour: it says what today's app stores on the relays.
 - `sources.tsv` lists everything that was searched. Each source is named by at
   least one entry, or has a reason why it needs none.
 - `python3 app/behaviour/check.py` checks this. Add `--open` to see what is left

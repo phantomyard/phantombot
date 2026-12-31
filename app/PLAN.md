@@ -26,7 +26,10 @@ PRs, not dates.
   screens on a shared Rust core, MIT, for the desktop app and the PWA. Until it
   takes over, the desktop keeps today's PWA. How big it may get is in
   `guards/tests/size_limits.rs`; what it must do is in `behaviour/`; what today's
-  app sends is recorded in `chat-protocol/tests/fixtures/`.
+  app sends is recorded in `chat-protocol/tests/fixtures/`. The core is built in
+  parts, each a PR: 1. the frame, the stored form and a direct text
+  (`chat-core/README.md`); 2. messages; 3. connections and the account key;
+  4. contacts, groups, tasks and deletes; 5. a person's own devices.
 
 ## PR train
 

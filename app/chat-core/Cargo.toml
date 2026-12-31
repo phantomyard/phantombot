@@ -1,0 +1,25 @@
+[package]
+name = "phantomyard-chat-core"
+description = "The rules of the new chat app (#1283): what to store, send and show. One copy for desktop, phone and browser."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+# Nothing here touches the outside world, as in chat-protocol. It has to compile
+# to WebAssembly.
+[dependencies]
+nostr = { version = "0.44", default-features = false, features = ["std"] }
+phantomyard-chat-protocol = { path = "../chat-protocol" }
+serde = { version = "1.0.230", features = ["derive"] }
+serde_json = { version = "1", features = ["float_roundtrip"] }
+
+# The rules are tested on the real database, not on an imitation of it.
+[dev-dependencies]
+phantomyard-chat-native = { path = "../chat-native" }
+tempfile = "3"
+
+[lib]
+name = "phantomyard_chat_core"
+path = "src/lib.rs"

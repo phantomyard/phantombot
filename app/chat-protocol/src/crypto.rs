@@ -12,7 +12,8 @@ use base64::{
     Engine,
 };
 use hkdf::Hkdf;
-use nostr::{nips::nip44, Event, Keys, PublicKey, UnsignedEvent};
+use nostr::secp256k1::rand::{rngs::OsRng, CryptoRng, Rng};
+use nostr::{nips::nip44, Event, Keys, PublicKey, UnsignedEvent, SECP256K1};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use sha2::Sha256;
@@ -119,7 +120,8 @@ pub fn create_rumor(
     Ok(rumor)
 }
 
-fn signed(
+fn signed<R: Rng + CryptoRng>(
+    random: &mut R,
     keys: &Keys,
     kind: u16,
     content: String,
@@ -133,7 +135,9 @@ fn signed(
         "kind": kind, "tags": tags, "content": content,
     }))
     .map_err(|_| Error::InvalidEvent)?;
-    event.sign_with_keys(keys).map_err(|_| Error::InvalidEvent)
+    event
+        .sign_with_ctx(SECP256K1, random, keys)
+        .map_err(|_| Error::InvalidEvent)
 }
 
 /// `sendTyping` / `sendRecording`: who is told, and in which group. Relays pass
@@ -146,7 +150,7 @@ pub fn typing_event(
     now_ms: u64,
 ) -> Result<Event> {
     let tags = reader_tags(group_id, readers);
-    signed(keys, 20001, marker.into(), tags, now_ms)
+    signed(&mut OsRng, keys, 20001, marker.into(), tags, now_ms)
 }
 
 /// `sendActivity`: the activity bubble's state, readable by one person.
@@ -160,6 +164,7 @@ pub fn activity_event(
     let content = nip44::encrypt(keys.secret_key(), reader, payload, nip44::Version::V2)
         .map_err(|_| Error::Encryption)?;
     signed(
+        &mut OsRng,
         keys,
         ACTIVITY_KIND,
         content,
@@ -184,7 +189,14 @@ pub fn upload_authorization(
     let expires = (now_ms / 1000 + valid_secs).to_string();
     let tags = [["t", "upload"], ["x", sha256_hex], ["expiration", &expires]];
     let tags = tags.map(|tag| tag.map(str::to_owned).to_vec()).to_vec();
-    signed(keys, 24242, "Upload voice note".into(), tags, now_ms)
+    signed(
+        &mut OsRng,
+        keys,
+        24242,
+        "Upload voice note".into(),
+        tags,
+        now_ms,
+    )
 }
 
 pub fn create_seal(
@@ -193,21 +205,42 @@ pub fn create_seal(
     recipient: &PublicKey,
     now_ms: u64,
 ) -> Result<Event> {
+    seal(&mut OsRng, rumor, sender, recipient, now_ms)
+}
+
+fn seal<R: Rng + CryptoRng>(
+    random: &mut R,
+    rumor: &Rumor,
+    sender: &Keys,
+    recipient: &PublicKey,
+    now_ms: u64,
+) -> Result<Event> {
     let plaintext = serde_json::to_string(rumor).map_err(|_| Error::InvalidEvent)?;
-    let encrypted = nip44::encrypt(
+    let encrypted = nip44::encrypt_with_rng(
+        random,
         sender.secret_key(),
         recipient,
         plaintext,
         nip44::Version::V2,
     )
     .map_err(|_| Error::Encryption)?;
-    signed(sender, 13, encrypted, vec![], now_ms)
+    signed(random, sender, 13, encrypted, vec![], now_ms)
 }
 
 pub fn create_gift_wrap(seal: &Event, recipient: &PublicKey, now_ms: u64) -> Result<Event> {
-    let ephemeral = Keys::generate();
+    gift_wrap(&mut OsRng, seal, recipient, now_ms)
+}
+
+fn gift_wrap<R: Rng + CryptoRng>(
+    random: &mut R,
+    seal: &Event,
+    recipient: &PublicKey,
+    now_ms: u64,
+) -> Result<Event> {
+    let ephemeral = Keys::generate_with_rng(random);
     let plaintext = serde_json::to_string(seal).map_err(|_| Error::InvalidEvent)?;
-    let encrypted = nip44::encrypt(
+    let encrypted = nip44::encrypt_with_rng(
+        random,
         ephemeral.secret_key(),
         recipient,
         plaintext,
@@ -215,12 +248,26 @@ pub fn create_gift_wrap(seal: &Event, recipient: &PublicKey, now_ms: u64) -> Res
     )
     .map_err(|_| Error::Encryption)?;
     signed(
+        random,
         &ephemeral,
         1059,
         encrypted,
         vec![vec!["p".into(), recipient.to_hex()]],
         now_ms,
     )
+}
+
+/// One reader's envelope around a message, with the caller's random numbers:
+/// the same input gives the same envelope. Every attempt to send makes a new one.
+pub fn envelope<R: Rng + CryptoRng>(
+    random: &mut R,
+    rumor: &Rumor,
+    sender: &Keys,
+    reader: &PublicKey,
+    now_ms: u64,
+) -> Result<Event> {
+    let seal = seal(random, rumor, sender, reader, now_ms)?;
+    gift_wrap(random, &seal, reader, now_ms)
 }
 
 /// Recipient and self wraps share one rumor id for multi-device recovery.
@@ -236,11 +283,7 @@ pub fn wrap_nip17(
     let rumor = create_rumor(sender, content, tags, now_ms)?;
     let mut wraps = Vec::with_capacity(2);
     for pk in [*recipient, sender.public_key()] {
-        wraps.push(create_gift_wrap(
-            &create_seal(&rumor, sender, &pk, now_ms)?,
-            &pk,
-            now_ms,
-        )?);
+        wraps.push(envelope(&mut OsRng, &rumor, sender, &pk, now_ms)?);
     }
     Ok((wraps, rumor))
 }
@@ -290,11 +333,7 @@ pub fn wrap_group(
         member_seals.push((*member, seal));
     }
     let self_pk = sender.public_key();
-    wraps.push(create_gift_wrap(
-        &create_seal(&rumor, sender, &self_pk, now_ms)?,
-        &self_pk,
-        now_ms,
-    )?);
+    wraps.push(envelope(&mut OsRng, &rumor, sender, &self_pk, now_ms)?);
     Ok(GroupWrap {
         wraps,
         rumor,
@@ -372,6 +411,7 @@ impl V2Context {
         let plaintext = serde_json::to_vec(rumor).map_err(|_| Error::InvalidEvent)?;
         let encrypted = encrypt_v2(&plaintext, key)?;
         signed(
+            &mut OsRng,
             &Keys::generate(),
             1059,
             encrypted,

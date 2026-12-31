@@ -38,7 +38,9 @@ fn read_sources() -> BTreeMap<String, String> {
     let mut out = BTreeMap::new();
     walk(&app.join("engine/src"), &app, &mut out);
     walk(&app.join("src-tauri/src"), &app, &mut out);
-    walk(&app.join("chat-protocol/src"), &app, &mut out);
+    for part in ["chat-protocol", "chat-core", "chat-native"] {
+        walk(&app.join(part).join("src"), &app, &mut out);
+    }
     assert!(out.len() > 200, "the scan found only {} files", out.len());
     out
 }
@@ -254,23 +256,46 @@ fn every_footer_speaks_the_same_language() {
     assert!(found > 25, "the scan found only {found} footer entries");
 }
 
-/// The shared protocol crate runs in a browser as well: no files, sockets,
-/// threads, clock or output of its own (#1283).
+/// The shared protocol crate and the chat core run in a browser as well: no
+/// files, sockets, threads, clock or output of their own (#1283).
 #[test]
-fn the_shared_protocol_crate_touches_nothing_outside() {
+fn the_shared_protocol_crate_and_the_chat_core_touch_nothing_outside() {
     let outside = Regex::new(
         r"\bstd::(fs|net|thread|env|process|time|io)\b|\b(SystemTime|Instant)\b|::now\(|\btokio\b|\be?print(ln)?!",
     )
     .unwrap();
-    let mut files = 0;
+    // The core gets its random numbers handed in too, so that a test can repeat
+    // what it does.
+    let chance = Regex::new(r"\bOsRng\b|\b(thread_)?rng\(|::generate\(|\brandom\(").unwrap();
+    let (mut protocol, mut core) = (0, 0);
     for (file, text) in sources() {
-        if file.starts_with("chat-protocol/") {
-            files += 1;
-            let found = outside.find(text).map(|m| m.as_str());
-            assert_eq!(found, None, "{file}");
-        }
+        let found = if file.starts_with("chat-protocol/") {
+            protocol += 1;
+            outside.find(text)
+        } else if file.starts_with("chat-core/") {
+            core += 1;
+            outside.find(text).or_else(|| chance.find(text))
+        } else {
+            continue;
+        };
+        assert_eq!(found.map(|m| m.as_str()), None, "{file}");
     }
-    assert!(files >= 9, "the scan found only {files} files");
+    assert!(
+        protocol >= 10 && core >= 5,
+        "the scan found only {protocol} and {core} files"
+    );
+}
+
+#[test]
+fn every_pull_request_tests_the_chat_core_and_compiles_it_for_a_browser() {
+    let ci = std::fs::read_to_string(repo_root().join(".github/workflows/ci.yml")).unwrap();
+    for command in [
+        "cargo test --locked -p phantomyard-chat-core -p phantomyard-chat-native",
+        "cargo check --locked -p phantomyard-chat-core --target wasm32-unknown-unknown",
+    ] {
+        let runs = ci.lines().any(|line| line.trim() == command);
+        assert!(runs, "ci.yml no longer runs: {command}");
+    }
 }
 
 /// What a phantom and the chat app must do the same way exists once.

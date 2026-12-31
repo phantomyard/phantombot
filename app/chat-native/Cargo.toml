@@ -1,0 +1,20 @@
+[package]
+name = "phantomyard-chat-native"
+description = "What the chat core (#1283) needs from a computer or phone: the database and the clock."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+phantomyard-chat-core = { path = "../chat-core" }
+# The version and the bundled SQLite the engine already ships.
+rusqlite = { version = "0.37", features = ["bundled"] }
+
+[dev-dependencies]
+tempfile = "3"
+
+[lib]
+name = "phantomyard_chat_native"
+path = "src/lib.rs"

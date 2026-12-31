@@ -46,6 +46,9 @@ phantombot/
 │   │   ├── tests/live/ tests/browser_live.rs   # the real sandbox and a real Chrome
 │   │   └── examples/eval_decision_model.rs     # calibration run of the threat judge (needs a key)
 │   ├── src-tauri/            # the desktop shell (Tauri): window, tray, permissions, updater; builds phantomyard-ai
+│   ├── chat-protocol/        # what a phantom and the chat app do the same way: encryption, envelopes, relay conversation
+│   ├── chat-core/            # the rules of the new chat app (#1283), without screen, socket or file; README.md first
+│   ├── chat-native/          # chat-core's database and clock on a computer or phone
 │   ├── console/              # phantomyard-ai.com, the Windows console launcher
 │   ├── contract/             # runs tests/contract/ against any built program
 │   ├── guards/               # tests of the repo itself: docs, installers, workflows, engine rules
