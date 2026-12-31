@@ -210,8 +210,8 @@ pub(crate) struct Relay {
     pub(crate) look: Option<Look>,
     /// Has a look ended on this connection?
     pub(crate) looked: bool,
-    /// When the last look for blurred dates began, and whether we have been away
-    /// since.
+    /// When the last look for blurred dates began, and whether the live feed was
+    /// away since. That counts from when it is back: what comes later, it brings.
     pub(crate) wide_at: Option<u64>,
     pub(crate) gap: bool,
 
@@ -613,6 +613,7 @@ impl Relays {
             }
             if relay.feed_at.is_some_and(|at| at <= now) {
                 relay.feed_at = None;
+                relay.gap = true;
                 relay.request(url, INBOX, live(&self.inbox), out);
             }
             if relay.check_at.is_some_and(|at| at <= now) {
@@ -766,8 +767,9 @@ impl Relays {
             Heard::Incoming(Incoming::Eose(subscription)) => (subscription, None, false),
             Heard::Incoming(Incoming::Closed(subscription)) => (subscription, None, true),
             Heard::SignedIn => {
-                // The feed was asked for again already.
-                relay.feed_at = None;
+                // The feed was asked for again already. On a new connection the first
+                // look comes after it.
+                relay.gap |= relay.feed_at.take().is_some() && relay.looked;
                 return news;
             }
             _ => return news,

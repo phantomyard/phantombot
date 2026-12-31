@@ -876,6 +876,56 @@ fn rel_041_the_moment_waits_for_what_came_by_itself() {
     assert_eq!(world.shown(ben, "anna"), ["Hello"]);
 }
 
+/// The connection stays, so nothing else tells that something was missed.
+#[test]
+fn sec_022_a_blurred_date_is_not_lost_while_the_live_feed_is_away() {
+    // A feed that comes back starts with the newest one, so there is always another.
+    let mut world = World::new();
+    let ben = world.device("ben");
+    world.open(ben, "anna");
+    world.wait(2 * HOUR);
+    world.end_feeds(0);
+    world.wait(1_000);
+    let event = blurred(&world, "Hello", 86_400);
+    world.publish(0, event);
+    let newer = from_group("newer", world.now());
+    world.publish(0, newer);
+    world.wait(MINUTE);
+    assert_eq!(world.shown(ben, "anna"), ["Hello"]);
+    // Once an hour is enough, so the next one may take that long.
+    world.end_feeds(0);
+    world.wait(1_000);
+    let event = blurred(&world, "Hello again", 86_400);
+    world.publish(0, event);
+    let newer = from_group("newer", world.now());
+    world.publish(0, newer);
+    world.wait(HOUR);
+    assert_eq!(world.shown(ben, "anna"), ["Hello", "Hello again"]);
+    assert_eq!(world.relays[0].attempts.len(), 1);
+}
+
+/// The questions go back two days once an hour and no more.
+#[test]
+fn sec_022_a_relay_that_keeps_ending_the_live_feed_is_not_asked_for_everything() {
+    let mut world = World::new();
+    world.relays[0].ends_feed = true;
+    let ben = world.device("ben");
+    world.wait(MINUTE);
+    let before = world.log.len();
+    world.wait(6 * HOUR);
+    let far_back = |line: &&String| {
+        let Some((_, filter)) = line.split_once(r#"["REQ","look","#) else {
+            return false;
+        };
+        let filter: serde_json::Value = serde_json::from_str(&filter[..filter.len() - 1]).unwrap();
+        let time: u64 = line.split(' ').next().unwrap().parse().unwrap();
+        filter["since"].as_u64().unwrap() + 86_400 < time / 1_000
+    };
+    let looks = world.log[before..].iter().filter(far_back).count();
+    assert!((4..=6).contains(&looks), "{looks}");
+    assert!(world.is_connected(ben, 0));
+}
+
 #[test]
 fn sec_022_a_blurred_date_loses_no_message() {
     let two_days = 2 * 86_400;

@@ -380,6 +380,20 @@ impl World {
         }
     }
 
+    /// The relay ends the live feeds and nothing else.
+    pub fn end_feeds(&mut self, relay: usize) {
+        let mut devices = Vec::new();
+        for (device, connection) in &mut self.relays[relay].connections {
+            if connection.asked.remove("inbox").is_some() {
+                devices.push(*device);
+            }
+        }
+        for device in devices {
+            let text = json!(["CLOSED", "inbox", "error: too busy"]).to_string();
+            self.post(relay, device, What::Text(text));
+        }
+    }
+
     fn connect(&mut self, relay: usize, device: usize) {
         let now = self.now;
         let it = &mut self.relays[relay];
