@@ -161,7 +161,7 @@ The person sees an error, the pane stays open with what was typed, and can be tr
 Bold, links and headings from a page or document are dropped and the text is kept.
 - Bug: saving did nothing and gave no error.
 - Test: paste bold text, a link and a heading, in the edit pane and when making a group. Save: the name is the plain text.
-- Sources: P510, T:e2e/e2e-group-name-paste-plain
+- Sources: P510, T:e2e/e2e-group-name-paste-plain, T:phantomchat/rich-value-plain-read
 
 ### GRP-034 Members see the pane without the admin's buttons
 Only the admin can change the name, add and remove members, make someone else admin and delete. Members see the list and "Leave". The admin does not see "Leave", because the group needs one.

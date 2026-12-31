@@ -118,7 +118,7 @@ It is not drawn behind the start screen, and it survives a change between light 
 The row of a chat and the top of that chat always say the same. The line stays when a message comes in, when you scroll away and back, and after a restart of the list. It goes away as soon as the work stops.
 - Bug: the top of the chat said "is working" and its row was empty, or the row still said it after the end.
 - Test: let a phantom work in a chat far down the list. Scroll away and back, and let another message come in. Row and chat agree at every moment.
-- Sources: P53, P385, I386, T:phantomchat/dialog-typing-indicator, T:phantomchat/dialog-typing-repaint
+- Sources: P53, P385, I386, T:phantomchat/dialog-typing-indicator, T:phantomchat/dialog-typing-repaint, P59
 
 ### LST-031 You can read that line in every theme
 Also in the row of the open chat, in light and dark.
@@ -189,7 +189,7 @@ It follows the order of the folder you are in.
 Drag its edge. If you make it narrow enough, only the pictures are left. The width is kept after a restart, and going back to a wide list is as easy.
 - Bug: buttons of the narrow list stood over the name of the chat on a very wide screen.
 - Test: drag to narrow and back at 1280 and 2200 pixels, and restart in between. All buttons stay inside the list.
-- Sources: P285, P549, T:phantomchat/ui-batch7, T:phantomchat/ui-batch9
+- Sources: P285, P549, T:phantomchat/ui-batch7, T:phantomchat/ui-batch9, P550, T:phantomchat/swipe-handler-hybrid-touch
 
 ### LST-051 The narrow list still tells you the news
 The picture has the unread number. A dot blinks while a phantom works, and stands still when an update is waiting. They never cover each other.

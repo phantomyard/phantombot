@@ -171,7 +171,7 @@ P249	fix(#246): log the stuck call's manager.method on invoke TIMEOUT
 P248	fix(#243): clean-quit-first Linux update restart via detached installer helper	
 P250	fix(#246): persistent OPFS diagnostics log for web + desktop, with export	
 P251	fix(voice): refresh sequential playback queue on play	
-P252	fix(#246): settle every custom-emoji lookup so callers never hang	
+P252	fix(#246): settle every custom-emoji lookup so callers never hang	only settled lookups of paid custom emoji on the fake server; the new app has none
 P256	fix(relay): preserve cooldown across brief opens and pool benching	
 P255	fix(#254): in-place OPFS appends and a bounded write for the diagnostics log	
 P258	fix(desktop): allow rlottie WebAssembly compilation	
@@ -605,7 +605,7 @@ C499a1da	0.21.0 nostra: attribute outgoing group messages to own user, not group
 C54d455d	0.21.0 nostra: parse entities in createTwebMessage so first render hits big-emoji path	
 C5127104	0.21.0 nostra: preserve outgoing attribution for own group messages across reload	
 C3814fe6	0.21.0 nostra: reactions strfry e-tag size rejection (regression of FIND-4e18d35d)	
-C81e0def	0.21.0 nostra: rename leftover eventId reference in sendMessage return	
+C81e0def	0.21.0 nostra: rename leftover eventId reference in sendMessage return	renamed a variable
 Cedf6397	0.21.0 nostra: render Nostra Emoji sticker click as Fluent PNG bubble	
 C2fc2068	0.21.0 nostra: show chat input in P2P groups by adding default_banned_rights	
 Cfca4cc1	0.21.0 nostra: show sender name in groups via shared User injection helper	
@@ -978,7 +978,7 @@ T:phantomchat/contacts-sync-adapter
 T:phantomchat/crdt-sync-shard		
 T:phantomchat/crdt-sync		
 T:phantomchat/crypto-latency		test tooling only
-T:phantomchat/custom-emoji-never-settles		
+T:phantomchat/custom-emoji-never-settles		as P252
 T:phantomchat/decision-model-settings		
 T:phantomchat/delete-contact		
 T:phantomchat/delete-dialog-session-wording		

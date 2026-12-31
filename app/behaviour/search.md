@@ -89,14 +89,14 @@ Each kind has its own list, newest first, also without a word. A kind it does no
 Forwarding, and adding someone, offers direct chats, groups, sessions and contacts, and you can search in it. The first rows are there at once, and the rest is added while you look.
 - Bug: groups were missing. With many groups the window seemed frozen before it opened.
 - Test: with 200 groups, press Forward: rows within half a second. A group and a session can be found and chosen.
-- Sources: P488, T:phantomchat/select-peers-first-render, T:phantomchat/select-peers-groups-stage, T:e2e/e2e-forward-picker-stalled-dialog
+- Sources: P488, T:phantomchat/select-peers-first-render, T:phantomchat/select-peers-groups-stage, T:e2e/e2e-forward-picker-stalled-dialog, P487, I283
 
 ### SRC-031 You are not in that list yourself
 There is no "Saved Messages" anywhere in the app.
 - Bug: the first row offered to send a message to yourself, which goes nowhere.
 - Test: press Forward and search for your own name. Then search for "saved" in the box above the list. Nothing comes up.
 - Old app: Forward is right, but the search box still offers "Saved Messages", and Ctrl with 0 opens it.
-- Sources: P488
+- Sources: P488, T:phantomchat/forward-popup-no-self
 
 ## Questions for the principal
 

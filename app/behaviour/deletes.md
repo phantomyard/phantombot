@@ -220,7 +220,7 @@ A removal wins over any addition with the same or an earlier time, whatever orde
 For sessions the words are Delete Session and Leave Session. If the role cannot be read, the app shows Leave.
 - Bug: admins saw "Leave Group" on a button that deleted the group.
 - Test: open the menu as admin, as member and with the group data unreadable, for a group and a session.
-- Sources: P314, P368, T:phantomchat/delete-dialog-session-wording
+- Sources: P314, P368, T:phantomchat/delete-dialog-session-wording, T:phantomchat/chat-menu-controls
 
 ## Deleting messages
 
