@@ -196,6 +196,21 @@ fn rel_013_what_was_refused_before_the_sign_in_is_repeated() {
     assert_eq!(world.shown(ben, "anna"), ["Hello"]);
 }
 
+/// Someone may listen at the slower relay only.
+#[test]
+fn rel_013_a_yes_from_one_relay_does_not_end_the_sign_in_at_another() {
+    let mut world = World::with_relays(2);
+    world.relays[1].asks_sign_in = true;
+    world.relays[1].delay_ms = 1_000;
+    let anna = world.device("anna");
+    world.send(anna, "ben", "Hello");
+    world.settle();
+    let envelopes = |world: &World| [0, 1].map(|relay| world.relays[relay].events.len());
+    assert_eq!(envelopes(&world), [2, 0]);
+    world.wait(9_000);
+    assert_eq!(envelopes(&world), [2, 2]);
+}
+
 #[test]
 fn lst_025_the_list_is_there_without_any_relay() {
     let mut world = World::new();

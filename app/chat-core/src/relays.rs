@@ -76,6 +76,7 @@ struct Relay {
     conversation: Conversation,
     connection: Option<Connection>,
     /// What this relay was given and has not answered, by the packet's number.
+    /// Seen through also when another relay has confirmed the packet.
     unanswered: Vec<(u64, Publication)>,
 }
 
@@ -214,12 +215,6 @@ impl Relays {
         });
         for packet in arrived.iter().filter_map(|n| self.packets.remove(n)) {
             news.confirmed.push((packet.event.id, packet.reader));
-        }
-        if !news.confirmed.is_empty() {
-            for relay in self.relays.values_mut() {
-                let waiting = |(number, _): &(u64, _)| self.packets.contains_key(number);
-                relay.unanswered.retain(waiting);
-            }
         }
         if let Heard::Incoming(Incoming::Event { event, .. }) = heard {
             news.event = Some(event);
