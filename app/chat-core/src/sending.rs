@@ -24,8 +24,8 @@ pub(crate) enum After {
         text: String,
         ids: Vec<String>,
         packets: Vec<Packet>,
-        /// Goes out once, and is only kept in here.
-        secret: Option<Box<Packet>>,
+        /// Goes out once, and is only kept in here. With the connection there was.
+        secret: Option<(Box<Packet>, u64)>,
     },
     Retry,
     /// The message to change or react to was looked up.
@@ -184,9 +184,9 @@ impl Core {
         if self.is_saving(&chat, &text) {
             return;
         }
-        if !self.relays.is_connected() {
+        let Some(connection) = self.relays.connection() else {
             return self.failed("the secret was not sent: no connection. Send it again later");
-        }
+        };
         let now = self.next_time(out);
         // The id of the message is stored. Without something random in it, a short
         // value could be found by trying.
@@ -205,12 +205,14 @@ impl Core {
         let mut batch = message.save(&rumor, message.written_at).to_vec();
         batch.extend(views(&[&rumor.id], &rumor.id));
         self.changes.push(Change::Message(message));
+        let ids = vec![rumor.id.clone()];
+        let packet = Packet::new(rumor, reader).limited(out.clock.now_ms(), &[]);
         let after = After::Sent {
             chat,
             text,
-            ids: vec![rumor.id.clone()],
+            ids,
             packets: Vec::new(),
-            secret: Some(Box::new(Packet::new(rumor, reader).limited(now, &[]))),
+            secret: Some((Box::new(packet), connection)),
         };
         self.submit(batch, after.into(), out);
     }
@@ -295,10 +297,9 @@ impl Core {
                 Ok(rows),
             ) if !rows[0].is_empty() => {
                 self.show(&rows, packets, out);
-                if let Some(secret) = secret {
-                    if self.relays.is_connected() {
-                        self.relays.add(vec![*secret], 0);
-                    } else {
+                if let Some((secret, connection)) = secret {
+                    let left = self.relays.send_once(*secret, connection, &self.keys, out);
+                    if let Some(secret) = left {
                         self.gave_up(&secret, out);
                     }
                 }

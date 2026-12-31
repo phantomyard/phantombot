@@ -205,6 +205,87 @@ fn msg_009_a_secret_does_not_go_out_when_the_connection_was_lost_meanwhile() {
     assert_eq!(state, Some(State::Failed));
 }
 
+/// The last connection goes away, and perhaps comes back at once.
+#[test]
+fn msg_009_a_secret_is_sent_at_once_or_never() {
+    #[derive(Debug, Clone, Copy, PartialEq)]
+    enum Lost {
+        BeforeTheAnswer,
+        RightAfterTheAnswer,
+        BeforeTheYes,
+    }
+    use Lost::*;
+    for lost in [BeforeTheAnswer, RightAfterTheAnswer, BeforeTheYes] {
+        for back_at_once in [true, false] {
+            let what = format!("{lost:?}, back at once: {back_at_once}");
+            let mut world = World::new();
+            let anna = world.device("anna");
+            world.knows(anna, "kai", "phantom");
+            world.settle();
+            world.relays[0].silent = true;
+            world.store_is_stuck(anna, true);
+            world.send(anna, "kai", &format!("/secret TOKEN {SECRET}"));
+            if lost != BeforeTheAnswer {
+                world.step_store(anna);
+            }
+            if lost == BeforeTheYes {
+                world.settle();
+                world.wait(1_000);
+            }
+            world.relay_goes_away(0);
+            if back_at_once {
+                world.relay_comes_back(0);
+            }
+            world.store_is_stuck(anna, false);
+            world.settle();
+            let state = |world: &World| world.messages(anna, "kai")[0].state;
+            // Once it was sent it may have arrived, so that is not known at once.
+            let sent = lost != BeforeTheAnswer;
+            let first = if sent { State::Sending } else { State::Failed };
+            assert_eq!(state(&world), Some(first), "{what}");
+            // Without a connection too.
+            world.wait(10_000);
+            assert_eq!(state(&world), Some(State::Failed), "{what}");
+            world.relays[0].silent = false;
+            world.relay_goes_away(0);
+            world.relay_comes_back(0);
+            world.wait(3_600_000);
+            assert_eq!(state(&world), Some(State::Failed), "{what}");
+            assert!(world.relays[0].events.is_empty(), "{what}");
+            let publications = world.log.iter().filter(|l| l.contains(r#" ["EVENT",{"#));
+            assert_eq!(publications.count(), usize::from(sent), "{what}");
+        }
+    }
+}
+
+#[test]
+fn msg_009_a_secret_does_not_wait_for_a_slow_store_or_behind_other_messages() {
+    let mut world = World::new();
+    let anna = world.device("anna");
+    world.knows(anna, "kai", "phantom");
+    world.settle();
+    let text = format!("/secret TOKEN {SECRET}");
+    world.store_is_stuck(anna, true);
+    world.send(anna, "kai", &text);
+    world.wait(10_000);
+    world.store_is_stuck(anna, false);
+    world.wait(3_600_000);
+    assert_eq!(world.messages(anna, "kai")[0].state, Some(State::Failed));
+    assert!(world.relays[0].events.is_empty());
+    // Twenty messages are to be sent, ten at a time, and the secret comes last.
+    world.store_is_stuck(anna, true);
+    for n in 0..20 {
+        world.send(anna, "ben", &n.to_string());
+    }
+    world.send(anna, "kai", &text);
+    for _ in 0..21 {
+        world.step_store(anna);
+    }
+    let kai = id("kai");
+    let sent = world.log.iter().filter(|l| l.contains(r#" ["EVENT",{"#));
+    assert_eq!(sent.filter(|l| l.contains(&kai)).count(), 1);
+}
+
 #[test]
 fn msg_009_a_secret_that_a_stop_cut_off_has_failed() {
     let mut world = World::new();

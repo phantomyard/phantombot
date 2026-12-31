@@ -160,6 +160,8 @@ pub(crate) struct Relays {
     /// Oldest first.
     packets: BTreeMap<u64, Packet>,
     numbers: u64,
+    /// How many times the last connection went away.
+    losses: u64,
 }
 
 impl Relays {
@@ -180,6 +182,7 @@ impl Relays {
             relays: urls.iter().map(relay).collect::<Option<_>>()?,
             packets: BTreeMap::new(),
             numbers: 0,
+            losses: 0,
         })
     }
 
@@ -199,7 +202,31 @@ impl Relays {
         }
     }
 
-    pub(crate) fn is_connected(&self) -> bool {
+    /// For [`Self::send_once`], if there is a connection at all.
+    pub(crate) fn connection(&self) -> Option<u64> {
+        self.is_connected().then_some(self.losses)
+    }
+
+    /// Sends a limited packet in this moment, so that it never waits in here. Gives
+    /// it back when it is too late: since it was made, all connections went away or
+    /// the time for an answer has passed.
+    pub(crate) fn send_once(
+        &mut self,
+        packet: Packet,
+        connection: u64,
+        keys: &Keys,
+        out: &mut Outside,
+    ) -> Option<Packet> {
+        let too_late = out.clock.now_ms() >= packet.next_at + AGAIN_MS;
+        if too_late || self.connection() != Some(connection) {
+            return Some(packet);
+        }
+        self.add(vec![packet], 0);
+        self.attempt(self.numbers, keys, out);
+        None
+    }
+
+    fn is_connected(&self) -> bool {
         self.relays.values().any(|r| r.connection.is_some())
     }
 
@@ -227,11 +254,13 @@ impl Relays {
     }
 
     pub(crate) fn disconnected(&mut self, url: &str) {
+        let before = self.is_connected();
         if let Some(relay) = self.relays.get_mut(url) {
             relay.connection = None;
             relay.unanswered.clear();
         }
-        if !self.is_connected() {
+        if before && !self.is_connected() {
+            self.losses += 1;
             for packet in self.packets.values_mut().filter(|p| !p.is_limited()) {
                 packet.attempts = 0;
             }
@@ -264,42 +293,50 @@ impl Relays {
         if !self.is_connected() {
             return over;
         }
-        let due = self.packets.iter_mut().filter(|(_, p)| p.next_at <= now);
-        for (number, packet) in due.take(AT_ONCE) {
-            if let Some([wait, rest @ ..]) = packet.waits {
-                packet.next_at = now + wait;
-                packet.waits = Some(rest);
-            } else {
-                packet.next_at = now + wait_ms(packet.attempts);
-                packet.attempts += 1;
-            }
-            let made = envelope(&mut out.random, &packet.event, keys, &packet.reader, now);
-            // It fails for a text that is too long, and `send` keeps those out.
-            let Ok(event) = made else {
-                continue;
-            };
-            for (url, relay) in &mut self.relays {
-                if relay.connection.is_none() {
-                    continue;
-                }
-                if let Ok(publication) = relay.conversation.publish(&event) {
-                    out.sockets.send(url, publication.frame().to_string());
-                    let before = relay.unanswered.remove(number);
-                    let mut envelopes = before.map_or(Vec::new(), |last| last.envelopes);
-                    if envelopes.len() == REMEMBERED {
-                        envelopes.remove(0);
-                    }
-                    envelopes.push(event.id.to_hex());
-                    let last = Unanswered {
-                        publication,
-                        until: packet.next_at,
-                        envelopes,
-                    };
-                    relay.unanswered.insert(*number, last);
-                }
-            }
+        let due = self.packets.iter().filter(|(_, p)| p.next_at <= now);
+        for number in due.map(|(n, _)| *n).take(AT_ONCE).collect::<Vec<_>>() {
+            self.attempt(number, keys, out);
         }
         over
+    }
+
+    fn attempt(&mut self, number: u64, keys: &Keys, out: &mut Outside) {
+        let now = out.clock.now_ms();
+        let Some(packet) = self.packets.get_mut(&number) else {
+            return;
+        };
+        if let Some([wait, rest @ ..]) = packet.waits {
+            packet.next_at = now + wait;
+            packet.waits = Some(rest);
+        } else {
+            packet.next_at = now + wait_ms(packet.attempts);
+            packet.attempts += 1;
+        }
+        let made = envelope(&mut out.random, &packet.event, keys, &packet.reader, now);
+        // It fails for a text that is too long, and `send` keeps those out.
+        let Ok(event) = made else {
+            return;
+        };
+        for (url, relay) in &mut self.relays {
+            if relay.connection.is_none() {
+                continue;
+            }
+            if let Ok(publication) = relay.conversation.publish(&event) {
+                out.sockets.send(url, publication.frame().to_string());
+                let before = relay.unanswered.remove(&number);
+                let mut envelopes = before.map_or(Vec::new(), |last| last.envelopes);
+                if envelopes.len() == REMEMBERED {
+                    envelopes.remove(0);
+                }
+                envelopes.push(event.id.to_hex());
+                let last = Unanswered {
+                    publication,
+                    until: packet.next_at,
+                    envelopes,
+                };
+                relay.unanswered.insert(number, last);
+            }
+        }
     }
 
     pub(crate) fn heard(&mut self, url: &str, text: &str, out: &mut Outside) -> News {
