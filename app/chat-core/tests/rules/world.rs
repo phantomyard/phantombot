@@ -42,6 +42,8 @@ pub struct Relay {
     pub url: String,
     /// Says no to every event.
     pub refuses: bool,
+    /// Stays connected, and does nothing with an event, not even answer.
+    pub silent: bool,
     /// Delivers everything twice.
     pub doubles: bool,
     /// Wants to know who is there before it does anything.
@@ -104,6 +106,7 @@ impl Relay {
             "CLOSE" => {
                 connection.asked.remove(message[1].as_str().unwrap());
             }
+            "EVENT" if self.silent => {}
             "EVENT" => {
                 let event: Event = serde_json::from_value(message[1].clone()).unwrap();
                 event.verify().unwrap();

@@ -1,5 +1,6 @@
 //! How the core runs: the store, the relays and the clock around it.
 use phantomyard_chat_core::{Change, Command, Input};
+use serde_json::{json, Value};
 
 use crate::world::{id, World};
 
@@ -194,6 +195,61 @@ fn rel_013_what_was_refused_before_the_sign_in_is_repeated() {
     // Sooner than the next attempt that would be made anyway.
     world.wait(9_000);
     assert_eq!(world.shown(ben, "anna"), ["Hello"]);
+}
+
+/// How many events the device still wants an answer to from this relay: the relay
+/// now asks for a sign-in for all it ever got, and sees what is sent again.
+fn still_unanswered(world: &mut World, device: usize, relay: usize) -> usize {
+    let url = world.relays[relay].url.clone();
+    let sent = format!(" {device} > {url} [\"EVENT\",");
+    let events = |lines: &[String]| -> Vec<Value> {
+        let events = lines.iter().filter_map(|line| line.split_once(&sent));
+        events
+            .map(|(_, rest)| serde_json::from_str(&rest[..rest.len() - 1]).unwrap())
+            .collect()
+    };
+    let refused = events(&world.log)
+        .into_iter()
+        .map(|event| json!(["OK", event["id"], false, "auth-required: who are you?"]));
+    let texts: Vec<Value> = [json!(["AUTH", "prove it"])]
+        .into_iter()
+        .chain(refused)
+        .collect();
+    let before = world.log.len();
+    for text in texts {
+        let (relay, text) = (url.clone(), text.to_string());
+        world.give(device, Input::Heard { relay, text });
+    }
+    world.settle();
+    events(&world.log[before..]).len()
+}
+
+#[test]
+fn a_silent_relay_does_not_fill_the_memory_with_attempts() {
+    let mut world = World::new();
+    world.relays[0].silent = true;
+    let anna = world.device("anna");
+    world.send(anna, "ben", "Hello");
+    world.wait(24 * 3_600_000);
+    // The last attempt for Ben and for Anna's other devices.
+    assert_eq!(still_unanswered(&mut world, anna, 0), 2);
+}
+
+#[test]
+fn a_silent_relay_does_not_fill_the_memory_with_what_another_confirmed() {
+    let mut world = World::with_relays(2);
+    world.relays[1].silent = true;
+    let anna = world.device("anna");
+    for _ in 0..50 {
+        world.send(anna, "ben", "Hello");
+        world.wait(60_000);
+    }
+    assert_eq!(world.relays[0].events.len(), 100);
+    assert_eq!(still_unanswered(&mut world, anna, 1), 0);
+    // And then the app rests again.
+    let before = world.log.len();
+    world.wait(24 * 3_600_000);
+    assert_eq!(world.log.len(), before);
 }
 
 /// Someone may listen at the slower relay only.

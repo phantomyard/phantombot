@@ -77,9 +77,15 @@ pub(crate) fn confirmed(id: String, reader: PublicKey) -> Statement {
 struct Relay {
     conversation: Conversation,
     connection: Option<Connection>,
-    /// What this relay was given and has not answered, by the packet's number.
-    /// Seen through also when another relay has confirmed the packet.
-    unanswered: Vec<(u64, Publication)>,
+    /// The last attempt this relay has not answered, by the packet's number. Kept
+    /// until the next one is due, also when another relay has confirmed the
+    /// packet: this one may still ask for a sign-in.
+    unanswered: BTreeMap<u64, Unanswered>,
+}
+
+struct Unanswered {
+    publication: Publication,
+    until: u64,
 }
 
 #[derive(Default)]
@@ -106,7 +112,7 @@ impl Relays {
             let relay = Relay {
                 conversation,
                 connection: None,
-                unanswered: Vec::new(),
+                unanswered: BTreeMap::new(),
             };
             Some((url.to_string(), relay))
         };
@@ -151,19 +157,25 @@ impl Relays {
     pub(crate) fn disconnected(&mut self, url: &str) {
         if let Some(relay) = self.relays.get_mut(url) {
             relay.connection = None;
+            relay.unanswered.clear();
         }
     }
 
     pub(crate) fn next_wake(&self) -> Option<u64> {
         let connected = self.relays.values().any(|r| r.connection.is_some());
         let packets = self.packets.values().filter(|_| connected);
-        packets.map(|packet| packet.next_at).min()
+        let unanswered = self.relays.values().flat_map(|r| r.unanswered.values());
+        let attempts = packets.map(|packet| packet.next_at);
+        attempts.chain(unanswered.map(|last| last.until)).min()
     }
 
     /// Gives every packet that is due to all connected relays, in a new envelope:
     /// a relay does not pass on one that it has already delivered.
     pub(crate) fn wake(&mut self, keys: &Keys, out: &mut Outside) {
         let now = out.clock.now_ms();
+        for relay in self.relays.values_mut() {
+            relay.unanswered.retain(|_, last| last.until > now);
+        }
         let due = self.packets.iter_mut().filter(|(_, p)| p.next_at <= now);
         for (number, packet) in due.take(AT_ONCE) {
             packet.next_at = now + (AGAIN_MS << packet.attempts.min(6));
@@ -178,7 +190,9 @@ impl Relays {
                 }
                 if let Ok(publication) = relay.conversation.publish(&event) {
                     out.sockets.send(url, publication.frame().to_string());
-                    relay.unanswered.push((*number, publication));
+                    let until = packet.next_at;
+                    let last = Unanswered { publication, until };
+                    relay.unanswered.insert(*number, last);
                 }
             }
         }
@@ -196,25 +210,28 @@ impl Relays {
         let Ok((heard, frames)) = relay.conversation.receive(connection, text, now) else {
             // It refused our sign-in. Nothing will come of this connection.
             relay.connection = None;
+            relay.unanswered.clear();
             return news;
         };
         let mut send = |frame: &Json| out.sockets.send(url, frame.to_string());
         frames.iter().for_each(&mut send);
         let mut arrived = Vec::new();
-        relay.unanswered.retain_mut(|(number, publication)| {
-            match publication.heard(&heard, &relay.conversation) {
-                Progress::Waiting => true,
-                Progress::SendAgain => {
-                    send(publication.frame());
-                    true
+        relay
+            .unanswered
+            .retain(|number, Unanswered { publication, .. }| {
+                match publication.heard(&heard, &relay.conversation) {
+                    Progress::Waiting => true,
+                    Progress::SendAgain => {
+                        send(publication.frame());
+                        true
+                    }
+                    Progress::Accepted => {
+                        arrived.push(*number);
+                        false
+                    }
+                    Progress::Rejected => false,
                 }
-                Progress::Accepted => {
-                    arrived.push(*number);
-                    false
-                }
-                Progress::Rejected => false,
-            }
-        });
+            });
         for packet in arrived.iter().filter_map(|n| self.packets.remove(n)) {
             news.confirmed.push((packet.event.id, packet.reader));
         }
