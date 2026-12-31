@@ -8,7 +8,7 @@ use serde_json::json;
 use crate::messages::{self, folded, views, Message, State};
 use crate::relays::Packet;
 use crate::store::{Answer, Statement, Value};
-use crate::{reactions, Change, Core, Outside, Write};
+use crate::{reactions, Change, Core, Outside, Then, Write};
 
 /// In characters. A longer text goes out as several messages (MSG-006).
 const LONGEST: usize = 4096;
@@ -338,7 +338,9 @@ impl Core {
         }
         batch.extend(views(&[id], id));
         let mut write = Write::new(format!("{id} {}", packet.reader), batch);
-        write.unconfirmed = Some(packet).filter(Packet::is_stored);
+        if packet.is_stored() {
+            write.then = Then::Repeat(packet);
+        }
         self.keep(write, out);
     }
 

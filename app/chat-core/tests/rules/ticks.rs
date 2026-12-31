@@ -111,6 +111,31 @@ fn msg_032_a_phantom_names_the_id_in_the_envelope() {
     }
 }
 
+/// The search for the message is the only thing that fails, and the relay does not say
+/// it again.
+#[test]
+fn msg_032_a_confirmation_whose_message_could_not_be_looked_up_is_not_lost() {
+    let mut world = World::new();
+    let anna = world.device("anna");
+    world.wait(1_000);
+    world.send(anna, "ben", "Hello");
+    world.settle();
+    let written_at = world.messages(anna, "ben")[0].written_at.to_string();
+    let tags: [&[&str]; 2] = [&["e", &written_at], &["receipt-type", "delivery"]];
+    world.store_is_stuck(anna, true);
+    world.deliver(by_hand("ben", "anna", "", &tags, world.now()));
+    world.settle();
+    world.relays[0].events.clear();
+    world.step_store(anna);
+    world.store_fails(anna, 1);
+    world.store_is_stuck(anna, false);
+    world.settle();
+    assert_eq!(world.fails_left(anna), 0);
+    assert_eq!(state(&world, anna), Some(State::Sent));
+    world.wait(11_000);
+    assert_eq!(state(&world, anna), Some(State::Delivered));
+}
+
 /// A relay gives the newest first, so on a second device the ticks come first.
 #[test]
 fn msg_032_a_confirmation_may_come_before_its_message() {

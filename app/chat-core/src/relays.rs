@@ -37,14 +37,11 @@ const THEN_AFTER_MS: &[u64] = &[12_000, 25_000];
 /// How long a relay gets to store what it took before we ask for it.
 const CHECK_AFTER: u64 = 2_000;
 const HOUR: u64 = 3_600_000;
-/// How many envelopes that could not be read are asked for again at a start.
-const UNREAD: i64 = 500;
 
 /// The names of our subscriptions. Only the first stays open.
 const INBOX: &str = "inbox";
 pub(crate) const LOOK: &str = "look";
 const CHECK: &str = "check";
-const AGAIN: &str = "again";
 
 /// The wait after so many earlier attempts.
 pub(crate) fn wait_ms(attempts: u32) -> u64 {
@@ -267,7 +264,7 @@ impl Relay {
     }
 
     pub(crate) fn request(&mut self, url: &str, id: &str, filter: Filter, out: &mut Outside) {
-        // It cannot fail: the names are ours, and there are four.
+        // It cannot fail: the names are ours, and there are three.
         if let Ok(request) = self.conversation.request(id, vec![filter]) {
             out.sockets.send(url, request.frame().to_string());
             let _ = self.conversation.subscribed(request);
@@ -285,7 +282,7 @@ impl Relay {
         self.checking.clear();
         self.check_at = None;
         self.unanswered.clear();
-        for id in [LOOK, CHECK, AGAIN] {
+        for id in [LOOK, CHECK] {
             self.conversation.unsubscribe(id);
         }
     }
@@ -318,8 +315,6 @@ pub(crate) struct Relays {
     /// we last counted.
     losses: u64,
     was_connected: bool,
-    /// Envelopes that an earlier run could not read.
-    unread: Vec<EventId>,
 
     pub(crate) online: bool,
     pub(crate) hidden: Option<Hidden>,
@@ -379,7 +374,6 @@ impl Relays {
             numbers: 0,
             losses: 0,
             was_connected: false,
-            unread: Vec::new(),
             online: true,
             hidden: None,
             next_open: 0,
@@ -396,7 +390,7 @@ impl Relays {
     }
 
     /// What [`Self::read`] needs from the store.
-    pub(crate) fn stored(&self) -> [Statement; 4] {
+    pub(crate) fn stored(&self) -> [Statement; 3] {
         [
             outgoing(),
             // A list from before an update does not win from the one in the update.
@@ -405,12 +399,6 @@ impl Relays {
                 [(&*self.shipped).into()],
             ),
             Relay::places(),
-            Statement::new(
-                "SELECT event FROM unread
-                 WHERE NOT EXISTS (SELECT 1 FROM handled WHERE handled.event = unread.event)
-                 ORDER BY number DESC LIMIT ?1",
-                [UNREAD.into()],
-            ),
         ]
     }
 
@@ -426,8 +414,6 @@ impl Relays {
                 relay.read_place(row);
             }
         }
-        let ids = rows[3].iter().filter_map(|row| row.text(0).ok());
-        self.unread = ids.filter_map(|id| EventId::from_hex(id).ok()).collect();
     }
 
     /// Takes over packets that the store kept.
@@ -578,10 +564,6 @@ impl Relays {
             out.sockets.send(url, frame.to_string());
         }
         relay.look_after_a_gap(url, &self.inbox, now, out);
-        if !self.unread.is_empty() {
-            let filter = self.inbox.clone().ids(self.unread.iter().copied());
-            relay.request(url, AGAIN, filter, out);
-        }
         self.all_due(now);
     }
 
@@ -806,10 +788,6 @@ impl Relays {
                 send(&relay.conversation.unsubscribe(CHECK));
                 relay.check_at = Some(now);
             }
-            (AGAIN, Some(event)) => self.unread.retain(|id| *id != event.id),
-            // A sign-in repeats the question.
-            (AGAIN, None) if refused && relay.conversation.authentication_pending() => {}
-            (AGAIN, None) => send(&relay.conversation.unsubscribe(AGAIN)),
             (_, None) if refused => {
                 // After 5, 10, 20 seconds and so on, at the longest 5 minutes.
                 relay.feed_at = Some(now + (5_000 << relay.feed_ends.min(6)).min(300_000));

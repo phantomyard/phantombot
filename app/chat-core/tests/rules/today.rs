@@ -101,6 +101,8 @@ fn an_envelope_from_someone_who_is_a_contact_later_is_not_lost() {
     world.restart(nova);
     world.settle();
     assert!(chat(&mut world, nova, recorded, "alex").is_empty());
+    // By then the relay has forgotten them.
+    world.relays[0].events.clear();
     let alex = recorded["accounts"]["alex"]["publicKey"].as_str().unwrap();
     let add = "INSERT INTO contact (id, entry) VALUES (?1, ?2)";
     world.sql(nova, add, &[alex, r#"{"deleted":true}"#]);
@@ -139,6 +141,15 @@ fn msg_048_nothing_of_the_recorded_control_traffic_shows() {
                 _ => 0,
             };
             assert_eq!(handled, expected, "{name}");
+            let unread = world.sql(device, "SELECT 1 FROM unread", &[]).len();
+            let me = &recorded["accounts"][name]["publicKey"];
+            let events = recorded["events"].as_array().unwrap().iter();
+            let envelopes = events.filter(|entry| entry["event"]["kind"] == 1059);
+            let for_me = envelopes.filter(|entry| {
+                let tags = entry["event"]["tags"].as_array().unwrap();
+                tags.iter().any(|tag| tag[0] == "p" && tag[1] == *me)
+            });
+            assert_eq!(handled + unread, for_me.count(), "{name}");
         }
     }
 }

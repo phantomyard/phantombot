@@ -303,9 +303,9 @@ impl Relays {
     }
 
     /// After everything that happens: goes on with what was waiting for it.
-    pub(crate) fn settle(&mut self, busy: &BTreeSet<String>, now: u64, out: &mut Outside) {
+    pub(crate) fn settle(&mut self, in_hand: &BTreeSet<String>, now: u64, out: &mut Outside) {
         self.count_losses();
-        self.go_on_looking(busy, now, out);
+        self.go_on_looking(in_hand, now, out);
         if let Some(hidden) = &mut self.hidden {
             let done = |relay: &Relay| match relay.link {
                 Link::Open(_) => relay.looked && relay.check_at.is_none(),

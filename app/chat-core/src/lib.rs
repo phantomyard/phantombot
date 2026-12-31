@@ -3,7 +3,7 @@
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 use nostr::secp256k1::rand::{CryptoRng, RngCore};
-use nostr::Keys;
+use nostr::{Event, Keys};
 use phantomyard_chat_protocol::crypto::{Rumor, V2Context};
 
 mod catch_up;
@@ -186,6 +186,18 @@ enum After {
     Kept(Write),
 }
 
+/// What to do when a [`Write`] is done.
+enum Then {
+    Nothing,
+    /// A relay has this now. The other device did not confirm it yet if the first
+    /// statement returned a row.
+    Repeat(Packet),
+    /// The message it is for was looked up.
+    Tick(receiving::Tick),
+    /// These envelopes could not be read before.
+    Open,
+}
+
 /// A write of something that nobody will tell us again. It is repeated until the
 /// store has done it.
 struct Write {
@@ -195,15 +207,14 @@ struct Write {
     /// - `<id> <reader>` and `<id> failed`: the same statements every time;
     /// - `read <chat>`: made from all that is unread in the store, and an earlier
     ///   write that is not done left its messages unread there;
+    /// - `unread`: a second one while one is not done begins at the start;
     /// - `relay <address>` and a list of relays: the whole of what is known now.
     name: String,
     /// Ends as [`Core::show`] wants it, if there is something to show or send.
     batch: Vec<Statement>,
     /// To send, if the batch saved them.
     packets: Vec<Packet>,
-    /// A message that a relay has now. The other device did not confirm it yet if
-    /// the first statement returned a row.
-    unconfirmed: Option<Packet>,
+    then: Then,
     attempts: u32,
     next_at: u64,
 }
@@ -214,7 +225,7 @@ impl Write {
             name,
             batch,
             packets: Vec::new(),
-            unconfirmed: None,
+            then: Then::Nothing,
             attempts: 0,
             next_at: 0,
         }
@@ -241,7 +252,9 @@ pub struct Core {
     /// The envelopes that are being handled, by id.
     in_hand: BTreeSet<String>,
     /// Opened envelopes for chats that are not on screen. They have time.
-    later: VecDeque<(String, Rumor)>,
+    later: VecDeque<(Box<Event>, Rumor)>,
+    /// Open the envelopes in `unread` with a higher number than this again.
+    again: Option<i64>,
     /// How many searches there were.
     searches: u64,
     waiting: BTreeMap<u64, After>,
@@ -272,6 +285,7 @@ impl Core {
             last_written: 0,
             in_hand: BTreeSet::new(),
             later: VecDeque::new(),
+            again: None,
             searches: 0,
             waiting: BTreeMap::new(),
             writing: BTreeMap::new(),
@@ -290,6 +304,7 @@ impl Core {
         self.happened(input, out);
         if self.started {
             self.relays.settle(&self.in_hand, self.now, out);
+            self.read_again(out);
         }
         for (name, batch) in std::mem::take(&mut self.relays.saves) {
             self.keep(Write::new(name, batch), out);
@@ -346,8 +361,8 @@ impl Core {
                     self.gave_up(&packet, out);
                 }
                 let some = self.later.len().min(relays::AT_ONCE);
-                for (envelope, rumor) in self.later.drain(..some).collect::<Vec<_>>() {
-                    self.take_in(envelope, rumor, out);
+                for (event, rumor) in self.later.drain(..some).collect::<Vec<_>>() {
+                    self.take_in(&event, rumor, out);
                 }
             }
         }
@@ -411,11 +426,17 @@ impl Core {
         let next = self.writing.remove(&write.name).flatten();
         match answer {
             Ok(rows) => {
+                if let Then::Tick(tick) = write.then {
+                    return self.tick_found(write.name, tick, &rows[0], out);
+                }
                 self.in_hand.remove(&write.name);
                 let did = self.show(&rows, write.packets, out);
-                if let Some(packet) = write.unconfirmed.filter(|_| did) {
-                    // Now that a relay has it, the other device should confirm it.
-                    self.relays.add(vec![packet.repeat(self.now)], self.now);
+                match write.then {
+                    Then::Repeat(packet) if did => {
+                        self.relays.add(vec![packet.repeat(self.now)], self.now);
+                    }
+                    Then::Open => self.open_again(&rows[0], out),
+                    _ => {}
                 }
                 if let Some(next) = next {
                     self.keep(next, out);

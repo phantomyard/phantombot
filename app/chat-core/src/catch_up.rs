@@ -168,9 +168,14 @@ impl Relay {
 }
 
 impl Relays {
-    /// Goes on with every look whose page is stored. `busy` has the envelopes that
-    /// the store has not finished.
-    pub(crate) fn go_on_looking(&mut self, busy: &BTreeSet<String>, now: u64, out: &mut Outside) {
+    /// Goes on with every look whose page is stored. `in_hand` has the envelopes that
+    /// are not.
+    pub(crate) fn go_on_looking(
+        &mut self,
+        in_hand: &BTreeSet<String>,
+        now: u64,
+        out: &mut Outside,
+    ) {
         for (url, relay) in self.relays.iter_mut().filter(|(_, r)| r.is_open()) {
             let Some(look) = &mut relay.look else {
                 continue;
@@ -178,7 +183,7 @@ impl Relays {
             let Some(end) = look.end else {
                 continue;
             };
-            while look.page.first().is_some_and(|id| !busy.contains(id)) {
+            while look.page.first().is_some_and(|id| !in_hand.contains(id)) {
                 look.page.pop_first();
             }
             if !look.page.is_empty() {
@@ -202,7 +207,10 @@ impl Relays {
             relay.look = None;
             relay.looked = true;
             self.synced = true;
-            if long || relay.saved + SAVE_EVERY <= started || started < relay.saved {
+            let late = relay.saved + SAVE_EVERY <= started || started < relay.saved;
+            // An envelope from the live feed may be older than all of the look. After a
+            // stop only an early beginning brings it again.
+            if in_hand.is_empty() && (long || late) {
                 relay.saved = started;
                 self.saves.push(relay.save_place(url));
             }

@@ -1,5 +1,7 @@
 //! When there is a connection with which relay, and that nothing gets lost by it.
-use nostr::secp256k1::rand::{rngs::StdRng, Rng, SeedableRng};
+use std::collections::BTreeMap;
+
+use nostr::secp256k1::rand::{rngs::StdRng, seq::IteratorRandom, Rng, SeedableRng};
 use nostr::Event;
 use phantomyard_chat_core::*;
 use phantomyard_chat_protocol::crypto::{create_rumor, envelope};
@@ -604,43 +606,67 @@ fn rel_040_a_message_the_relay_does_not_announce_still_comes() {
     assert_eq!(world.shown(ben, "anna"), ["Hello"]);
 }
 
+/// As many as someone in busy groups may have. They come from the store: a relay may
+/// have forgotten them.
 #[test]
-fn rel_040_what_could_not_be_read_is_asked_for_by_its_id() {
+fn rel_040_what_could_not_be_read_is_opened_again_at_a_start() {
     let mut world = World::new();
+    old_events(&mut world, 600);
     let ben = world.device("ben");
-    // So old that no look finds it, and an earlier version could not read it.
     world.wait(MINUTE);
-    let text = blurred(&world, "Hello", 10 * 86_400);
-    let event = text.id.to_hex();
-    world.relays[0].events.push(text);
-    // A question always brings the newest one.
-    old_events(&mut world, 1);
-    let newer = blurred(&world, "newer", 86_400);
-    world.relays[0].events.push(newer);
-    world.wait(HOUR);
-    world.restart(ben);
-    world.wait(HOUR);
-    assert_eq!(world.shown(ben, "anna"), ["newer"]);
-    world.sql(ben, "INSERT INTO unread (event) VALUES (?1)", &[&event]);
+    world.relays[0].events.clear();
+    // An earlier version could not read the second.
+    let event = blurred(&world, "Hello", 0);
+    let (id, json) = (event.id.to_hex(), serde_json::to_string(&event).unwrap());
+    for row in [["damaged", "{"], [&id, &json]] {
+        let add = "INSERT INTO unread (id, event) VALUES (?1, ?2)";
+        world.sql(ben, add, &row);
+    }
     world.restart(ben);
     world.settle();
-    assert!(world.shown(ben, "anna").contains(&"Hello"));
-    // Once it is read, that is over.
-    let before = world.log.len();
-    world.restart(ben);
-    world.settle();
-    let asks = |line: &String| line.contains(&event) && line.contains("REQ");
-    assert!(!world.log[before..].iter().any(asks));
+    assert_eq!(world.shown(ben, "anna"), ["Hello"]);
+    // The others stay for the next version.
+    assert_eq!(world.sql(ben, "SELECT 1 FROM unread", &[]).len(), 601);
+    assert_eq!(world.sql(ben, "SELECT 1 FROM handled", &[]).len(), 1);
 }
 
+/// A relay sends the same envelope while the store looks for it.
 #[test]
-fn rel_040_what_cannot_be_read_is_remembered() {
+fn rel_040_what_is_opened_again_may_come_in_at_the_same_moment() {
     let mut world = World::new();
-    old_events(&mut world, 3);
     let ben = world.device("ben");
+    world.wait(MINUTE);
+    let event = blurred(&world, "Hello", 0);
+    let row = [&*event.id.to_hex(), &serde_json::to_string(&event).unwrap()];
+    let add = "INSERT INTO unread (id, event) VALUES (?1, ?2)";
+    world.sql(ben, add, &row);
+    world.store_is_stuck(ben, true);
+    world.restart(ben);
+    world.store_is_stuck(ben, true);
+    world.step_store(ben);
+    world.wait(1_000);
+    world.publish(0, event);
+    world.wait(1_000);
+    world.store_is_stuck(ben, false);
     world.settle();
-    assert_eq!(world.sql(ben, "SELECT 1 FROM unread", &[]).len(), 3);
-    assert!(world.sql(ben, "SELECT 1 FROM handled", &[]).is_empty());
+    assert_eq!(world.shown(ben, "anna"), ["Hello"]);
+}
+
+/// Every answer is an envelope too, so a quick talk fills more than one page.
+#[test]
+fn rel_040_a_busy_minute_causes_no_rush() {
+    let mut world = World::new();
+    let [anna, ben] = ["anna", "ben"].map(|name| world.device(name));
+    for _ in 0..60 {
+        world.send(anna, "ben", "Hello");
+        world.wait(1_000);
+    }
+    let before = world.log.len();
+    world.wait(MINUTE);
+    let start = format!(" {ben} > ");
+    let asks = |line: &&String| line.contains(&start) && line.contains("[\"REQ\",\"look\"");
+    let asked = world.log[before..].iter().filter(asks).count();
+    assert!((4..=12).contains(&asked), "{asked}");
 }
 
 #[test]
@@ -715,6 +741,24 @@ fn rel_041_the_moment_waits_for_what_is_not_saved_yet() {
 }
 
 /// An envelope with a date in the past, as other apps make them.
+/// It came by the live feed, and its date is too old for any look but one from before
+/// it was here.
+#[test]
+fn rel_041_the_moment_waits_for_what_came_by_itself() {
+    let mut world = World::new();
+    let ben = world.device("ben");
+    world.wait(MINUTE);
+    let refuse = "CREATE TRIGGER no BEFORE INSERT ON message BEGIN SELECT raise(ABORT, 'no'); END";
+    world.sql(ben, refuse, &[]);
+    let event = blurred(&world, "Hello", 47 * 3_600);
+    world.publish(0, event);
+    world.wait(4 * HOUR);
+    world.sql(ben, "DROP TRIGGER no", &[]);
+    world.restart(ben);
+    world.settle();
+    assert_eq!(world.shown(ben, "anna"), ["Hello"]);
+}
+
 #[test]
 fn sec_022_a_blurred_date_loses_no_message() {
     let two_days = 2 * 86_400;
@@ -924,11 +968,13 @@ fn a_clock_that_is_set_back_hides_no_message() {
     world.set_clock_back(10 * MINUTE);
     world.relay_goes_away(0);
     for text in ["one", "two"] {
-        let text = blurred(&world, text, 0);
+        // By the clock that is right now.
+        let text = blurred(&world, text, 600);
         world.publish(0, text);
         world.wait(1_000);
     }
     world.wait(5 * MINUTE);
+    world.open(ben, "anna");
     world.relay_comes_back(0);
     world.wait(1_000);
     assert_eq!(world.shown(ben, "anna"), ["one", "two"]);
@@ -938,27 +984,50 @@ fn a_clock_that_is_set_back_hides_no_message() {
 fn storm(seed: u64) {
     let mut random = StdRng::seed_from_u64(seed);
     let mut world = World::with_relays(4);
-    let people = ["anna", "ben", "carl"];
+    let people = ["anna", "ben", "carl", "anna"];
     let devices = people.map(|name| world.device(name));
-    let mut sent = Vec::new();
-    for n in 0..60 {
+    for device in devices {
+        world.clock_is_off(device, random.gen_range(-30_000..30_000));
+    }
+    world.wait(MINUTE);
+    for n in 0..120 {
         let device = random.gen_range(0..devices.len());
         let relay = random.gen_range(0..4);
-        match random.gen_range(0..16) {
-            0..=4 => {
-                let to = people[(device + random.gen_range(1..3)) % 3];
-                world.send(devices[device], to, &n.to_string());
-                // Else a restart takes it along, as a crash would.
-                world.settle();
-                sent.push((device, to, n.to_string()));
+        let others = people.iter().filter(|name| **name != people[device]);
+        let other = *others.choose(&mut random).unwrap();
+        let any = "SELECT id FROM message ORDER BY random()";
+        let own = "SELECT id FROM message WHERE state IS NOT NULL ORDER BY random()";
+        let mut one = |sql| {
+            Some(
+                world
+                    .sql(device, sql, &[])
+                    .first()?
+                    .text(0)
+                    .ok()?
+                    .to_owned(),
+            )
+        };
+        let (any, own) = (one(any), one(own));
+        match (random.gen_range(0..26), any, own) {
+            (0..=5, ..) => world.send(device, other, &format!("text {n}")),
+            (6 | 7, _, Some(id)) => {
+                let text = format!("changed {n}");
+                world.command(device, Command::Edit { id, text });
             }
-            5 | 6 => world.relay_goes_away(relay),
-            7 | 8 => world.relays[relay].away = false,
-            9 => world.cut(relay),
-            10 => world.relays[relay].dark ^= true,
-            11 => world.give(device, Input::Network(random.gen())),
-            12 => world.give(device, Input::Visible(random.gen())),
-            13 => {
+            (8 | 9, Some(id), _) => {
+                let emoji = ["👍", "❤️"][random.gen_range(0..2)].into();
+                let on = random.gen_range(0..3) > 0;
+                world.command(device, Command::React { id, emoji, on });
+            }
+            (10 | 11, ..) => world.open(device, other),
+            (12, ..) => world.command(device, Command::Leave),
+            (13 | 14, ..) => world.relay_goes_away(relay),
+            (15 | 16, ..) => world.relays[relay].away = false,
+            (17, ..) => world.cut(relay),
+            (18, ..) => world.relays[relay].dark ^= true,
+            (19, ..) => world.give(device, Input::Network(random.gen())),
+            (20, ..) => world.give(device, Input::Visible(random.gen())),
+            (21, ..) => {
                 let input = if random.gen() {
                     Input::Sleep
                 } else {
@@ -966,8 +1035,16 @@ fn storm(seed: u64) {
                 };
                 world.give(device, input);
             }
-            14 => world.restart(device),
-            _ => world.set_clock_back(random.gen_range(0..600_000)),
+            (22 | 23, ..) => world.store_fails(device, random.gen_range(1..6)),
+            (24, ..) => world.set_clock_back(random.gen_range(0..600_000)),
+            _ => {}
+        }
+        // The app may stop at any moment, also before this is stored.
+        for _ in 0..random.gen_range(0..40) {
+            world.step();
+        }
+        if random.gen_range(0..12) == 0 {
+            world.restart(device);
         }
         let wait = [10, 1_000, 20_000, 200_000][random.gen_range(0..4)];
         world.wait(random.gen_range(0..wait));
@@ -976,23 +1053,56 @@ fn storm(seed: u64) {
         (relay.away, relay.dark) = (false, false);
     }
     for device in devices {
+        world.store_fails(device, 0);
+        world.give(device, Input::Start);
         world.give(device, Input::Network(true));
         world.give(device, Input::Visible(true));
     }
     // Longer than the longest wait of a packet.
     world.wait(20 * MINUTE);
-    for (device, name) in people.iter().enumerate() {
+    let mut lists = Vec::new();
+    for device in devices {
         assert_eq!(connected(&world, device).len(), 4, "seed {seed}");
-        let waits = world.sql(device, "SELECT 1 FROM outgoing", &[]).len();
-        assert_eq!(waits, 0, "seed {seed}");
-        let all = "SELECT text FROM message ORDER BY CAST(text AS INTEGER)";
+        let waits = "SELECT id FROM outgoing UNION ALL SELECT id FROM unread
+             UNION ALL SELECT message FROM early";
+        assert_eq!(world.sql(device, waits, &[]).len(), 0, "seed {seed}");
+        let all = "SELECT id, json_array(sender, written_at, text, edited_at, (
+                 SELECT json_group_array(json_array(emoji, sender)) FROM (
+                     SELECT emoji, r.sender FROM reaction r
+                     WHERE r.message = message.id AND r.removed = 0 ORDER BY emoji, r.sender))),
+             chat, state, unread FROM message";
+        let row = |row: &store::Row| {
+            let text = |n| row.text(n).unwrap().to_owned();
+            (
+                text(0),
+                (text(1), text(2), row.integer(3).ok(), row.integer(4)),
+            )
+        };
         let rows = world.sql(device, all, &[]);
-        let texts: Vec<_> = rows.iter().map(|row| row.text(0).unwrap()).collect();
-        let mine = sent
-            .iter()
-            .filter(|(from, to, _)| *from == device || to == name);
-        let mine: Vec<_> = mine.map(|(_, _, text)| &**text).collect();
-        assert_eq!(texts, mine, "seed {seed}");
+        let list: BTreeMap<_, _> = rows.iter().map(row).collect();
+        assert_eq!(list.len(), rows.len());
+        lists.push(list);
+    }
+    let messages: usize = lists.iter().map(BTreeMap::len).sum();
+    assert!(messages > 20, "seed {seed}");
+    let named = |name| {
+        let devices = people.iter().enumerate();
+        devices.filter(move |(_, n)| **n == name).map(|(d, _)| d)
+    };
+    for (device, list) in lists.iter().enumerate() {
+        for (message, (content, chat, state, _)) in list {
+            let Some(state) = state else {
+                continue;
+            };
+            let reader = people.iter().find(|name| id(name) == *chat).unwrap();
+            let same = |device: usize| lists[device].get(message).expect("a lost message");
+            for device in named(people[device]).chain(named(reader)) {
+                assert_eq!(same(device).0, *content, "seed {seed}");
+            }
+            let read = named(reader).any(|device| same(device).3 == Ok(0));
+            let expected = if read { State::Read } else { State::Delivered };
+            assert_eq!(*state, expected as i64, "seed {seed}");
+        }
     }
 }
 

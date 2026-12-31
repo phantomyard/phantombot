@@ -129,12 +129,16 @@ CREATE TABLE outgoing (
 -- Envelopes that need no second look.
 CREATE TABLE handled (event TEXT PRIMARY KEY) STRICT, WITHOUT ROWID;
 
--- Envelopes that could not be read, perhaps because this version is too old. A
--- row stays when the envelope is handled later.
+-- Whole envelopes that could not be read yet: from someone who is no contact, or of
+-- a kind that this version does not know. A relay may not have them any more later.
 CREATE TABLE unread (
   number INTEGER PRIMARY KEY,
-  event TEXT NOT NULL UNIQUE
+  id TEXT NOT NULL UNIQUE,
+  event TEXT NOT NULL
 ) STRICT;
+CREATE TRIGGER was_read AFTER INSERT ON handled BEGIN
+  DELETE FROM unread WHERE id = new.event;
+END;
 
 -- How far everything on a relay is in, in seconds, and how far back a look that
 -- was not finished has come.
