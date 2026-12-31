@@ -10,6 +10,7 @@ pub mod group_control;
 pub mod media;
 pub mod p2p_signal;
 pub mod reactions;
+pub mod relay;
 pub mod relay_health;
 pub mod text;
 
