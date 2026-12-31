@@ -111,6 +111,12 @@ Ctrl, or Cmd on a Mac, with arrow up goes to earlier messages, and with arrow do
 - Test: press it three times up and three times down.
 - Sources: CODE
 
+### CMP-025 A swipe or a double click starts an answer
+On a touch screen, swipe a message to the left. It moves along with your finger, an arrow shows when you have gone far enough, and letting go starts an answer to it. Letting go sooner does nothing. With a mouse, double-click the message. Neither works while you are selecting messages, on a message that is still being sent, or where you cannot write. A double click on a file, voice note, reaction, time or button does what that part does.
+- Bug: none known.
+- Test: swipe a little, swipe far, and scroll up and down with a slanted finger: only the far swipe starts an answer. Double-click a text, a file and a reaction: only the text starts one.
+- Sources: CODE
+
 ## Emoji
 
 ### CMP-030 One picker for all emoji

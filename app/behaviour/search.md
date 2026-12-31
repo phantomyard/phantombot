@@ -64,6 +64,13 @@ Type a day or a month and choose the suggestion, with or without a word. Only me
 
 ## Search in one chat
 
+### SRC-023 The date in a chat takes you to another day
+Press the date between the messages and choose a day in the calendar. The chat goes to the first message of that day, or to the nearest day that has messages. Days in the future cannot be chosen.
+- Bug: without this an old message is hard to find when you only know when it was.
+- Test: in a direct chat and a group with a year of messages, choose a day months ago, and a day on which nobody wrote.
+- Old app: the calendar opens, but the chosen day is not used and you get the newest messages.
+- Sources: CODE
+
 ### SRC-020 Search in a chat only finds messages of that chat
 You see the number, a list, and arrows to go from one to the next. It works for direct chats, groups and sessions.
 - Bug: results came from other chats, and in a session there were none.

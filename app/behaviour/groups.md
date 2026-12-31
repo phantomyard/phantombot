@@ -57,6 +57,13 @@ Members do not appear in your contacts or in the list for a new chat until you a
 - Test: join a group with strangers. The contacts are unchanged. Add one: now that one is there, once.
 - Sources: P307, T:phantomchat/session-class-stability
 
+### GRP-051 Pressing a member's picture leads somewhere useful
+For a contact or one of your phantoms it opens your chat with them. For someone you only know from the group it shows who it is, with "Add as contact". No chat opens until you have added them.
+- Bug: none reported.
+- Test: in a group with a contact, a phantom and a stranger, press each picture beside a message.
+- Old app: it also opens a chat with a stranger. What you write there does not arrive, because they do not have you as a contact.
+- Sources: CODE
+
 ### GRP-013 Only members count
 A message from someone who is not in the group is not shown, stored or counted. The same goes for people who left or were removed. You cannot write in a group you are no longer in.
 - Bug: a removed member could go on writing.
