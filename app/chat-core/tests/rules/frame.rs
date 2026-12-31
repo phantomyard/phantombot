@@ -341,6 +341,49 @@ fn a_silent_relay_does_not_fill_the_memory_with_ids() {
     assert_eq!(state(&world, anna), State::Sent);
 }
 
+/// The other person's copy, then also the one for the own devices.
+#[test]
+fn msg_030_a_tick_that_could_not_be_saved_comes_with_the_next_attempt() {
+    for times in 1..=4 {
+        let mut world = World::new();
+        let anna = world.device("anna");
+        world.settle();
+        world.relays[0].delay_ms = 1_000;
+        world.send(anna, "ben", "Hello");
+        world.settle();
+        world.store_fails(anna, times);
+        world.wait(1_000);
+        assert_eq!(state(&world, anna), State::Sending);
+        world.wait(10_000);
+        assert_eq!(state(&world, anna), State::Sent);
+        assert_eq!(count(&mut world, anna, "SELECT count(*) FROM outgoing"), 0);
+    }
+}
+
+#[test]
+fn msg_030_a_store_that_keeps_failing_causes_no_rush() {
+    let mut world = World::new();
+    let anna = world.device("anna");
+    world.settle();
+    world.send(anna, "ben", "Hello");
+    // The message itself is saved, nothing after it.
+    while world
+        .ran
+        .last()
+        .is_none_or(|last| !last.sql.contains("INTO outgoing"))
+    {
+        world.step();
+    }
+    world.store_fails(anna, usize::MAX);
+    world.wait(3_600_000);
+    // As with a relay that refuses: 11 attempts in an hour, for two readers.
+    assert_eq!(given(&world, anna, 0).len(), 22);
+    world.store_fails(anna, 0);
+    world.wait(640_000);
+    assert_eq!(state(&world, anna), State::Sent);
+    assert_eq!(count(&mut world, anna, "SELECT count(*) FROM outgoing"), 0);
+}
+
 /// Someone may listen at the slower relay only.
 #[test]
 fn rel_013_a_yes_from_one_relay_does_not_end_the_sign_in_at_another() {

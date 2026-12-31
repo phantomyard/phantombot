@@ -27,8 +27,8 @@ const REMEMBERED: usize = 8;
 /// An event for one reader that no relay has confirmed yet.
 #[derive(Clone)]
 pub(crate) struct Packet {
-    event: Rumor,
-    reader: PublicKey,
+    pub(crate) event: Rumor,
+    pub(crate) reader: PublicKey,
     attempts: u32,
     next_at: u64,
 }
@@ -57,6 +57,13 @@ impl Packet {
         )
     }
 
+    pub(crate) fn remove(&self) -> Statement {
+        Statement::new(
+            "DELETE FROM outgoing WHERE id = ?1 AND reader = ?2",
+            [(&*self.event.id).into(), (&*self.reader.to_hex()).into()],
+        )
+    }
+
     fn read(row: &Row) -> Result<Self, StoreError> {
         let damaged = |_| StoreError("a waiting event cannot be read".into());
         let event = serde_json::from_str(row.text(1)?).map_err(damaged)?;
@@ -68,13 +75,6 @@ impl Packet {
 
 pub(crate) fn outgoing() -> Statement {
     Statement::new("SELECT reader, event FROM outgoing ORDER BY number", [])
-}
-
-pub(crate) fn confirmed(id: &str, reader: PublicKey) -> Statement {
-    Statement::new(
-        "DELETE FROM outgoing WHERE id = ?1 AND reader = ?2",
-        [id.into(), (&*reader.to_hex()).into()],
-    )
 }
 
 struct Relay {
@@ -98,8 +98,8 @@ struct Unanswered {
 #[derive(Default)]
 pub(crate) struct News {
     pub(crate) event: Option<Box<Event>>,
-    /// Id and reader of what this relay has now.
-    pub(crate) confirmed: Vec<(String, PublicKey)>,
+    /// What this relay has now, by number.
+    pub(crate) confirmed: Vec<(u64, Packet)>,
 }
 
 pub(crate) struct Relays {
@@ -144,6 +144,13 @@ impl Relays {
             let packet = Packet { next_at, ..packet };
             self.packets.insert(self.numbers, packet);
         }
+    }
+
+    /// Takes back a confirmed packet that could not be removed from the store. Its
+    /// next attempt settles it, and comes when it would have come anyway: a store
+    /// that keeps failing is not asked more often than that.
+    pub(crate) fn take_back(&mut self, number: u64, packet: Packet) {
+        self.packets.insert(number, packet);
     }
 
     pub(crate) fn connected(&mut self, url: &str, out: &mut Outside) {
@@ -249,8 +256,9 @@ impl Relays {
             }
             !yes
         });
-        for packet in arrived.iter().filter_map(|n| self.packets.remove(n)) {
-            news.confirmed.push((packet.event.id, packet.reader));
+        for number in arrived {
+            let packet = self.packets.remove(&number);
+            news.confirmed.extend(packet.map(|packet| (number, packet)));
         }
         if let Heard::Incoming(Incoming::Event { event, .. }) = heard {
             news.event = Some(event);

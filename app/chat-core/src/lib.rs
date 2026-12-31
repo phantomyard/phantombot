@@ -101,8 +101,6 @@ pub enum Change {
 enum After {
     Start,
     Message(messages::After),
-    /// Nothing depends on it. If it failed, it is done again after a restart.
-    Nothing,
 }
 
 pub struct Core {
@@ -142,7 +140,7 @@ impl Core {
             Input::Stored { ticket, answer } => match self.waiting.remove(&ticket) {
                 Some(After::Start) => self.read(answer, out),
                 Some(After::Message(after)) => self.message_stored(after, answer, out),
-                Some(After::Nothing) | None => {}
+                None => {}
             },
             input if !self.started => self.early.push(input),
             Input::Command(Command::Send { chat, text }) => self.send(chat, text, out),
@@ -151,8 +149,8 @@ impl Core {
             Input::Disconnected { relay } => self.relays.disconnected(&relay),
             Input::Heard { relay, text } => {
                 let heard = self.relays.heard(&relay, &text, out);
-                for (id, reader) in heard.confirmed {
-                    self.confirmed(id, reader, out);
+                for (number, packet) in heard.confirmed {
+                    self.confirmed(number, packet, out);
                 }
                 if let Some(event) = heard.event {
                     self.envelope(event, out);
