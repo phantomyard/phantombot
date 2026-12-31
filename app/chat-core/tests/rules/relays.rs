@@ -739,8 +739,8 @@ fn sec_022_a_blurred_date_loses_no_message() {
     let start = world.now();
     while world.shown(ben, "anna").len() < 3 {
         world.wait(5_000);
+        assert!(world.now() - start < HOUR);
     }
-    assert!(world.now() - start < HOUR);
     // And when the app is closed for a week within that hour: at the next start.
     world.relay_goes_away(0);
     let text = blurred(&world, "closed", two_days);
@@ -903,12 +903,24 @@ fn a_clock_that_is_set_back_causes_no_rush() {
     assert!(count(&world) - sent <= 2);
 }
 
+#[test]
+fn a_clock_that_is_set_back_does_not_hide_a_dead_connection() {
+    let mut world = World::new();
+    let ben = world.device("ben");
+    world.wait(MINUTE);
+    world.set_clock_back(HOUR);
+    world.cut(0);
+    world.wait(MINUTE);
+    assert_eq!(connected(&world, ben), [0]);
+}
+
 /// Everything is in up to a moment that the clock has not reached again.
 #[test]
 fn a_clock_that_is_set_back_hides_no_message() {
     let mut world = World::new();
     let ben = world.device("ben");
-    world.wait(HOUR);
+    // Less than an hour, or a look goes back two days anyway.
+    world.wait(40 * MINUTE);
     world.set_clock_back(10 * MINUTE);
     world.relay_goes_away(0);
     for text in ["one", "two"] {

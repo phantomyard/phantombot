@@ -666,9 +666,15 @@ impl World {
         false
     }
 
-    /// Lets the next thing happen after so much time.
+    /// Lets the next thing happen after so much time, and first what was due by then.
     pub fn slow_step(&mut self, ms: u64) {
         self.now += ms;
+        for device in 0..self.devices.len() {
+            let wake = self.devices[device].core.next_wake();
+            if wake.is_some_and(|at| at <= self.now) {
+                self.give(device, Input::Wake);
+            }
+        }
         self.step();
     }
 
