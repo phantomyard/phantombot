@@ -344,7 +344,7 @@ fn lists_every_pr_since_the_highest_version_and_flags_behaviour_changes() {
             ),
             (
                 "b1",
-                r#"[{"number":786,"title":"Two","labels":[{"name":"bug"}]}]"#,
+                r#"[{"number":786,"title":"Two","labels":[{"name":"bug"}]},{"number":787,"title":"Three","labels":[{"name":"behaviour-change"}]}]"#,
             ),
             ("c1", "[]"),
         ],
@@ -356,10 +356,12 @@ fn lists_every_pr_since_the_highest_version_and_flags_behaviour_changes() {
          changes<<END\n\
          - One $(x) `y` (#785)\n\
          - Two (#786)\n\
+         - Three (#787)\n\
          - Straight to main (https://github.com/phantomyard/phantombot/commit/c1)\n\
          END\n\
          behaviour_changes<<END\n\
          - One $(x) `y`: https://github.com/phantomyard/phantombot/pull/785\n\
+         - Three: https://github.com/phantomyard/phantombot/pull/787\n\
          END\n"
     );
 }

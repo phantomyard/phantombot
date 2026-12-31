@@ -173,19 +173,20 @@ jobs:
           BEHAVIOUR_CHANGES=""
           SEEN=" "
           while read -r sha subject; do
-            pr=$(gh api "repos/${REPO}/commits/${sha}/pulls" \
-              --jq '.[0] // empty | "\(.number) \(any(.labels[]?; .name == "behaviour-change")) \(.title)"')
-            if [ -z "$pr" ]; then
+            prs=$(gh api "repos/${REPO}/commits/${sha}/pulls" \
+              --jq '.[] | "\(.number) \(any(.labels[]?; .name == "behaviour-change")) \(.title)"')
+            if [ -z "$prs" ]; then
               CHANGES+="- ${subject} (${SERVER_URL}/${REPO}/commit/${sha})"$'\n'
               continue
             fi
-            read -r number behaviour title <<< "$pr"
-            case "$SEEN" in *" $number "*) continue ;; esac
-            SEEN+="$number "
-            CHANGES+="- ${title} (#${number})"$'\n'
-            if [ "$behaviour" = true ]; then
-              BEHAVIOUR_CHANGES+="- ${title}: ${SERVER_URL}/${REPO}/pull/${number}"$'\n'
-            fi
+            while read -r number behaviour title; do
+              case "$SEEN" in *" $number "*) continue ;; esac
+              SEEN+="$number "
+              CHANGES+="- ${title} (#${number})"$'\n'
+              if [ "$behaviour" = true ]; then
+                BEHAVIOUR_CHANGES+="- ${title}: ${SERVER_URL}/${REPO}/pull/${number}"$'\n'
+              fi
+            done <<< "$prs"
           done <<< "$COMMITS"
           # Every line starts with "- ", so none can end the block early.
           {
