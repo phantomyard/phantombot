@@ -326,6 +326,21 @@ fn msg_030_a_yes_to_an_envelope_the_relay_never_got_does_not_count() {
 }
 
 #[test]
+fn msg_030_a_late_yes_counts_after_a_no_to_a_newer_envelope() {
+    let mut world = World::new();
+    world.relays[0].silent = true;
+    let anna = world.device("anna");
+    world.send(anna, "ben", "Hello");
+    world.wait(10_000);
+    let all = given(&world, anna, 0);
+    let relay = world.relays[0].url.clone();
+    let text = json!(["OK", all[2]["id"], false, "blocked: no"]).to_string();
+    world.give(anna, Input::Heard { relay, text });
+    say_yes(&mut world, anna, 0, &all[..1]);
+    assert_eq!(state(&world, anna), State::Sent);
+}
+
+#[test]
 fn a_silent_relay_does_not_fill_the_memory_with_ids() {
     let mut world = World::new();
     world.relays[0].silent = true;
@@ -382,6 +397,20 @@ fn msg_030_a_store_that_keeps_failing_causes_no_rush() {
     world.wait(640_000);
     assert_eq!(state(&world, anna), State::Sent);
     assert_eq!(count(&mut world, anna, "SELECT count(*) FROM outgoing"), 0);
+}
+
+/// Until long texts are split (MSG-006), an envelope cannot hold this one.
+#[test]
+fn msg_007_a_text_too_long_to_send_gives_an_error() {
+    let mut world = World::new();
+    let anna = world.device("anna");
+    world.settle();
+    world.changes(anna);
+    world.send(anna, "ben", &"a".repeat(70_000));
+    world.settle();
+    let changes = world.changes(anna);
+    assert!(matches!(&changes[..], [Change::Failed(_)]), "{changes:?}");
+    assert_eq!(count(&mut world, anna, "SELECT count(*) FROM message"), 0);
 }
 
 /// Someone may listen at the slower relay only.

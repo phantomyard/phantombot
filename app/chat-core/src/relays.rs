@@ -178,10 +178,9 @@ impl Relays {
     pub(crate) fn next_wake(&self) -> Option<u64> {
         let connected = self.relays.values().any(|r| r.connection.is_some());
         let packets = self.packets.values().filter(|_| connected);
-        let unanswered = self.relays.values().flat_map(|r| &r.unanswered);
-        let done = unanswered.filter(|(number, _)| !self.packets.contains_key(number));
+        let unanswered = self.relays.values().flat_map(|r| r.unanswered.values());
         let attempts = packets.map(|packet| packet.next_at);
-        attempts.chain(done.map(|(_, last)| last.until)).min()
+        attempts.chain(unanswered.map(|last| last.until)).min()
     }
 
     /// Gives every packet that is due to all connected relays, in a new envelope:
@@ -200,6 +199,7 @@ impl Relays {
             packet.next_at = now + (AGAIN_MS << packet.attempts.min(6));
             packet.attempts += 1;
             let made = envelope(&mut out.random, &packet.event, keys, &packet.reader, now);
+            // `send` made one before the message was saved, so this one works too.
             let Ok(event) = made else {
                 continue;
             };

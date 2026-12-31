@@ -1,6 +1,6 @@
 //! Sending, receiving and showing messages. So far: a text in a direct chat.
 use nostr::{Event, PublicKey};
-use phantomyard_chat_protocol::crypto::{create_rumor, unwrap_nip17, Rumor};
+use phantomyard_chat_protocol::crypto::{create_rumor, envelope, unwrap_nip17, Rumor};
 use phantomyard_chat_protocol::envelope::{parse_envelope, Envelope};
 use phantomyard_chat_protocol::group_control::rumor_instant;
 use phantomyard_chat_protocol::numbers::message_position;
@@ -168,6 +168,12 @@ impl Core {
             let reason = "this chat cannot be written to";
             return self.changes.push(Change::Failed(reason.into()));
         };
+        // Else it would wait for ever: no later attempt can do better. Its copy for
+        // the own devices is just as long.
+        if envelope(&mut out.random, &rumor, &self.keys, &reader, now).is_err() {
+            let reason = "this message is too long to send";
+            return self.changes.push(Change::Failed(reason.into()));
+        }
         self.last_written = now;
         let message = Message {
             id: rumor.id.clone(),
