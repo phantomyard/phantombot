@@ -233,16 +233,17 @@ pub fn probe_target(os: &str, arch: &str) -> Option<String> {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct UpdateSettings {
     pub channel: Channel,
     pub last_checked_at: Option<i64>,
     pub remind_later_until: Option<i64>,
-    /// The user left Preview for Stable while on a build Stable has not
-    /// reached: only then may an older version be offered.
+    /// The version that was running when the user left Preview for Stable.
+    /// Only that build may be offered an older version: any other one has
+    /// already made the way back, or was never on it.
     #[serde(default)]
-    pub back_to_stable: bool,
+    pub back_to_stable_from: Option<String>,
 }
 
 impl Default for UpdateSettings {
@@ -251,7 +252,7 @@ impl Default for UpdateSettings {
             channel: Channel::Stable,
             last_checked_at: None,
             remind_later_until: None,
-            back_to_stable: false,
+            back_to_stable_from: None,
         }
     }
 }
@@ -271,10 +272,10 @@ pub fn normalize(raw: Option<&serde_json::Value>) -> UpdateSettings {
             .unwrap_or(Channel::Stable),
         last_checked_at: positive(raw.and_then(|r| r.get("lastCheckedAt"))),
         remind_later_until: positive(raw.and_then(|r| r.get("remindLaterUntil"))),
-        back_to_stable: raw
-            .and_then(|r| r.get("backToStable"))
-            .and_then(|b| b.as_bool())
-            .unwrap_or(false),
+        back_to_stable_from: raw
+            .and_then(|r| r.get("backToStableFrom"))
+            .and_then(|v| v.as_str())
+            .map(str::to_string),
     }
 }
 
@@ -380,7 +381,16 @@ impl<P, B> Updater<P, B> {
     ) -> Self {
         let file = data_dir.join(SETTINGS_FILE);
         let raw: Option<serde_json::Value> = store::read_json(&file);
-        let settings = normalize(raw.as_ref());
+        let mut settings = normalize(raw.as_ref());
+        // Another build than the one that was switched: the way back is over,
+        // also if that version ever runs here again.
+        let way_back_over = settings
+            .back_to_stable_from
+            .as_ref()
+            .is_some_and(|from| *from != current_version);
+        if way_back_over {
+            settings.back_to_stable_from = None;
+        }
         let state = UpdateState {
             channel: settings.channel,
             capability: capability.0,
@@ -394,7 +404,7 @@ impl<P, B> Updater<P, B> {
             error: None,
             notify_pending: false,
         };
-        Self {
+        let updater = Self {
             file,
             settings,
             state,
@@ -403,7 +413,11 @@ impl<P, B> Updater<P, B> {
             staged: None,
             installing: false,
             in_place: false,
+        };
+        if way_back_over {
+            updater.save();
         }
+        updater
     }
 
     pub fn state(&self) -> &UpdateState {
@@ -416,7 +430,9 @@ impl<P, B> Updater<P, B> {
 
     /// See [`offers`].
     pub fn back_to_stable(&self) -> bool {
-        self.settings.back_to_stable
+        self.settings.channel == Channel::Stable
+            && self.settings.back_to_stable_from.as_deref()
+                == Some(self.state.current_version.as_str())
     }
 
     pub fn is_auto(&self) -> bool {
@@ -449,7 +465,8 @@ impl<P, B> Updater<P, B> {
             channel,
             last_checked_at: None,
             remind_later_until: None,
-            back_to_stable: channel == Channel::Stable,
+            back_to_stable_from: (channel == Channel::Stable)
+                .then(|| self.state.current_version.clone()),
         };
         self.save();
         self.state = UpdateState {
@@ -497,7 +514,7 @@ impl<P, B> Updater<P, B> {
                 // Nothing older or newer on offer: this IS the stable build,
                 // so the way back is done.
                 if found.is_none() {
-                    self.settings.back_to_stable = false;
+                    self.settings.back_to_stable_from = None;
                 }
                 self.save();
                 self.state.last_checked_at = Some(now);
@@ -1119,6 +1136,35 @@ mod tests {
         assert!(u.set_channel("stable"));
         assert!(u.set_channel("preview"));
         assert!(!updater(dir.path()).back_to_stable());
+    }
+
+    /// #1287 review (Kai): the permission belongs to the build that was
+    /// switched, so an installed way back cannot lead to a second one.
+    #[test]
+    fn the_way_back_ends_when_another_version_runs() {
+        let dir = tempfile::tempdir().unwrap();
+        let run = |v: &str| -> Updater { Updater::new(dir.path(), v.into(), AUTO) };
+        let mut u = run("1.1.577");
+        assert!(u.set_channel("preview"));
+        assert!(u.set_channel("stable"));
+        let g = u.begin_check().unwrap();
+        assert!(u.finish_check(g, Ok(Some(("1.1.575".into(), ()))), 1));
+
+        // Restarted before installing: still the switched build.
+        assert!(run("1.1.577").back_to_stable());
+        // Installed: over before the first check, wherever the feed points.
+        assert!(!run("1.1.575").back_to_stable());
+        // And over for good, also when that version comes back later.
+        assert!(!run("1.1.577").back_to_stable());
+
+        // A file that still names a build only counts on Stable.
+        let file = dir.path().join(SETTINGS_FILE);
+        let named =
+            |channel: &str| serde_json::json!({"channel": channel, "backToStableFrom": "1.1.577"});
+        store::write_json(&file, &named("preview")).unwrap();
+        assert!(!run("1.1.577").back_to_stable());
+        store::write_json(&file, &named("stable")).unwrap();
+        assert!(run("1.1.577").back_to_stable());
     }
 
     /// #848 review (Kai): Stable check held, switch to Preview, Preview

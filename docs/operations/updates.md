@@ -30,9 +30,10 @@ lower stable version is supported.
 
 The desktop app has its own switch in Settings > Updates. Changing it from
 Preview to Stable offers the current stable version, also when its number is
-lower, until the app runs it. An app that was never switched back is only ever
-offered a newer version, so a Preview build installed by hand stays. As with any
-update, nothing is installed before you press the button.
+lower. That holds only for the version that was running at the switch: once any
+other version runs, the way back is over. An app that was never switched back is
+only ever offered a newer version, so a Preview build installed by hand stays.
+As with any update, nothing is installed before you press the button.
 
 Documentation-only merges do not build binaries or create releases. See the
 workflow comments for the conservative path classification.
