@@ -83,9 +83,10 @@ Who sent a message, change, delete, reaction or tick follows from the signature 
 - Sources: T:phantomchat/nip44-crypto, T:fuzz/invariants/regression, CODE
 
 ### SEC-022 It works with phantoms and other apps of the same standard
-The way of encrypting stays the public one, with the real time of sending on the outside, because phantoms and other apps count on that.
+The way of encrypting stays the public one. The app puts the real time of sending on the outside, because phantoms and the old app count on that. It also takes in messages from apps that put a random time there, up to two days back, as the standard advises. They stand in the chat at their real time.
 - Bug: none known.
-- Test: exchange messages with a phantom, the old app and one other app, in both directions.
+- Test: exchange messages with a phantom, the old app and one other app, in both directions. Then send messages with an outside time of one and two days ago to an app that is up to date. They arrive at once and only one time.
+- Old app: such messages do not arrive, not even after a restart. Seen on the live app (1.0.603): three were sent and none came, while the same three with the real time did.
 - Sources: T:phantomchat/nip17-giftwrap, T:phantomchat/nip17-messaging, P14
 
 ### SEC-023 What a message contains cannot take over the app

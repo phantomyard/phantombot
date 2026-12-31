@@ -158,6 +158,13 @@ It is drawn with its buttons and fields off, and says that this is because it wa
 - Test: forward a card, and an answer to a card, to another phantom. Nothing can be pressed, and that phantom gets no action.
 - Sources: P525, T:phantomchat/card-forward-select
 
+### CRD-028 You can see whether a box is ticked
+A tick box in a form shows its box, ticked or empty, on every screen and in light and dark. A press on its text works too.
+- Bug: none reported.
+- Test: open a form with one ticked and one empty box, in both colours, on a phone and a computer. You can tell them apart, and a press changes what you see.
+- Old app: only the text is there, the box is invisible. Seen on the live app (1.0.603) on a computer.
+- Sources: CODE
+
 ## Pressing and copying a message on a phone
 
 ### CRD-030 A tap does what you tap, holding opens the menu
