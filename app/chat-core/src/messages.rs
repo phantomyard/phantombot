@@ -51,7 +51,6 @@ pub(crate) enum After {
     },
     /// Was this envelope handled before?
     LookedUp(Box<Event>),
-    Received(Message),
     History {
         chat: String,
     },
@@ -245,7 +244,7 @@ impl Core {
             "INSERT INTO handled (event) VALUES (?1) ON CONFLICT DO NOTHING",
             [(&*event.id.to_hex()).into()],
         ));
-        self.submit(batch, After::Received(message).into(), out);
+        self.keep(event.id.to_hex(), batch, Change::Message(message), out);
     }
 
     /// A relay has the packet for this reader. The copy for the own devices sets no
@@ -275,12 +274,6 @@ impl Core {
             (After::LookedUp(_), Ok(rows)) if !rows[0].is_empty() => {}
             // Also when the look failed: better a second look than a lost message.
             (After::LookedUp(event), _) => self.open(&event, out),
-            (After::Received(message), Ok(rows)) if !rows[0].is_empty() => {
-                self.changes.push(Change::Message(message));
-            }
-            // Known, or not saved: then it is not marked as handled either, and
-            // comes in again with the next connection.
-            (After::Received(_), _) => {}
             (After::History { chat }, Ok(rows)) => {
                 // One damaged message does not hide the others.
                 let read = |row: &Row| Message::read(&row.0).ok();

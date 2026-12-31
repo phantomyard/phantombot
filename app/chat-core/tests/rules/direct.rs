@@ -143,6 +143,48 @@ fn msg_041_a_message_that_was_not_saved_comes_again() {
 }
 
 #[test]
+fn msg_041_a_message_that_could_not_be_saved_needs_no_relay_any_more() {
+    let mut world = World::new();
+    let [anna, ben] = ["anna", "ben"].map(|name| world.device(name));
+    world.settle();
+    world.store_fails(ben, 1_000);
+    world.send(anna, "ben", "Hello");
+    world.settle();
+    // However often the relay sends it, it is one write that waits.
+    for _ in 0..50 {
+        world.replay(0);
+    }
+    world.settle();
+    world.relay_goes_away(0);
+    let before = world.fails_left(ben);
+    world.wait(3_600_000);
+    assert_eq!(before - world.fails_left(ben), 10);
+    assert!(world.shown(ben, "anna").is_empty());
+    world.store_fails(ben, 0);
+    world.changes(ben);
+    world.wait(640_000);
+    assert_eq!(world.shown(ben, "anna"), ["Hello"]);
+    assert_eq!(world.changes(ben).len(), 1);
+    assert_eq!(world.sql(ben, "SELECT 1 FROM handled", &[]).len(), 1);
+}
+
+#[test]
+fn del_001_a_message_deleted_before_it_could_be_saved_stays_away() {
+    let mut world = World::new();
+    let [anna, ben] = ["anna", "ben"].map(|name| world.device(name));
+    world.settle();
+    world.store_fails(ben, 2);
+    world.send(anna, "ben", "Hello");
+    world.settle();
+    world.changes(ben);
+    delete_chat(&mut world, ben, "anna");
+    world.relay_goes_away(0);
+    world.wait(3_600_000);
+    assert_eq!(world.changes(ben), []);
+    assert_eq!(world.sql(ben, "SELECT 1 FROM handled", &[]).len(), 1);
+}
+
+#[test]
 fn msg_042_old_messages_sent_again_change_nothing() {
     let mut world = World::new();
     let [anna, ben] = ["anna", "ben"].map(|name| world.device(name));

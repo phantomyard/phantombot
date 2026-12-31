@@ -43,6 +43,8 @@ envelope, and gets a new one at every attempt (MSG-021).
 - **Contacts, groups, tasks, deletes** (4) and **own devices** (5): a file each, with its own `After`. To send
   something, save a `Packet` after its message in the same batch, then hand it to `Relays::add`. It is saved only if
   the message is there, so something that is no message needs a condition of its own.
+- **A write that failed.** What a relay told us is written with `Core::keep`, which repeats a failed write by itself, with
+  growing waits: the relay may never say it again. What a person asked for is not repeated; the screen says that it failed.
 - Tests: `tests/rules/`, one file per part. `world.rs` has the relays, the clock and the devices.
 
 ## What is stored
