@@ -50,6 +50,8 @@ pub struct Relay {
     pub doubles: bool,
     /// Wants to know who is there before it does anything.
     pub asks_sign_in: bool,
+    /// Does not accept who that is.
+    pub refuses_sign_in: bool,
     /// Every answer and delivery takes this long.
     pub delay_ms: u64,
     pub events: Vec<Event>,
@@ -84,7 +86,8 @@ impl Relay {
         match message[0].as_str().unwrap() {
             "AUTH" => {
                 let event: Event = serde_json::from_value(message[1].clone()).unwrap();
-                connection.signed_in = event.verify().is_ok() && event.kind.as_u16() == 22242;
+                connection.signed_in =
+                    event.verify().is_ok() && event.kind.as_u16() == 22242 && !self.refuses_sign_in;
                 out.push((from, json!(["OK", event.id, connection.signed_in, ""])));
             }
             "REQ" if locked => {

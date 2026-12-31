@@ -370,8 +370,7 @@ impl Relays {
         let now = Timestamp::from(out.clock.now_ms() / 1000);
         let Ok((heard, frames)) = relay.conversation.receive(connection, text, now) else {
             // It refused our sign-in. Nothing will come of this connection.
-            relay.connection = None;
-            relay.unanswered.clear();
+            self.disconnected(url);
             return news;
         };
         let mut send = |frame: &Json| out.sockets.send(url, frame.to_string());

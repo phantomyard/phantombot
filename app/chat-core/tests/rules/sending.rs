@@ -286,6 +286,30 @@ fn msg_009_a_secret_does_not_wait_for_a_slow_store_or_behind_other_messages() {
     assert_eq!(sent.filter(|l| l.contains(&kai)).count(), 1);
 }
 
+/// A relay that refuses the sign-in ends its connection, as when it goes away.
+#[test]
+fn msg_009_a_refused_sign_in_is_a_lost_connection() {
+    let mut world = World::new();
+    let anna = world.device("anna");
+    world.knows(anna, "kai", "phantom");
+    world.settle();
+    world.relay_goes_away(0);
+    world.relays[0].asks_sign_in = true;
+    world.relays[0].refuses_sign_in = true;
+    world.relay_comes_back(0);
+    world.store_is_stuck(anna, true);
+    world.send(anna, "kai", &format!("/secret TOKEN {SECRET}"));
+    world.settle();
+    // The next connection is a good one, and still too late.
+    world.relays[0].refuses_sign_in = false;
+    world.relay_goes_away(0);
+    world.relay_comes_back(0);
+    world.store_is_stuck(anna, false);
+    world.wait(60_000);
+    assert_eq!(world.messages(anna, "kai")[0].state, Some(State::Failed));
+    assert!(world.relays[0].events.is_empty());
+}
+
 #[test]
 fn msg_009_a_secret_that_a_stop_cut_off_has_failed() {
     let mut world = World::new();
