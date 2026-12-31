@@ -354,6 +354,104 @@ fn msg_009_a_refused_sign_in_is_a_lost_connection() {
     assert!(world.relays[0].events.is_empty());
 }
 
+/// While the store is busy, the last connection ends in every way there is, and the
+/// next one is a good one.
+#[test]
+fn msg_009_whatever_ends_the_connection_ends_the_secret() {
+    #[derive(Debug, Clone, Copy, PartialEq)]
+    enum End {
+        Nothing,
+        Silence,
+        Sleep,
+        Woke,
+        AnotherNetwork,
+        Background,
+        AnotherList,
+    }
+    use End::*;
+    for end in [
+        Nothing,
+        Silence,
+        Sleep,
+        Woke,
+        AnotherNetwork,
+        Background,
+        AnotherList,
+    ] {
+        let mut world = World::with_relays(2);
+        let list =
+            |relay: usize| Input::RelayList(format!(r#"{{"relays":["wss://relay{relay}.test"]}}"#));
+        let anna = world.device("anna");
+        world.knows(anna, "kai", "phantom");
+        world.give(anna, list(0));
+        world.wait(5_000);
+        let connections =
+            |world: &World| world.relays.iter().map(|r| r.attempts.len()).sum::<usize>();
+        let before = connections(&world);
+        match end {
+            Silence => {
+                // Two questions stay without an answer, and just before the end:
+                world.cut(0);
+                world.wait(35_000);
+            }
+            Background => {
+                world.give(anna, Input::Visible(false));
+                world.wait(58_000);
+            }
+            _ => {}
+        }
+        assert_eq!(connections(&world), before, "{end:?}");
+        world.store_is_stuck(anna, true);
+        world.send(anna, "kai", &format!("/secret TOKEN {SECRET}"));
+        match end {
+            Nothing | Silence => {}
+            Sleep => world.give(anna, Input::Sleep),
+            Woke => world.give(anna, Input::Woke),
+            AnotherNetwork => world.give(anna, Input::Network(true)),
+            Background => world.wait(3_000),
+            AnotherList => world.give(anna, list(1)),
+        }
+        world.give(anna, Input::Visible(true));
+        world.wait(if end == Silence { 9_500 } else { 1_000 });
+        assert_eq!(connections(&world) > before, end != Nothing, "{end:?}");
+        assert!((0..2).any(|relay| world.is_connected(anna, relay)));
+        world.store_is_stuck(anna, false);
+        world.wait(60_000);
+        let sent = world.log.iter().filter(|l| l.contains(r#" ["EVENT",{"#));
+        assert_eq!(sent.count(), usize::from(end == Nothing), "{end:?}");
+        let expected = if end == Nothing {
+            State::Sent
+        } else {
+            State::Failed
+        };
+        let state = world.messages(anna, "kai")[0].state;
+        assert_eq!(state, Some(expected), "{end:?}");
+    }
+}
+
+/// REL-014: one that throws messages away gets no secret either.
+#[test]
+fn msg_009_a_secret_goes_only_to_relays_that_get_messages() {
+    let mut world = World::with_relays(4);
+    world.relays[1].forgets = true;
+    let anna = world.device("anna");
+    world.knows(anna, "kai", "phantom");
+    world.wait(5_000);
+    for _ in 0..5 {
+        world.send(anna, "ben", "Hello");
+        world.wait(5_000);
+    }
+    let before = world.log.len();
+    world.send(anna, "kai", &format!("/secret TOKEN {SECRET}"));
+    world.settle();
+    let kai = id("kai");
+    let sent = world.log[before..].iter();
+    let sent = sent.filter(|l| l.contains(r#" ["EVENT",{"#) && l.contains(&kai));
+    let sent: Vec<&String> = sent.collect();
+    assert_eq!(sent.len(), 3);
+    assert!(!sent.iter().any(|line| line.contains(&world.relays[1].url)));
+}
+
 #[test]
 fn msg_009_a_secret_that_a_stop_cut_off_has_failed() {
     let mut world = World::new();

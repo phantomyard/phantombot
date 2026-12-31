@@ -1,10 +1,10 @@
 //! When there is a connection with which relay, and that nothing gets lost by it.
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use nostr::secp256k1::rand::{rngs::StdRng, seq::IteratorRandom, Rng, SeedableRng};
 use nostr::Event;
 use phantomyard_chat_core::*;
-use phantomyard_chat_protocol::crypto::{create_rumor, envelope, V2Context};
+use phantomyard_chat_protocol::crypto::{create_rumor, envelope, unwrap_nip17, V2Context};
 use serde_json::json;
 
 use crate::world::{id, keys, World};
@@ -1225,13 +1225,47 @@ fn a_clock_that_is_set_back_hides_no_message() {
     assert_eq!(world.shown(ben, "anna"), ["one", "two"]);
 }
 
-/// Everything that can go wrong with connections, in any order.
+fn is_for(event: &Event, reader: &str) -> bool {
+    event.tags.public_keys().any(|key| key.to_hex() == reader)
+}
+
+/// The events that devices sent since this line of the log, with time and device.
+fn sent(world: &World, from: usize) -> impl Iterator<Item = (u64, usize, Event)> + '_ {
+    world.log[from..].iter().filter_map(|line| {
+        let (start, text) = line.split_once(r#" ["EVENT",{"#)?;
+        let mut start = start.split(' ');
+        let (time, device) = (start.next()?.parse().ok()?, start.next()?.parse().ok()?);
+        let event = format!("{{{}", text.strip_suffix(']')?);
+        (start.next()? == ">").then(|| (time, device, serde_json::from_str(&event).unwrap()))
+    })
+}
+
+/// REL-075: nobody who hides it told since the last time that something was read.
+fn tells_no_read(world: &World, seen: &mut usize, hides: &[bool]) {
+    let from = std::mem::replace(seen, world.log.len());
+    for (_, _, event) in sent(world, from).filter(|(_, device, _)| hides[*device]) {
+        let reader = ["anna", "ben", "carl"]
+            .iter()
+            .find(|name| is_for(&event, &id(name)));
+        let Some(reader) = reader else { continue };
+        let rumor = unwrap_nip17(&event, &keys(reader)).unwrap();
+        assert!(!rumor
+            .tags
+            .contains(&vec!["receipt-type".into(), "read".into()]));
+    }
+}
+
+/// Everything that can go wrong with connections and stores, in any order.
 fn storm(seed: u64) {
     let mut random = StdRng::seed_from_u64(seed);
     let mut world = World::with_relays(4);
     let people = ["anna", "ben", "carl", "anna"];
     let devices = people.map(|name| world.device(name));
+    let (mut secrets, mut hides) = (Vec::new(), [false; 4]);
+    let (mut ever_hid, mut seen) = (hides, 0);
     for device in devices {
+        // Kai gets secrets and is never there.
+        world.knows(device, "kai", "phantom");
         world.clock_is_off(device, random.gen_range(-30_000..30_000));
     }
     world.wait(MINUTE);
@@ -1240,12 +1274,13 @@ fn storm(seed: u64) {
         let relay = random.gen_range(0..4);
         let others = people.iter().filter(|name| **name != people[device]);
         let other = *others.choose(&mut random).unwrap();
-        let any = "SELECT id FROM message ORDER BY random()";
-        let own = "SELECT id FROM message WHERE state IS NOT NULL ORDER BY random()";
+        // A change to a secret would be an ordinary text.
+        let any = "SELECT id FROM message WHERE chat != ?1 ORDER BY random()";
+        let own = "SELECT id FROM message WHERE chat != ?1 AND state IS NOT NULL ORDER BY random()";
         let mut one = |sql| {
             Some(
                 world
-                    .sql(device, sql, &[])
+                    .sql(device, sql, &[&id("kai")])
                     .first()?
                     .text(0)
                     .ok()?
@@ -1253,7 +1288,7 @@ fn storm(seed: u64) {
             )
         };
         let (any, own) = (one(any), one(own));
-        match (random.gen_range(0..26), any, own) {
+        match (random.gen_range(0..32), any, own) {
             (0..=5, ..) => world.send(device, other, &format!("text {n}")),
             (6 | 7, _, Some(id)) => {
                 let text = format!("changed {n}");
@@ -1282,6 +1317,23 @@ fn storm(seed: u64) {
             }
             (22 | 23, ..) => world.store_fails(device, random.gen_range(1..6)),
             (24, ..) => world.set_clock_back(random.gen_range(0..600_000)),
+            (25 | 26, ..) => {
+                world.send(device, "kai", &format!("/secret N{n} value"));
+                secrets.push((device, world.now()));
+            }
+            (27, ..) => {
+                world.open(device, other);
+                for _ in 0..random.gen_range(0..4) {
+                    world.step();
+                }
+                world.command(device, Command::Leave);
+            }
+            (28..=30, ..) => {
+                tells_no_read(&world, &mut seen, &hides);
+                hides[device] = random.gen();
+                ever_hid[device] |= hides[device];
+                world.command(device, Command::ShowActivity(!hides[device]));
+            }
             _ => {}
         }
         // The app may stop at any moment, also before this is stored.
@@ -1289,7 +1341,11 @@ fn storm(seed: u64) {
             world.step();
         }
         if random.gen_range(0..12) == 0 {
+            tells_no_read(&world, &mut seen, &hides);
             world.restart(device);
+            // The switch may not have been saved.
+            let on = world.sql(device, "SELECT shows_activity FROM account", &[]);
+            hides[device] = on[0].integer(0) == Ok(0);
         }
         let wait = [10, 1_000, 20_000, 200_000][random.gen_range(0..4)];
         world.wait(random.gen_range(0..wait));
@@ -1305,6 +1361,16 @@ fn storm(seed: u64) {
     }
     // Longer than the longest wait of a packet.
     world.wait(20 * MINUTE);
+    tells_no_read(&world, &mut seen, &hides);
+    // Every secret was sent at once or never.
+    let kai = id("kai");
+    let mut events = BTreeSet::new();
+    for (time, device, event) in sent(&world, 0).filter(|(_, _, event)| is_for(event, &kai)) {
+        let of_then = |(d, t): &(usize, u64)| *d == device && (*t..*t + 10_000).contains(&time);
+        assert!(secrets.iter().any(of_then), "seed {seed}");
+        events.insert(event.id);
+    }
+    assert!(events.len() <= secrets.len(), "seed {seed}");
     let mut lists = Vec::new();
     for device in devices {
         assert_eq!(connected(&world, device).len(), 4, "seed {seed}");
@@ -1339,6 +1405,11 @@ fn storm(seed: u64) {
             let Some(state) = state else {
                 continue;
             };
+            if *chat == kai {
+                let done = [State::Sent, State::Failed].map(|state| state as i64);
+                assert!(done.contains(state), "seed {seed}");
+                continue;
+            }
             let reader = people.iter().find(|name| id(name) == *chat).unwrap();
             let same = |device: usize| lists[device].get(message).expect("a lost message");
             for device in named(people[device]).chain(named(reader)) {
@@ -1346,7 +1417,9 @@ fn storm(seed: u64) {
             }
             let read = named(reader).any(|device| same(device).3 == Ok(0));
             let expected = if read { State::Read } else { State::Delivered };
-            assert_eq!(*state, expected as i64, "seed {seed}");
+            let hid = named(reader).any(|device| ever_hid[device]);
+            let untold = hid && *state == State::Delivered as i64;
+            assert!(untold || *state == expected as i64, "seed {seed}");
         }
     }
 }
