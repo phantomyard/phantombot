@@ -113,6 +113,9 @@ impl RelaySession {
         Ok(())
     }
 
+    /// Prepared, sent and recorded under one `&mut self`, so the limit cannot be
+    /// reached in between. A caller that stages several requests must close the
+    /// ones `subscribed` refuses.
     pub async fn subscribe(&mut self, id: &str, filters: Vec<Filter>) -> Result<()> {
         let request = self.conversation.request(id, filters).map_err(Error::of)?;
         self.send(&request.frame(), Instant::now() + OPERATION_TIMEOUT)
