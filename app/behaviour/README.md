@@ -31,8 +31,15 @@ every behaviour people rely on, written as plain rules with a test for each.
    Write down what it protected, as seen by the person.
 4. An old source may only get a "no entry needed" reason if it cannot matter to
    the new app: Electron, build, release, test tooling, removed features.
-5. Something that looks wrong or half finished in the old app is marked
-   **Question** and goes to the principal. Don't fix it silently, and don't copy it.
+5. **The old app's faults do not come along.** For a bug, write the entry as it
+   should work, with a test for that, and add a line `- Old app: what goes wrong
+   there`. Such a test is expected to fail on the old app. Workarounds, slow paths
+   and leftovers get no entry; write down only what they did for the person.
+6. **Question** is only for a real choice: more than one sensible behaviour, or
+   something people would notice losing. Those go to the principal.
+7. Menus and settings do not have to stay as they were. Record what each setting
+   does and whether it is still needed, not where it sat. The new layout follows
+   "Simpler settings" in issue #1283.
 
 Readers do not build the part they read. Builders work from these files and do
 not open the old code.
