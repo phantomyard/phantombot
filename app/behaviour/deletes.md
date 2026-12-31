@@ -286,5 +286,5 @@ Found by reading today's code. Not yet proven with a running app.
 
 1. **Delete chat while keeping the contact works on one device only.** On your other devices the chat stays. Proposal: delete it on all devices. (P520)
 2. **In a group, the delete question can offer "Delete for all members", but only your own copy goes.** Proposal: build a real delete for everyone in the new app: your own messages, and any message for the admin. (P544)
-3. **Log out and Delete Account leave three stores behind:** unsent messages, voice notes waiting to be uploaded, and contact settings. Proposal: wipe them in the new app, and fix this in the old one now.
+3. **Log out and Delete Account leave four stores behind:** unsent messages, voice notes waiting to be uploaded, contact settings, and the store of the built-in small relay (encrypted messages it kept or still had to pass on). Proposal: wipe them in the new app, and fix this in the old one now.
 4. **A single deleted message has no lasting record.** If a relay sends it again after a restart, it may come back. Proposal: keep a record per deleted message in the new app.

@@ -86,7 +86,7 @@ The furthest place you have read counts for every device, whoever reports last. 
 ### SYN-021 It keeps working with many chats
 The size of the account never stops sync. Data that is too big for one packet is divided, and all parts together are read as one.
 - Bug: with a few hundred chats the packet became too big, and read state silently stopped syncing.
-- Test: use an account with 2,000 chats, 1,000 contacts and 1,000 groups. A change to each still reaches B. An unreadable part does not lead to overwriting it.
+- Test: use an account with 2,000 chats, 1,000 contacts and 1,000 groups. A change to each still reaches B. An unreadable part does not lead to overwriting it. Delete a contact and a group, then let B receive an old part again: neither comes back.
 - Sources: P515, I514, T:phantomchat/crdt-sync-shard
 
 ### SYN-022 Read state costs almost nothing
@@ -221,7 +221,7 @@ A profile with a wrong signature or from another key is ignored. The same person
 
 Found by reading today's code. Not yet proven with a running app.
 
-1. **Contacts and groups can still outgrow one packet.** Only read state, folders and the newer group list are divided. The contact list goes in one packet of at most 64 KB, which is roughly 200 contacts including deleted ones, because those are kept for ever. After that it silently stops. Proposal: divide everything, as in SYN-021.
+1. **Contacts and groups can still outgrow one packet.** Only read state, folders and the newer group list are divided. The contact list goes in one packet of at most 64 KB, which is roughly 190 contacts. Deleted ones are kept for ever and take about half the space each. After that it silently stops. The older group channel is not divided either, and it fills up sooner because each group carries its whole member list: about 30 groups of 30 members come close to the limit. The newer group list also carries the groups and is divided, so this mainly hurts devices that only know the older channel. Proposal: divide everything, as in SYN-021.
 2. **A new name for a contact can be undone by another device.** If B refreshes that contact's profile before it has seen the new name from A, B's old name counts as newer. Phantoms change their profile at every update, so this can really happen. Proposal: give the name its own date, as groups already have (SYN-014).
 3. **Pinned and "marked as unread" only sync for groups and sessions.** For a direct chat they stay on one device. Proposal: sync them for all chats.
 4. **Muted chats stay on one device.** Proposal: mute on all devices, because that is what most people expect. The other choice is to keep it per device, for example sound on the phone only.

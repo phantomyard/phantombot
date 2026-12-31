@@ -351,7 +351,7 @@ If it stops after some messages, the person sees how many were sent. It does not
 
 Found by reading today's code. Not yet proven with a running app.
 
-1. **A message written offline may never go out.** Waiting messages are only sent for the contact you last wrote to. After a restart that is nobody, until you write to the same contact again. After 20 failed attempts it stops without telling you. Proposal: send all waiting messages by itself, and show one that failed with "Try again".
+1. **A message written offline may never go out.** Waiting messages are only sent for the contact you last wrote to, and only at the moment the connection to the relays changes. After a restart that contact is nobody, until you write to someone again; writing alone does not send what was waiting. After 20 failed attempts it stops without telling you. Proposal: send all waiting messages by itself, and show one that failed with "Try again".
 2. **A waiting message shows one tick.** The tick means "a relay has it", but it has not left your device. Proposal: keep the clock until a relay has it.
 3. **After more than three days offline, messages are lost.** Anything older than three days is dropped, also when a relay still has it. A new device can miss history in the same way. Proposal: only limit dates in the future.
 4. **Editing a direct message probably only changes your own copy.** The edit refers to an id that plain texts no longer carry, and it is not sent to your other devices. An older edit can also replace a newer one, and an offline edit is never sent. Proposal: build it as in MSG-100.
