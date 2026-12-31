@@ -32,6 +32,8 @@ icu_normalizer = { version = "2", default-features = false, features = ["compile
 # too, or the same reply cuts into different bubbles (same icu 2 family as above).
 icu_segmenter = { version = "2", default-features = false, features = ["compiled_data"] }
 hkdf = "0.12"
+# What a phantom and the chat app must do the same way (#1283).
+phantomyard-chat-protocol = { path = "../chat-protocol" }
 aes-gcm = "0.10"
 toml = "1"
 rusqlite = { version = "0.37", features = ["bundled"] }

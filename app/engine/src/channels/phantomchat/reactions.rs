@@ -1,107 +1,37 @@
-//! NIP-25 / NIP-09 reaction wire parsing for PhantomChat
-//! (`src/channels/phantomchat/channel.ts` handleReaction).
-//!
-//! A plaintext kind-7 reaction (or kind-5 delete naming a prior reaction) is
-//! turned into the channel-agnostic [`ChannelReaction`] the shared reaction
-//! turn consumes. The tracker correlates a later deletion with the emoji and
-//! conversation its kind-7 established, because NIP-09 names only the event
-//! id.
-
-use std::collections::HashMap;
-
-use nostr::{Event, Kind};
+//! Reactions from PhantomChat as the shared reaction turn takes them. Reading
+//! the events themselves is in the shared crate.
+use nostr::Event;
+use phantomyard_chat_protocol::reactions::read_reaction;
+pub(crate) use phantomyard_chat_protocol::reactions::ReactionTracker;
 
 use crate::channels::reactions::{ChannelReaction, ReactionAction};
 
-/// `event.id -> (conversation id, emoji)` for live kind-7 reactions we saw.
-#[derive(Debug, Default)]
-pub(crate) struct ReactionTracker {
-    by_id: HashMap<String, (String, String)>,
-}
-
-impl ReactionTracker {
-    pub fn new() -> Self {
-        Self::default()
-    }
-}
-
-fn e_targets(event: &Event) -> Vec<String> {
-    event
-        .tags
-        .iter()
-        .filter_map(|tag| {
-            let t = tag.as_slice();
-            let key = t.first()?;
-            let value = t.get(1)?;
-            (key == "e" && !value.is_empty()).then(|| value.clone())
-        })
-        .collect()
-}
-
-/// Parse one reaction event into zero or more channel reactions.
-///
-/// Kind 7 carries the emoji (`""`/`"+"` = 👍, `"-"` = 👎) and targets the LAST
-/// `e` tag (NIP-25 ordering). Kind 5 names removed reaction event ids; those we
-/// never saw are ignored, matching the TS channel.
+/// Parse one reaction event into zero or more channel reactions. In a direct
+/// chat the conversation is the person who reacted.
 pub(crate) fn parse_reaction_event(
     event: &Event,
     tracker: &mut ReactionTracker,
 ) -> Vec<ChannelReaction> {
-    let targets = e_targets(event);
-    match event.kind {
-        Kind::Reaction => {
-            let Some(target) = targets.last() else {
-                return Vec::new();
-            };
-            let raw = crate::js::trim(&event.content);
-            let emoji = if raw.is_empty() || raw == "+" {
-                "👍".to_owned()
-            } else if raw == "-" {
-                "👎".to_owned()
-            } else {
-                raw.to_owned()
-            };
-            let reactor = event.pubkey.to_hex().to_lowercase();
-            if reactor.is_empty() {
-                return Vec::new();
-            }
-            tracker
-                .by_id
-                .insert(event.id.to_hex(), (reactor.clone(), emoji.clone()));
-            vec![ChannelReaction {
-                conversation_id: reactor.clone(),
-                sender_id: reactor,
-                from_username: None,
-                target_message_id: target.clone(),
-                emoji,
-                action: ReactionAction::Added,
-            }]
-        }
-        Kind::EventDeletion => {
-            let mut out = Vec::new();
-            for removed in targets {
-                let Some((conversation, emoji)) = tracker.by_id.get(&removed) else {
-                    continue;
-                };
-                out.push(ChannelReaction {
-                    conversation_id: conversation.clone(),
-                    sender_id: conversation.clone(),
-                    from_username: None,
-                    target_message_id: removed,
-                    emoji: emoji.clone(),
-                    action: ReactionAction::Removed,
-                });
-            }
-            out
-        }
-        _ => Vec::new(),
-    }
+    let reactions = read_reaction(event, tracker).into_iter();
+    let channel = reactions.map(|reaction| ChannelReaction {
+        conversation_id: reaction.reactor.clone(),
+        sender_id: reaction.reactor,
+        from_username: None,
+        target_message_id: reaction.target,
+        emoji: reaction.emoji,
+        action: if reaction.removed {
+            ReactionAction::Removed
+        } else {
+            ReactionAction::Added
+        },
+    });
+    channel.collect()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use nostr::{EventBuilder, Keys, Tag};
+    use nostr::{EventBuilder, Keys, Kind, Tag};
 
     fn signed(kind: Kind, content: &str, tags: Vec<Tag>) -> Event {
         EventBuilder::new(kind, content)

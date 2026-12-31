@@ -10,17 +10,17 @@ use serde_json::Value;
 
 use super::crypto::{is_v2, unwrap_nip17, Error, Rumor, V2Context};
 use super::envelope::{parse_envelope, Envelope, MediaDescriptor, MediaKind};
-use super::group_control::{addressed_members, classify, group_name, rumor_instant, Membership};
+use super::group_control::{
+    addressed_members, classify, group_name, rumor_instant, GroupKind, Membership,
+};
+use super::p2p_signal::{decode_signal, Signal};
 use super::{media, reactions};
-use crate::channels::group_state::GroupKind;
-use crate::channels::reactions::ReactionAction;
-use crate::p2p::signaling::{decode_signal, Signal};
 
 struct Recording(Value);
 
 impl Recording {
     fn load() -> Self {
-        let text = include_str!("../../../tests/fixtures/phantomchat-recorded.json");
+        let text = include_str!("../tests/fixtures/phantomchat-recorded.json");
         Self(serde_json::from_str(text).unwrap())
     }
 
@@ -216,18 +216,18 @@ fn a_reaction_comes_and_goes() {
     let recording = Recording::load();
     let mut tracker = reactions::ReactionTracker::new();
     let mut read = |name| {
-        let mut all = reactions::parse_reaction_event(&recording.event(name), &mut tracker);
+        let mut all = reactions::read_reaction(&recording.event(name), &mut tracker);
         assert_eq!(all.len(), 1, "{name}");
         all.remove(0)
     };
     let added = read("reaction");
     assert_eq!(added.emoji, "👍");
-    assert_eq!(added.sender_id, recording.public("alex"));
-    assert_eq!(added.target_message_id, recording.open("text-back").id);
-    assert!(matches!(added.action, ReactionAction::Added));
+    assert_eq!(added.reactor, recording.public("alex"));
+    assert_eq!(added.target, recording.open("text-back").id);
+    assert!(!added.removed);
     let removed = read("reaction-removed");
     assert_eq!(removed.emoji, "👍");
-    assert!(matches!(removed.action, ReactionAction::Removed));
+    assert!(removed.removed);
 }
 
 #[test]

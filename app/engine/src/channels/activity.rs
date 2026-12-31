@@ -36,7 +36,7 @@ pub use crate::turn::tool_activity::{
 pub const ACTIVITY_CAP: &str = "activity:1";
 
 /// NIP-16 ephemeral kind for activity updates. Must match the app.
-pub const NOSTR_KIND_ACTIVITY: u32 = 20002;
+pub const NOSTR_KIND_ACTIVITY: u32 = phantomyard_chat_protocol::crypto::ACTIVITY_KIND as u32;
 
 /// Re-send an UNCHANGED live state this often (the app drops a live bubble
 /// after 45 s without an update).

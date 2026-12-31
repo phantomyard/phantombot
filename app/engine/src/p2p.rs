@@ -10,7 +10,7 @@
 
 pub mod node;
 mod peer;
-pub(crate) mod signaling;
+mod signaling;
 
 use serde_json::Value;
 

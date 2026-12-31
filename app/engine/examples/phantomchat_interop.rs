@@ -5,7 +5,9 @@ use phantomyard_engine::channels::phantomchat::{crypto::*, media};
 use serde_json::{json, Value};
 
 fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
-    let f: Value = serde_json::from_str(include_str!("../tests/fixtures/phantomchat-ts.json"))?;
+    let f: Value = serde_json::from_str(include_str!(
+        "../../chat-protocol/tests/fixtures/phantomchat-ts.json"
+    ))?;
     let sender = Keys::new(SecretKey::from_hex(f["senderSk"].as_str().unwrap())?);
     let recipient = Keys::new(SecretKey::from_hex(f["recipientSk"].as_str().unwrap())?);
     let now = f["nowMs"].as_u64().unwrap();

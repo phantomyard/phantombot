@@ -5,7 +5,7 @@ use nostr::{Event, Keys, SecretKey};
 use serde_json::Value;
 
 fn fixture() -> Value {
-    serde_json::from_str(include_str!("../../../tests/fixtures/phantomchat-ts.json")).unwrap()
+    serde_json::from_str(include_str!("../tests/fixtures/phantomchat-ts.json")).unwrap()
 }
 fn keys(f: &Value, name: &str) -> Keys {
     Keys::new(SecretKey::from_hex(f[name].as_str().unwrap()).unwrap())

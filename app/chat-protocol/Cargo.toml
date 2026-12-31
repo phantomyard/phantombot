@@ -1,0 +1,33 @@
+[package]
+name = "phantomyard-chat-protocol"
+description = "What a phantom and the chat app must agree on: encryption, message envelope, group rules, relay conversation. Used by the engine and, from #1283 on, by the new chat app in the browser."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+# Nothing here touches the outside world: no sockets, files, threads, clock or
+# logging. The caller passes the time in. It has to compile to WebAssembly.
+[dependencies]
+aes-gcm = "0.10"
+base64 = "0.22"
+hkdf = "0.12"
+nostr = { version = "0.44", default-features = false, features = ["std", "nip44"] }
+rand = "0.9"
+serde = { version = "1.0.230", features = ["derive"] }
+serde_json = { version = "1", features = ["float_roundtrip"] }
+sha2 = "0.10"
+zeroize = "1"
+
+# In a browser both generations of getrandom read crypto.getRandomValues.
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+getrandom02 = { package = "getrandom", version = "0.2", features = ["js"] }
+getrandom03 = { package = "getrandom", version = "0.3", features = ["wasm_js"] }
+
+[target.'cfg(target_arch = "wasm32")'.dev-dependencies]
+wasm-bindgen-test = "0.3"
+
+[lib]
+name = "phantomyard_chat_protocol"
+path = "src/lib.rs"

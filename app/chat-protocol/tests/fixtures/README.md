@@ -3,7 +3,7 @@
 ## phantomchat-recorded.json
 
 What today's PhantomChat app puts on the wire, recorded on 2026-12-31 from version 1.0.603.
-The engine's tests read all of it (`src/channels/phantomchat/recorded_tests.rs`), and so must
+The tests of this crate read all of it (`src/recorded_tests.rs`), and so must
 the new app (#1283): whatever it sends or stores has to stay readable for the old one, and the
 other way round.
 
