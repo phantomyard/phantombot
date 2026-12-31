@@ -8,6 +8,7 @@ pub mod crypto;
 pub mod envelope;
 pub mod group_control;
 pub mod media;
+pub mod numbers;
 pub mod p2p_signal;
 pub mod reactions;
 pub mod relay;

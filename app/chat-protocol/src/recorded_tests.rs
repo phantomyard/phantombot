@@ -1,6 +1,6 @@
 //! Reads everything recorded from the running PhantomChat app
-//! (`tests/fixtures/phantomchat-recorded.json`; how it was made and what it
-//! leaves out is in `tests/fixtures/README.md`). What the app put on the wire
+//! (`tests/fixtures/phantomchat-recorded.json` and `-sync.json`; how they were
+//! made and what they leave out is in `tests/fixtures/README.md`). What the app put on the wire
 //! must open here to exactly what an independent decoder read.
 use std::collections::BTreeSet;
 
@@ -13,6 +13,7 @@ use super::envelope::{parse_envelope, Envelope, MediaDescriptor, MediaKind};
 use super::group_control::{
     addressed_members, classify, group_name, rumor_instant, GroupKind, Membership,
 };
+use super::numbers::{group_number, message_position, person_number};
 use super::p2p_signal::{decode_signal, Signal};
 use super::{media, reactions};
 #[cfg(target_arch = "wasm32")]
@@ -23,6 +24,12 @@ struct Recording(Value);
 impl Recording {
     fn load() -> Self {
         let text = include_str!("../tests/fixtures/phantomchat-recorded.json");
+        Self(serde_json::from_str(text).unwrap())
+    }
+
+    /// Folders, old-style groups, and two devices of one account.
+    fn load_sync() -> Self {
+        let text = include_str!("../tests/fixtures/phantomchat-recorded-sync.json");
         Self(serde_json::from_str(text).unwrap())
     }
 
@@ -89,7 +96,15 @@ fn tag<'a>(event: &'a Event, name: &str) -> &'a str {
 
 #[test]
 fn every_recorded_event_opens_to_what_was_recorded() {
-    let recording = Recording::load();
+    let first = everything_opens(&Recording::load());
+    let expected = [0, 5, 7, 1059, 10002, 20001, 21050, 30078];
+    assert_eq!(first, BTreeSet::from(expected));
+    let sync = everything_opens(&Recording::load_sync());
+    assert_eq!(sync, BTreeSet::from([1059, 30078]));
+}
+
+/// Checks every event and returns the kinds there were.
+fn everything_opens(recording: &Recording) -> BTreeSet<u16> {
     let mut names = BTreeSet::new();
     for entry in recording.events() {
         let name = entry["name"].as_str().unwrap();
@@ -125,13 +140,12 @@ fn every_recorded_event_opens_to_what_was_recorded() {
             other => panic!("{name} has the unknown format {other}"),
         }
     }
-    let kinds: BTreeSet<u16> = recording
+    assert!(!names.is_empty());
+    recording
         .events()
         .iter()
         .map(|entry| entry["event"]["kind"].as_u64().unwrap() as u16)
-        .collect();
-    let expected = [0, 5, 7, 1059, 10002, 20001, 21050, 30078];
-    assert_eq!(kinds, BTreeSet::from(expected));
+        .collect()
 }
 
 #[test]
@@ -429,4 +443,72 @@ fn sync_records_keep_a_delete_as_a_fact() {
     let archived = &catalog[format!("archive:{session}")];
     assert_eq!(archived["value"]["groupId"], session);
     assert!(archived["revision"]["counter"].as_u64().unwrap() > 0);
+}
+
+/// Every object somewhere inside `value`.
+fn objects(value: &Value) -> Vec<&Value> {
+    let inside: Vec<&Value> = match value {
+        Value::Array(all) => all.iter().collect(),
+        Value::Object(all) => all.values().collect(),
+        _ => Vec::new(),
+    };
+    let below = inside.into_iter().flat_map(objects);
+    value
+        .is_object()
+        .then_some(value)
+        .into_iter()
+        .chain(below)
+        .collect()
+}
+
+#[test]
+fn numbers_of_people_groups_and_tasks_are_the_recorded_ones() {
+    let mut checked = BTreeSet::new();
+    for recording in [Recording::load(), Recording::load_sync()] {
+        let everything = objects(&recording.0);
+        let mut known: BTreeSet<i64> = ["alex", "nova", "mira"]
+            .map(|who| person_number(recording.public(who)).unwrap())
+            .into();
+        for group in &everything {
+            let (Some(id), Some(number)) = (group["groupId"].as_str(), group["peerId"].as_i64())
+            else {
+                continue;
+            };
+            let task = group["kind"] == "session";
+            assert_eq!(group_number(id, task), Some(number), "{id}");
+            checked.insert((id.len(), task));
+            known.insert(number);
+        }
+        // A chat in a folder is only named by its number.
+        for member in everything.iter().filter(|o| o["bucket"].is_string()) {
+            let number = member["peerId"].as_i64().unwrap();
+            assert!(known.contains(&number), "nobody has the number {number}");
+            checked.insert((usize::from(number > 0), false));
+        }
+    }
+    let group_and_task = [(96, false), (96, true)];
+    let old_group = [(32, false)];
+    let in_folders = [(0, false), (1, false)];
+    let all = group_and_task
+        .into_iter()
+        .chain(old_group)
+        .chain(in_folders);
+    assert_eq!(checked, all.collect());
+}
+
+/// The recordings hold one read position, and it is that of the mark for
+/// "contact added". None is of a message.
+#[test]
+fn the_recorded_read_position_is_that_of_the_added_contact() {
+    let recording = Recording::load();
+    let nova = recording.public("nova");
+    let items = |name| &recording.entry(name)["content"]["items"];
+    let added = items("sync-contacts")[nova]["updatedAt"].as_u64().unwrap();
+    let mark = message_position(added, None, &format!("contact-init-{nova}"));
+    let positions = |recording: &Recording| -> Vec<i64> {
+        let all = objects(&recording.0).into_iter();
+        all.filter_map(|o| o["lastReadMid"].as_i64()).collect()
+    };
+    assert_eq!(positions(&recording), [mark]);
+    assert!(positions(&Recording::load_sync()).is_empty());
 }
