@@ -3768,6 +3768,27 @@ name = "phantomyard-ai-console"
 version = "0.1.0"
 
 [[package]]
+name = "phantomyard-chat-core"
+version = "0.1.0"
+dependencies = [
+ "nostr",
+ "phantomyard-chat-native",
+ "phantomyard-chat-protocol",
+ "serde",
+ "serde_json",
+ "tempfile",
+]
+
+[[package]]
+name = "phantomyard-chat-native"
+version = "0.1.0"
+dependencies = [
+ "phantomyard-chat-core",
+ "rusqlite",
+ "tempfile",
+]
+
+[[package]]
 name = "phantomyard-chat-protocol"
 version = "0.1.0"
 dependencies = [

@@ -1,0 +1,477 @@
+//! A small world for tests: relays in memory, a clock that only moves when told,
+//! fixed random numbers, and any number of devices of any number of accounts.
+//! The same test does the same thing every time, without threads or waiting.
+//!
+//! ```ignore
+//! let mut world = World::new();
+//! let [anna, ben] = ["anna", "ben"].map(|name| world.device(name));
+//! world.send(anna, "ben", "Hello");
+//! world.settle();
+//! assert_eq!(world.shown(ben, "anna"), ["Hello"]);
+//! ```
+//!
+//! Two devices with one name are two devices of one account.
+use std::collections::{BTreeMap, VecDeque};
+
+use nostr::filter::MatchEventOptions;
+use nostr::secp256k1::rand::{rngs::StdRng, SeedableRng};
+use nostr::{Event, Filter, Keys, SecretKey};
+use phantomyard_chat_core::store::{Row, Statement, StoreError, Value as Stored};
+use phantomyard_chat_core::*;
+use phantomyard_chat_native::Database;
+use serde_json::{json, Value};
+use tempfile::TempDir;
+
+/// 2027-01-01.
+const START: u64 = 1_798_761_600_000;
+
+pub fn keys(name: &str) -> Keys {
+    let mut secret = [1; 32];
+    secret[..name.len()].copy_from_slice(name.as_bytes());
+    Keys::new(SecretKey::from_slice(&secret).unwrap())
+}
+
+/// The public key of an account, which is also the id of the chat with it.
+pub fn id(name: &str) -> String {
+    keys(name).public_key().to_hex()
+}
+
+/// Change the fields to make it misbehave.
+#[derive(Default)]
+pub struct Relay {
+    pub url: String,
+    /// Says no to every event.
+    pub refuses: bool,
+    /// Delivers everything twice.
+    pub doubles: bool,
+    /// Wants to know who is there before it does anything.
+    pub asks_sign_in: bool,
+    /// Every answer and delivery takes this long.
+    pub delay_ms: u64,
+    pub events: Vec<Event>,
+    connections: BTreeMap<usize, Connection>,
+    away: bool,
+}
+
+#[derive(Default)]
+struct Connection {
+    signed_in: bool,
+    asked: BTreeMap<String, Vec<Filter>>,
+}
+
+impl Connection {
+    /// The texts that hand over `event`, one for each subscription it is in.
+    fn deliver(&self, event: &Event) -> Vec<String> {
+        let options = MatchEventOptions::default();
+        let wants = |filters: &Vec<Filter>| filters.iter().any(|f| f.match_event(event, options));
+        let asked = self.asked.iter().filter(|(_, filters)| wants(filters));
+        let text = |(id, _)| json!(["EVENT", id, event]).to_string();
+        asked.map(text).collect()
+    }
+}
+
+impl Relay {
+    /// What it sends, and to which device, when `from` says `text`.
+    fn hear(&mut self, from: usize, text: &str) -> Vec<(usize, String)> {
+        let message: Vec<Value> = serde_json::from_str(text).unwrap();
+        let connection = self.connections.get_mut(&from).unwrap();
+        let locked = self.asks_sign_in && !connection.signed_in;
+        let mut out = Vec::new();
+        match message[0].as_str().unwrap() {
+            "AUTH" => {
+                let event: Event = serde_json::from_value(message[1].clone()).unwrap();
+                connection.signed_in = event.verify().is_ok() && event.kind.as_u16() == 22242;
+                out.push((from, json!(["OK", event.id, connection.signed_in, ""])));
+            }
+            "REQ" if locked => {
+                let no = json!(["CLOSED", message[1], "auth-required: who are you?"]);
+                out.push((from, no));
+            }
+            "REQ" => {
+                let id = message[1].as_str().unwrap().to_owned();
+                let filter = |f: &Value| serde_json::from_value(f.clone()).unwrap();
+                let only = Connection {
+                    asked: [(id.clone(), message[2..].iter().map(filter).collect())].into(),
+                    ..Connection::default()
+                };
+                for event in &self.events {
+                    let texts = only.deliver(event).into_iter();
+                    out.extend(texts.map(|t| (from, serde_json::from_str(&t).unwrap())));
+                }
+                out.push((from, json!(["EOSE", id])));
+                connection.asked.extend(only.asked);
+            }
+            "CLOSE" => {
+                connection.asked.remove(message[1].as_str().unwrap());
+            }
+            "EVENT" => {
+                let event: Event = serde_json::from_value(message[1].clone()).unwrap();
+                event.verify().unwrap();
+                let answer = |yes: bool, why: &str| (from, json!(["OK", event.id, yes, why]));
+                if locked {
+                    out.push(answer(false, "auth-required: who are you?"));
+                } else if self.refuses {
+                    out.push(answer(false, "blocked: no"));
+                } else {
+                    out.push(answer(true, ""));
+                    if !self.events.iter().any(|known| known.id == event.id) {
+                        self.events.push(event.clone());
+                        out.extend(self.live(&event));
+                    }
+                }
+            }
+            other => panic!("a relay does not know {other}"),
+        }
+        out.into_iter().map(|(to, m)| (to, m.to_string())).collect()
+    }
+
+    fn live(&self, event: &Event) -> Vec<(usize, Value)> {
+        let times = if self.doubles { 2 } else { 1 };
+        let mut out = Vec::new();
+        for (device, connection) in &self.connections {
+            for text in connection.deliver(event) {
+                let text: Value = serde_json::from_str(&text).unwrap();
+                out.extend(vec![(*device, text); times]);
+            }
+        }
+        out
+    }
+}
+
+#[derive(Default)]
+struct Queue(VecDeque<(u64, Vec<Statement>)>);
+impl Store for Queue {
+    fn submit(&mut self, ticket: u64, batch: Vec<Statement>) {
+        self.0.push_back((ticket, batch));
+    }
+}
+
+#[derive(Default)]
+struct Wire(Vec<(String, String)>);
+impl Sockets for Wire {
+    fn send(&mut self, relay: &str, text: String) {
+        self.0.push((relay.into(), text));
+    }
+}
+
+struct Time(u64);
+impl Clock for Time {
+    fn now_ms(&self) -> u64 {
+        self.0
+    }
+}
+
+struct Running {
+    keys: Keys,
+    file: std::path::PathBuf,
+    core: Core,
+    database: Database,
+    queue: Queue,
+    random: StdRng,
+    store_is_stuck: bool,
+    store_fails: bool,
+    changes: Vec<Change>,
+    /// What the changes so far add up to on the screen.
+    screen: BTreeMap<Place, Message>,
+}
+
+/// One text on its way from a relay to a device.
+struct Mail {
+    relay: usize,
+    device: usize,
+    text: String,
+}
+
+pub struct World {
+    pub relays: Vec<Relay>,
+    /// Everything devices and relays said to each other, in order.
+    pub log: Vec<String>,
+    /// Every statement a store ran for its app, in order.
+    pub ran: Vec<Statement>,
+    now: u64,
+    devices: Vec<Running>,
+    /// By the time it arrives, then by the order it was sent in.
+    mail: BTreeMap<(u64, u64), Mail>,
+    count: u64,
+    folder: TempDir,
+}
+
+impl World {
+    pub fn new() -> Self {
+        Self::with_relays(1)
+    }
+
+    pub fn with_relays(number: usize) -> Self {
+        let relay = |n| Relay {
+            url: format!("wss://relay{n}.test"),
+            ..Relay::default()
+        };
+        Self {
+            relays: (0..number).map(relay).collect(),
+            log: Vec::new(),
+            ran: Vec::new(),
+            now: START,
+            devices: Vec::new(),
+            mail: BTreeMap::new(),
+            count: 0,
+            folder: tempfile::tempdir().unwrap(),
+        }
+    }
+
+    /// Starts a new, empty device of this account and connects it.
+    pub fn device(&mut self, name: &str) -> usize {
+        self.device_with(keys(name))
+    }
+
+    pub fn device_with(&mut self, keys: Keys) -> usize {
+        let device = self.devices.len();
+        let file = self.folder.path().join(format!("{device}.sqlite"));
+        let running = self.run(keys, file);
+        self.devices.push(running);
+        self.start(device);
+        device
+    }
+
+    fn run(&mut self, keys: Keys, file: std::path::PathBuf) -> Running {
+        let urls: Vec<&str> = self.relays.iter().map(|relay| &*relay.url).collect();
+        self.count += 1;
+        Running {
+            core: Core::new(keys.clone(), &urls).unwrap(),
+            keys,
+            database: Database::open(&file).unwrap(),
+            file,
+            queue: Queue::default(),
+            random: StdRng::seed_from_u64(self.count),
+            store_is_stuck: false,
+            store_fails: false,
+            changes: Vec::new(),
+            screen: BTreeMap::new(),
+        }
+    }
+
+    fn start(&mut self, device: usize) {
+        self.give(device, Input::Start);
+        for relay in 0..self.relays.len() {
+            self.connect(relay, device);
+        }
+    }
+
+    /// Stops the app where it stands, and starts it again on the same file. What
+    /// the store had not done yet is lost, as in a crash.
+    pub fn restart(&mut self, device: usize) {
+        for relay in &mut self.relays {
+            relay.connections.remove(&device);
+        }
+        self.mail.retain(|_, mail| mail.device != device);
+        let old = &self.devices[device];
+        let (keys, file) = (old.keys.clone(), old.file.clone());
+        self.devices[device] = self.run(keys, file);
+        self.start(device);
+    }
+
+    /// The store takes batches and does not answer, until it is no longer stuck.
+    pub fn store_is_stuck(&mut self, device: usize, stuck: bool) {
+        self.devices[device].store_is_stuck = stuck;
+    }
+
+    /// Every batch fails.
+    pub fn store_fails(&mut self, device: usize, fails: bool) {
+        self.devices[device].store_fails = fails;
+    }
+
+    pub fn relay_goes_away(&mut self, relay: usize) {
+        self.relays[relay].away = true;
+        self.mail.retain(|_, mail| mail.relay != relay);
+        let url = self.relays[relay].url.clone();
+        for device in std::mem::take(&mut self.relays[relay].connections).into_keys() {
+            self.give(device, Input::Disconnected { relay: url.clone() });
+        }
+    }
+
+    pub fn relay_comes_back(&mut self, relay: usize) {
+        self.relays[relay].away = false;
+        for device in 0..self.devices.len() {
+            self.connect(relay, device);
+        }
+    }
+
+    fn connect(&mut self, relay: usize, device: usize) {
+        if self.relays[relay].away {
+            return;
+        }
+        let new = Connection::default();
+        self.relays[relay].connections.insert(device, new);
+        if self.relays[relay].asks_sign_in {
+            self.post(relay, device, json!(["AUTH", "prove it"]).to_string());
+        }
+        let relay = self.relays[relay].url.clone();
+        self.give(device, Input::Connected { relay });
+    }
+
+    /// Delivers everything the relay has once more, in the same envelopes.
+    pub fn replay(&mut self, relay: usize) {
+        let events = self.relays[relay].events.clone();
+        for event in &events {
+            for (device, text) in self.relays[relay].live(event) {
+                self.post(relay, device, text.to_string());
+            }
+        }
+    }
+
+    fn post(&mut self, relay: usize, device: usize, text: String) {
+        self.count += 1;
+        let at = self.now + self.relays[relay].delay_ms;
+        let mail = Mail {
+            relay,
+            device,
+            text,
+        };
+        self.mail.insert((at, self.count), mail);
+    }
+
+    pub fn send(&mut self, device: usize, to: &str, text: &str) {
+        let (chat, text) = (id(to), text.into());
+        self.give(device, Input::Command(Command::Send { chat, text }));
+    }
+
+    pub fn open(&mut self, device: usize, chat: &str, before: Option<Place>) {
+        let chat = id(chat);
+        self.give(device, Input::Command(Command::History { chat, before }));
+    }
+
+    /// Hands one thing to a device, and what it sends to the relays. What it
+    /// stores waits for [`Self::settle`].
+    pub fn give(&mut self, device: usize, input: Input) {
+        let mut wire = Wire::default();
+        let running = &mut self.devices[device];
+        let mut out = Outside {
+            store: &mut running.queue,
+            sockets: &mut wire,
+            clock: &Time(self.now),
+            random: &mut running.random,
+        };
+        for change in running.core.handle(input, &mut out) {
+            running.show(&change);
+            running.changes.push(change);
+        }
+        for (url, text) in wire.0 {
+            self.log
+                .push(format!("{} {device} > {url} {text}", self.now));
+            let relay = self.relays.iter().position(|r| r.url == url).unwrap();
+            if self.relays[relay].connections.contains_key(&device) {
+                for (to, text) in self.relays[relay].hear(device, &text) {
+                    self.post(relay, to, text);
+                }
+            }
+        }
+    }
+
+    /// Lets everything happen that happens without time passing.
+    pub fn settle(&mut self) {
+        for _ in 0..1_000_000 {
+            if !self.step() {
+                return;
+            }
+        }
+        panic!("this never comes to rest");
+    }
+
+    fn step(&mut self) -> bool {
+        for device in 0..self.devices.len() {
+            let running = &mut self.devices[device];
+            if running.store_is_stuck {
+                continue;
+            }
+            if let Some((ticket, batch)) = running.queue.0.pop_front() {
+                let answer = if running.store_fails {
+                    Err(StoreError("the disk is full".into()))
+                } else {
+                    self.ran.extend(batch.iter().cloned());
+                    running.database.run(&batch)
+                };
+                self.give(device, Input::Stored { ticket, answer });
+                return true;
+            }
+        }
+        if let Some(entry) = self.mail.first_entry().filter(|e| e.key().0 <= self.now) {
+            let Mail {
+                relay,
+                device,
+                text,
+            } = entry.remove();
+            let relay = self.relays[relay].url.clone();
+            self.log
+                .push(format!("{} {device} < {relay} {text}", self.now));
+            self.give(device, Input::Heard { relay, text });
+            return true;
+        }
+        let due = |device: &Running| device.core.next_wake().is_some_and(|at| at <= self.now);
+        if let Some(device) = self.devices.iter().position(due) {
+            self.give(device, Input::Wake);
+            return true;
+        }
+        false
+    }
+
+    /// Lets time pass, from one thing that happens to the next.
+    pub fn wait(&mut self, ms: u64) {
+        let end = self.now + ms;
+        loop {
+            self.settle();
+            let mail = self.mail.keys().next().map(|(at, _)| *at);
+            let wakes = self.devices.iter().filter_map(|d| d.core.next_wake());
+            match wakes.chain(mail).min().filter(|at| *at <= end) {
+                Some(at) => self.now = at,
+                None => break,
+            }
+        }
+        self.now = end;
+        self.settle();
+    }
+
+    /// The texts on screen in the chat with `chat`, from top to bottom.
+    pub fn shown(&self, device: usize, chat: &str) -> Vec<&str> {
+        let messages = self.messages(device, chat).into_iter();
+        messages.map(|message| &*message.text).collect()
+    }
+
+    pub fn messages(&self, device: usize, chat: &str) -> Vec<&Message> {
+        let all = self.devices[device].screen.values();
+        all.filter(|message| message.chat == id(chat)).collect()
+    }
+
+    /// What the device showed since this was last asked.
+    pub fn changes(&mut self, device: usize) -> Vec<Change> {
+        std::mem::take(&mut self.devices[device].changes)
+    }
+
+    /// Looks into the store, or changes it behind the app's back.
+    pub fn sql(&mut self, device: usize, sql: &'static str, values: &[&str]) -> Vec<Row> {
+        let values: Vec<Stored> = values.iter().map(|text| (*text).into()).collect();
+        self.run_sql(device, Statement::new(sql, values))
+    }
+
+    pub fn run_sql(&mut self, device: usize, statement: Statement) -> Vec<Row> {
+        let answer = self.devices[device].database.run(&[statement]);
+        answer.unwrap().remove(0)
+    }
+}
+
+impl Running {
+    fn show(&mut self, change: &Change) {
+        let messages = match change {
+            Change::Message(message) => vec![message],
+            Change::History { messages, .. } => messages.iter().collect(),
+            Change::Chats(chats) => chats.iter().filter_map(|c| c.last.as_ref()).collect(),
+            Change::NotSent { id } => return self.screen.retain(|place, _| place.id != *id),
+            Change::Failed(_) => return,
+        };
+        for message in messages {
+            let place = Place {
+                written_at: message.written_at,
+                id: message.id.clone(),
+            };
+            self.screen.insert(place, message.clone());
+        }
+    }
+}

@@ -1,0 +1,284 @@
+//! How the core runs: the store, the relays and the clock around it.
+use phantomyard_chat_core::{Change, Command, Input};
+
+use crate::world::{id, World};
+
+fn count(world: &mut World, device: usize, sql: &'static str) -> i64 {
+    world.sql(device, sql, &[])[0].integer(0).unwrap()
+}
+
+#[test]
+fn msg_001_your_own_message_waits_for_nothing() {
+    let mut world = World::new();
+    let anna = world.device("anna");
+    world.settle();
+    world.store_is_stuck(anna, true);
+    world.relay_goes_away(0);
+    world.send(anna, "ben", "Hello");
+    assert_eq!(world.shown(anna, "ben"), ["Hello"]);
+}
+
+#[test]
+fn msg_002_a_message_is_stored_before_it_is_sent() {
+    let mut world = World::new();
+    let anna = world.device("anna");
+    world.settle();
+    world.store_is_stuck(anna, true);
+    world.send(anna, "ben", "Hello");
+    world.wait(60_000);
+    assert!(world.relays[0].events.is_empty());
+    world.store_is_stuck(anna, false);
+    world.settle();
+    // One envelope for Ben, one for Anna's other devices.
+    assert_eq!(world.relays[0].events.len(), 2);
+}
+
+/// The message and the note that it must go out are one write.
+#[test]
+fn msg_002_a_crash_leaves_all_of_a_message_or_nothing() {
+    let mut world = World::new();
+    let anna = world.device("anna");
+    world.settle();
+    world.relay_goes_away(0);
+    world.send(anna, "ben", "saved");
+    world.settle();
+    world.store_is_stuck(anna, true);
+    world.send(anna, "ben", "not saved");
+    world.restart(anna);
+    world.open(anna, "ben", None);
+    world.settle();
+    assert_eq!(world.shown(anna, "ben"), ["saved"]);
+    assert_eq!(count(&mut world, anna, "SELECT count(*) FROM outgoing"), 2);
+}
+
+#[test]
+fn msg_007_a_message_that_cannot_be_saved_leaves_no_ghost() {
+    let mut world = World::new();
+    let anna = world.device("anna");
+    world.settle();
+    world.changes(anna);
+    world.store_fails(anna, true);
+    world.send(anna, "ben", "Hello");
+    world.settle();
+    let changes = world.changes(anna);
+    let [Change::Message(message), Change::NotSent { id }] = &changes[..] else {
+        panic!("{changes:?}");
+    };
+    assert_eq!(message.id, *id);
+    world.restart(anna);
+    world.settle();
+    assert_eq!(world.changes(anna), [Change::Chats(vec![])]);
+    assert!(world.relays[0].events.is_empty());
+}
+
+#[test]
+fn msg_007_a_chat_that_cannot_be_written_to_gives_an_error() {
+    let mut world = World::new();
+    let anna = world.device("anna");
+    world.settle();
+    for chat in ["no key".to_owned(), id("anna")] {
+        world.changes(anna);
+        let text = "Hello".into();
+        world.give(anna, Input::Command(Command::Send { chat, text }));
+        world.settle();
+        let changes = world.changes(anna);
+        assert!(matches!(&changes[..], [Change::Failed(_)]), "{changes:?}");
+    }
+}
+
+#[test]
+fn msg_020_what_was_written_offline_goes_out_after_a_restart() {
+    let mut world = World::new();
+    let [anna, ben, carl] = ["anna", "ben", "carl"].map(|name| world.device(name));
+    world.settle();
+    world.relay_goes_away(0);
+    world.send(anna, "ben", "Hello Ben");
+    world.send(anna, "carl", "Hello Carl");
+    world.settle();
+    world.restart(anna);
+    world.wait(3_600_000);
+    world.relay_comes_back(0);
+    world.settle();
+    assert_eq!(world.shown(ben, "anna"), ["Hello Ben"]);
+    assert_eq!(world.shown(carl, "anna"), ["Hello Carl"]);
+    assert_eq!(count(&mut world, anna, "SELECT count(*) FROM outgoing"), 0);
+}
+
+#[test]
+fn msg_020_a_refused_message_is_tried_again_until_a_relay_takes_it() {
+    let mut world = World::new();
+    let [anna, ben] = ["anna", "ben"].map(|name| world.device(name));
+    world.relays[0].refuses = true;
+    world.send(anna, "ben", "Hello");
+    world.wait(9_000);
+    let attempts = |world: &World| {
+        let sent = |line: &&String| line.contains(" 0 > ") && line.contains("[\"EVENT\"");
+        world.log.iter().filter(sent).count()
+    };
+    assert_eq!(attempts(&world), 2, "one for Ben and one for Anna");
+    // The waits grow: after 10, 20, 40, 80, 160, 320 and then 640 seconds.
+    world.wait(3_600_000);
+    assert_eq!(attempts(&world), 2 * 11);
+    world.relays[0].refuses = false;
+    world.wait(640_000);
+    assert_eq!(world.shown(ben, "anna"), ["Hello"]);
+    let before = attempts(&world);
+    world.wait(3_600_000);
+    assert_eq!(attempts(&world), before, "confirmed, so never sent again");
+}
+
+#[test]
+fn msg_021_every_attempt_is_a_new_envelope_around_the_same_message() {
+    let mut world = World::new();
+    let [anna, ben] = ["anna", "ben"].map(|name| world.device(name));
+    world.settle();
+    // The answer to the first attempt comes after the second one went out.
+    world.relays[0].delay_ms = 15_000;
+    world.send(anna, "ben", "Hello");
+    world.wait(3_600_000);
+    assert_eq!(world.relays[0].events.len(), 4);
+    assert_eq!(world.shown(ben, "anna"), ["Hello"]);
+    assert_eq!(count(&mut world, anna, "SELECT count(*) FROM outgoing"), 0);
+}
+
+#[test]
+fn rel_010_one_working_relay_is_enough() {
+    let mut world = World::with_relays(3);
+    let [anna, ben] = ["anna", "ben"].map(|name| world.device(name));
+    world.relay_goes_away(0);
+    world.relays[1].refuses = true;
+    world.send(anna, "ben", "Hello");
+    world.settle();
+    assert_eq!(world.shown(ben, "anna"), ["Hello"]);
+}
+
+#[test]
+fn rel_013_a_relay_that_asks_who_you_are_gets_an_answer() {
+    let mut world = World::new();
+    world.relays[0].asks_sign_in = true;
+    let [anna, ben] = ["anna", "ben"].map(|name| world.device(name));
+    for text in ["first", "after a new connection"] {
+        world.send(anna, "ben", text);
+        world.settle();
+        world.relay_goes_away(0);
+        world.relay_comes_back(0);
+    }
+    world.settle();
+    assert_eq!(
+        world.shown(ben, "anna"),
+        ["first", "after a new connection"]
+    );
+}
+
+#[test]
+fn lst_025_the_list_is_there_without_any_relay() {
+    let mut world = World::new();
+    let [anna, ben] = ["anna", "ben"].map(|name| world.device(name));
+    world.send(ben, "anna", "older");
+    world.wait(1);
+    world.send(ben, "anna", "newest");
+    world.settle();
+    world.relay_goes_away(0);
+    world.restart(anna);
+    world.settle();
+    let changes = world.changes(anna);
+    let [Change::Chats(chats)] = &changes[..] else {
+        panic!("{changes:?}");
+    };
+    assert_eq!(chats.len(), 1);
+    assert_eq!(chats[0].id, id("ben"));
+    assert_eq!(chats[0].last.as_ref().unwrap().text, "newest");
+}
+
+#[test]
+fn what_arrives_before_the_store_has_answered_is_kept() {
+    let mut world = World::new();
+    let [anna, ben] = ["anna", "ben"].map(|name| world.device(name));
+    world.settle();
+    world.restart(ben);
+    world.store_is_stuck(ben, true);
+    world.send(anna, "ben", "Hello");
+    world.settle();
+    world.store_is_stuck(ben, false);
+    world.settle();
+    assert_eq!(world.shown(ben, "anna"), ["Hello"]);
+}
+
+/// SGN-023: a start that fails says so, and can be tried again.
+#[test]
+fn sgn_023_a_start_that_fails_can_be_tried_again() {
+    let mut world = World::new();
+    let anna = world.device("anna");
+    world.store_fails(anna, true);
+    world.settle();
+    let failed = Change::Failed("the disk is full".into());
+    assert_eq!(world.changes(anna), [failed]);
+    world.store_fails(anna, false);
+    world.give(anna, Input::Start);
+    world.settle();
+    assert_eq!(world.changes(anna), [Change::Chats(vec![])]);
+}
+
+/// SYN-048: nothing of one account gets into the store of another.
+#[test]
+fn syn_048_the_file_of_another_account_is_not_used() {
+    let mut world = World::new();
+    let [anna, ben] = ["anna", "ben"].map(|name| world.device(name));
+    world.settle();
+    let other = id("carl");
+    world.sql(ben, "UPDATE account SET pubkey = ?1", &[&other]);
+    world.restart(ben);
+    world.send(anna, "ben", "Hello");
+    world.settle();
+    let changes = world.changes(ben);
+    assert!(matches!(&changes[..], [Change::Failed(_)]), "{changes:?}");
+    assert_eq!(count(&mut world, ben, "SELECT count(*) FROM message"), 0);
+}
+
+#[test]
+fn nothing_is_due_when_nothing_waits() {
+    let mut world = World::new();
+    let anna = world.device("anna");
+    world.send(anna, "ben", "Hello");
+    world.settle();
+    let before = world.log.len();
+    world.wait(24 * 3_600_000);
+    assert_eq!(world.log.len(), before);
+}
+
+/// A thousand waiting messages do not hold up the next key press.
+#[test]
+fn msg_049_much_work_is_done_in_small_steps() {
+    let mut world = World::new();
+    let anna = world.device("anna");
+    world.settle();
+    world.relay_goes_away(0);
+    for _ in 0..50 {
+        world.send(anna, "ben", "Hello");
+    }
+    world.settle();
+    world.relay_comes_back(0);
+    let before = world.log.len();
+    world.give(anna, Input::Wake);
+    assert_eq!(world.log.len() - before, 20);
+    world.settle();
+    assert_eq!(world.relays[0].events.len(), 100);
+}
+
+#[test]
+fn the_same_test_does_the_same_thing_every_time() {
+    let run = || {
+        let mut world = World::with_relays(2);
+        world.relays[1].delay_ms = 700;
+        let [anna, ben, _] = ["anna", "ben", "ben"].map(|name| world.device(name));
+        world.send(anna, "ben", "Hello");
+        world.wait(5_000);
+        world.restart(ben);
+        world.send(ben, "anna", "Hello yourself");
+        world.wait(5_000);
+        world.log
+    };
+    let log = run();
+    assert!(log.len() > 20);
+    assert_eq!(log, run());
+}
