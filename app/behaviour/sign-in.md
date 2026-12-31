@@ -67,7 +67,7 @@ A key from another Nostr app is accepted, as text or as a QR code. Such an accou
 - Sources: P14, P34, T:phantomchat/nostr-identity
 
 ### SGN-014 A second device is added with one code
-"Add a device" shows one code that works once and for a short time. The code never contains the 12 words or the key. The 12 words are for backup only.
+"Add a device" shows one code that works once and for a short time. The code never contains the 12 words or the key. The 12 words are for backup only. How it works is in `pairing.md`.
 - Bug: typing 12 words on a phone was too much work, so a QR code with the words in it was added.
 - Test: add a phone with the code. Scan the same code again, or after it has run out: it is refused. Read the code with another app: there are no words and no key in it.
 - Old app: the QR code holds the 12 words themselves, and there is a second, confusing QR code beside it.

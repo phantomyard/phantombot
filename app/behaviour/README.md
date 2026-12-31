@@ -19,6 +19,7 @@ every behaviour people rely on, written as plain rules with a test for each.
 | `F:1a2b3c4d` | bug found by the random tester |
 | `D:NAME` | a document in `docs/` |
 | `CODE` | read in the old app's code; no pull request, issue or test is about it |
+| `NEW` | agreed for the new app in issue #1283; the old app has nothing like it |
 
 ## Rules for readers (who write this)
 

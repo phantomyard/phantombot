@@ -1438,3 +1438,4 @@ F:eef9f130	fuzz test finding
 F:f7b0117c	fuzz test finding	
 F:fcfcdec0	fuzz test finding	
 CODE	read in the old app's code at 2c297ab	
+NEW	agreed for the new app in phantombot issue 1283; the old app has nothing like it	

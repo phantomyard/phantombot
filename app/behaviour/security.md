@@ -2,7 +2,7 @@
 
 The key of your account, the PIN, what is encrypted, and what others can see.
 Strangers are also in `messages.md` and `relays.md`, tools on your computer in
-`desktop.md`. The design of "Add a device" gets its own part.
+`desktop.md`. "Add a device" is in `pairing.md`.
 
 ## Your key
 

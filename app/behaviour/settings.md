@@ -146,7 +146,7 @@ Everywhere else the app uses ordinary words, and no "npub", "nsec", "seed" or "r
 
 ## The new menu
 
-**Proposal, waiting for the principal's yes.** No settings screen is built before that.
+**Approved by the principal on 2026-12-31.** Settings screens follow this map.
 
 The main menu, at your own picture above the chat list:
 
@@ -155,7 +155,7 @@ The main menu, at your own picture above the chat list:
 | Your picture and name | Profile |
 | Add a contact | CNT-001 |
 | My contact code | the code others scan to add you, with copy and share |
-| Add a device | SGN-014 |
+| Add a device | `pairing.md` |
 | Settings | the pages below |
 | Lock now | only when you have a PIN |
 
