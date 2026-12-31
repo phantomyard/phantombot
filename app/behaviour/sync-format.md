@@ -152,14 +152,14 @@ The number is all there is: it does not say which contact it is. Work out the nu
 | task | `-(12*10^15 + H(id) mod 9*10^15)` |
 | old-style id | the same, but H over the first 8 bytes of the id only |
 
-These are JavaScript numbers. Above 2^53 (many groups, all tasks) they are rounded to the nearest value a 64-bit float can hold, ties to even. Calculate exactly, then convert to such a float and back.
+These are JavaScript numbers. Above 2^53 (some people, many groups, all tasks) they are rounded to the nearest value a 64-bit float can hold, ties to even. Calculate exactly, then convert to such a float and back.
 
 **Position of a message** (`lastReadMid`), from the `created_at` of the message in seconds:
 
 - direct chat, message with an `ms` label: `seconds * 10^6 + ms * 1000 + H(message id) mod 1000`
 - direct chat without that label, and **every group and task message**: `seconds * 10^6 + H(message id) mod 10^6`
 
-The message id is the id of the inner message, the same on all devices. For a file a sender's own device may write `seconds * 10^6 + ms * 1000 + a small counter`, and adding a contact also makes a position. So a position does not have to belong to a message you have. Compare it as a number with the positions of the messages: everything up to it is read.
+The message id is the id of the inner message, the same on all devices. It is hex decoded before hashing, in direct chats and groups alike. An id that is not hex, such as the mark for an added contact (`contact-init-` and the public key), is hashed as text. For a file a sender's own device may write `seconds * 10^6 + ms * 1000 + a small counter`, and adding a contact also makes a position. So a position does not have to belong to a message you have. Compare it as a number with the positions of the messages: everything up to it is read.
 
 ## 5. Groups with an old-style id
 
