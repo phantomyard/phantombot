@@ -805,7 +805,7 @@ T:appReleaseManualControls		build, release or CI only
 T:applicationChannelShell		
 T:build-output		
 T:cacheStorageKeys		
-T:cards		
+T:cards		payment card numbers of the Telegram fork; removed feature
 T:collapsedChatTooltip		
 T:crypto_methods		
 T:desktopCsp		retired Electron app only
