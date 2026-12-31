@@ -1,7 +1,7 @@
 # Settings and your profile
 
-What each setting does, and whether the new app needs it. Where it sits is not
-part of this list: the new menu follows "Simpler settings" in issue #1283. Relay
+What each setting does, and whether the new app needs it. Where it
+goes is in "The new menu" below, which follows "Simpler settings" in issue #1283. Relay
 settings are in `relays.md`, notification settings in `notifications.md`, log out,
 reset and delete account in `deletes.md`.
 
@@ -121,6 +121,63 @@ It keeps the last errors of this device and stays there until you save it to a f
 - Bug: after a freeze nobody could see what had happened. The first log was copied completely every two seconds, and one failed write stopped it for good.
 - Test: cause an error, restart, save the log and find it. Fill the storage: the app keeps working.
 - Sources: P250, P255, I254, P249, T:phantomchat/diagnostics-log, CODE
+
+## Finding your way
+
+### SET-040 Everyday things take two presses at most
+From the chat list, "Add a device", "Add a contact" and "My contact code" are one or two presses away. Every other setting is on a page that opens straight from Settings, except what is under "Advanced".
+- Bug: none reported.
+- Test: count the presses to each row of "The new menu", on a phone and a computer.
+- Old app: the code for a second device is five steps deep, under the recovery words.
+- Sources: P72, CODE
+
+### SET-041 The codes cannot be mixed up
+"Add a device" and "My contact code" are never on one page, and each says in one line what it is for. Scanning the wrong one names it and says where to find the right one.
+- Bug: none reported.
+- Test: scan each code in the place meant for the other, and a code from another app. Each gives a clear line, and nothing is added or signed in.
+- Old app: one page shows two codes that look alike, with a third one elsewhere in the menu.
+- Sources: P72, CODE
+
+### SET-042 Technical words stay under "Advanced"
+Everywhere else the app uses ordinary words, and no "npub", "nsec", "seed" or "relay".
+- Bug: none reported.
+- Test: search the texts of all other screens for these words.
+- Sources: CODE
+
+## The new menu
+
+**Proposal, waiting for the principal's yes.** No settings screen is built before that.
+
+The main menu, at your own picture above the chat list:
+
+| Row | What it opens |
+|---|---|
+| Your picture and name | Profile |
+| Add a contact | CNT-001 |
+| My contact code | the code others scan to add you, with copy and share |
+| Add a device | SGN-014 |
+| Settings | the pages below |
+| Lock now | only when you have a PIN |
+
+Settings, in this order:
+
+| Page | What is on it |
+|---|---|
+| Add a device | the same page as in the main menu |
+| Profile | picture, name, text, website |
+| Notifications | on or off, what they show, sound, also when the app is closed |
+| Appearance | light, dark or system; text size; less movement; 12 or 24 hours; which folder opens first. On a computer also: folders at the left or on top, and which key sends |
+| Privacy and security | show when I read, work and am online; PIN; back up my account |
+| Phantom models | desktop only: decision, voice and memory (DSK-040) |
+| This computer | desktop only: start with the computer, keep running when closed, what the app may use, updates |
+| Help | version and what is new, report a problem, save the log, install the app (browser only), Advanced |
+| Log out | asks first; "Delete account" is on the same page |
+
+Advanced, for people who know what they are looking for: readable address, private key for other apps, state of the relays, server for notifications, Preview or Stable (desktop), and reset the data on this device.
+
+What belongs to one chat or phantom is not in Settings but in the pane of that chat: name, mute, members, and the models of that phantom.
+
+If the principal answers a question below or in another part differently, only that row changes: the switch in Privacy (`relays.md` 2), a page for relays (`relays.md` 1), closed-app notifications (`notifications.md`), a choice of theme (`look.md`), the money address, the sound of a sent message and the wallpaper.
 
 ## Every old setting
 
