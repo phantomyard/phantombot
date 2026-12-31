@@ -455,6 +455,31 @@ fn msg_020_being_offline_is_not_failing() {
 
 const DAY: u64 = 24 * 3_600_000;
 
+/// One relay stays connected and refuses, the other cuts every wait short.
+#[test]
+fn msg_020_a_relay_that_comes_and_goes_beside_another_does_not_use_up_the_attempts() {
+    let mut world = World::with_relays(2);
+    let anna = world.device("anna");
+    world.wait(1_000);
+    world.relay_goes_away(0);
+    world.relay_goes_away(1);
+    world.send(anna, "ben", "Hello");
+    world.sleep(3 * DAY);
+    for relay in &mut world.relays {
+        relay.refuses = true;
+    }
+    world.relay_comes_back(0);
+    world.relay_comes_back(1);
+    for _ in 0..20 {
+        world.wait(40_000);
+        assert!(world.is_connected(anna, 0) && world.is_connected(anna, 1));
+        world.relay_goes_away(0);
+        world.relays[0].away = false;
+    }
+    let state = world.messages(anna, "ben")[0].state;
+    assert_eq!(state, Some(State::Sending));
+}
+
 /// Every sleep closes the connections, so no ten attempts with the whole wait come
 /// together.
 #[test]

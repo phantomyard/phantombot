@@ -601,6 +601,23 @@ fn rel_028_a_receipt_goes_out_in_a_look_but_does_not_hold_it_up() {
     assert_eq!(state(&world, anna), State::Delivered);
 }
 
+/// The message is stored, and the receipt made, just after the connections closed.
+#[test]
+fn rel_028_a_receipt_does_not_connect_by_itself() {
+    let mut world = World::new();
+    let [anna, ben] = ["anna", "ben"].map(|name| world.device(name));
+    world.wait(MINUTE);
+    world.store_is_stuck(ben, true);
+    world.send(anna, "ben", "Hello");
+    world.wait(1_000);
+    world.give(ben, Input::Sleep);
+    world.store_is_stuck(ben, false);
+    assert_eq!(attempts(&mut world, 0, 9_000), 0);
+    assert_eq!(state(&world, anna), State::Sent);
+    world.wait(5_000);
+    assert_eq!(state(&world, anna), State::Delivered);
+}
+
 #[test]
 fn rel_028_who_returns_during_a_look_stays_connected() {
     let mut world = World::new();
@@ -729,6 +746,25 @@ fn rel_040_what_is_opened_again_may_come_in_at_the_same_moment() {
     assert_eq!(world.shown(ben, "anna"), ["Hello"]);
 }
 
+/// It comes again with every question for two minutes, and opening it is expensive.
+#[test]
+fn rel_040_what_cannot_be_read_is_opened_only_once() {
+    let mut world = World::new();
+    let ben = world.device("ben");
+    world.wait(MINUTE);
+    let event = from_group("Hello", world.now());
+    world.publish(0, event);
+    world.settle();
+    world.store_is_stuck(ben, true);
+    world.replay(0);
+    world.settle();
+    world.step_store(ben);
+    world.store_fails(ben, 1);
+    world.store_is_stuck(ben, false);
+    world.settle();
+    assert_eq!(world.fails_left(ben), 1, "the store was asked for more");
+}
+
 /// Every answer is an envelope too, so a quick talk fills more than one page.
 #[test]
 fn rel_040_a_busy_minute_causes_no_rush() {
@@ -830,6 +866,10 @@ fn rel_041_the_moment_waits_for_what_came_by_itself() {
     let event = blurred(&world, "Hello", 47 * 3_600);
     world.publish(0, event);
     world.wait(4 * HOUR);
+    // The live feed always starts with the newest one.
+    let newer = from_group("newer", world.now());
+    world.publish(0, newer);
+    world.wait(MINUTE);
     world.sql(ben, "DROP TRIGGER no", &[]);
     world.restart(ben);
     world.settle();
