@@ -130,8 +130,7 @@ impl Conversation {
             || id.len() > 64
             || filters.is_empty()
             || filters.len() > 32
-            || (!self.subscriptions.contains_key(id)
-                && self.subscriptions.len() >= MAX_SUBSCRIPTIONS)
+            || !self.has_room(id)
         {
             return Err(Error::InvalidRequest);
         }
@@ -139,9 +138,21 @@ impl Conversation {
         Ok(Request { id, filters })
     }
 
-    pub fn subscribed(&mut self, request: Request) {
+    /// Records a subscription that was sent. Several may have been checked before
+    /// the first was recorded, so the limit is held here too. One refused here is
+    /// unknown to us but open at the relay: send [`Self::unsubscribe`]'s frame.
+    pub fn subscribed(&mut self, request: Request) -> Result<()> {
+        if !self.has_room(&request.id) {
+            return Err(Error::InvalidRequest);
+        }
         self.closed_retries.remove(&request.id);
         self.subscriptions.insert(request.id, request.filters);
+        Ok(())
+    }
+
+    /// Replacing a subscription takes no extra room.
+    fn has_room(&self, id: &str) -> bool {
+        self.subscriptions.contains_key(id) || self.subscriptions.len() < MAX_SUBSCRIPTIONS
     }
 
     /// Ends a subscription, also when the returned frame never gets out.

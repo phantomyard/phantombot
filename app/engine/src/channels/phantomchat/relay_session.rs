@@ -117,8 +117,7 @@ impl RelaySession {
         let request = self.conversation.request(id, filters).map_err(Error::of)?;
         self.send(&request.frame(), Instant::now() + OPERATION_TIMEOUT)
             .await?;
-        self.conversation.subscribed(request);
-        Ok(())
+        self.conversation.subscribed(request).map_err(Error::of)
     }
 
     pub async fn unsubscribe(&mut self, id: &str) -> Result<()> {

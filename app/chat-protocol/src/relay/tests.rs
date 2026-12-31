@@ -23,7 +23,7 @@ fn listen(talk: &mut Conversation, id: &str) -> Value {
         .request(id, vec![Filter::new().kind(Kind::TextNote)])
         .unwrap();
     let frame = request.frame();
-    talk.subscribed(request);
+    talk.subscribed(request).unwrap();
     frame
 }
 
@@ -214,4 +214,39 @@ fn a_subscription_has_limits() {
     }
     assert!(talk.request("one more", filters(1)).is_err());
     assert!(talk.request("0", filters(1)).is_ok());
+}
+
+#[test]
+fn subscriptions_checked_together_cannot_pass_the_limit() {
+    let (mut talk, relay) = conversation();
+    for index in 1..MAX_SUBSCRIPTIONS {
+        listen(&mut talk, &index.to_string());
+    }
+    // One place left, and all of these are checked before any is recorded.
+    let ask = |id, kind| talk.request(id, vec![Filter::new().kind(kind)]).unwrap();
+    let last = ask("last", Kind::TextNote);
+    let too_many = ask("too many", Kind::TextNote);
+    let replacement = ask("1", Kind::Reaction);
+    let replaced = replacement.frame();
+    assert_eq!(talk.subscribed(last), Ok(()));
+    assert_eq!(talk.subscribed(too_many), Err(Error::InvalidRequest));
+    // At the limit an existing one can still be replaced.
+    assert_eq!(talk.subscribed(replacement), Ok(()));
+
+    let live = talk.replay();
+    assert_eq!(live.len(), MAX_SUBSCRIPTIONS);
+    assert!(live.contains(&replaced));
+    assert!(live.iter().any(|frame| frame[1] == "last"));
+    assert!(live.iter().all(|frame| frame[1] != "too many"));
+    let late = json!(["EVENT", "too many", event("hello")]);
+    assert_eq!(hear(&mut talk, relay, late), NOTHING);
+
+    // A replacement whose original has ended meanwhile needs a place of its own.
+    let stale = talk.request("1", vec![Filter::new()]).unwrap();
+    talk.unsubscribe("1");
+    listen(&mut talk, "newcomer");
+    assert_eq!(talk.subscribed(stale), Err(Error::InvalidRequest));
+    // The refused one can be closed at the relay, and that frees nothing here.
+    assert_eq!(talk.unsubscribe("too many"), json!(["CLOSE", "too many"]));
+    assert_eq!(talk.replay().len(), MAX_SUBSCRIPTIONS);
 }
