@@ -145,7 +145,7 @@ After signing out, nothing listens for the old account any more, and its key is 
 It says "Waiting for network...", "Reconnecting..." or, just after opening the app again, "Syncing...". With one working relay it simply says "Search". Short dropouts are not shown.
 - Bug: the text flickered, or said "Reconnecting..." while everything worked.
 - Test: take relays away one by one: nothing changes until the last one. Bring one back: the text is gone within a second.
-- Sources: P163, T:phantomchat/connection-status-relay
+- Sources: P163, T:phantomchat/connection-status-relay, T:e2e/e2e-remaining-bugs, T:e2e/e2e-remaining
 
 ### REL-051 A page shows each relay and its speed
 For every relay in use it shows connected, connecting or not connected, and the time it takes to answer, up to date while you look. It also shows the version of the app.

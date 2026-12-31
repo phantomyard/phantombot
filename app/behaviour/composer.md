@@ -132,7 +132,7 @@ A message of only a few emoji shows them large, from the first moment and after 
 Choose one in the menu of a message or by pointing at it, and it is under the message at once, for both sides. It is there after a restart, and after you leave the chat and come back. Several different ones on one message all show.
 - Bug: it did not show on your own side, was gone after opening the chat again, or one of three quick ones was missing.
 - Test: put three on one message quickly, go to another chat, come back, restart. Both sides show three.
-- Sources: P121, F:1526f892, F:191385d3, F:bbf8efa8, T:phantomchat/reactions-local, T:phantomchat/phantomchat-reactions-store, T:fuzz/invariants/reactions, T:fuzz/actions/reactions
+- Sources: P121, F:1526f892, F:191385d3, F:bbf8efa8, T:phantomchat/reactions-local, T:phantomchat/phantomchat-reactions-store, T:fuzz/invariants/reactions, T:fuzz/actions/reactions, D:VERIFICATION_2B1
 
 ### CMP-041 You can react to every message
 To theirs and to your own, in a direct chat, a group and a session. The other side always gets it.

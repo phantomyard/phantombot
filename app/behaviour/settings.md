@@ -135,7 +135,7 @@ For the new menu (step "simpler settings"). "Drop" means a good default instead.
 | My QR code | someone scans it to add you | keep, same page |
 | Relays: list, add, remove, read and write, defaults | where messages go through | Advanced, see relays.md question 1 |
 | Status | connection to each relay, and version | Advanced |
-| PIN or passphrase | asks for it at the start | keep |
+| PIN or passphrase | should ask for it at the start; the old app locks you out instead, see SEC-010 | keep, but working |
 | Forgot PIN | set a new one with the 12 words | keep, on the lock screen too |
 | Recovery phrase: 12 words | backup of your account | keep, as "Back up my account" |
 | QR code of the 12 words | sign in on another device | replace by "Add a device" |
@@ -162,12 +162,12 @@ For the new menu (step "simpler settings"). "Drop" means a good default instead.
 | Report a bug, save the log | help | keep, under "Help" |
 | Archive, Contacts, Add contact | not settings, but in the same menu | keep in the main menu |
 | Saved messages | chat with yourself | drop, see search.md |
-| Release channel, check now | which version you get | desktop part |
+| Release channel, check now | which version you get | desktop.md |
 | Reset local data | empties this device, keeps the account | Advanced |
 | Log out | | keep |
 | Delete account | removes it from this device | keep, last |
 
-Settings that exist only in the desktop app are in the desktop part.
+Settings that exist only in the desktop app are in the desktop.md.
 
 ## Questions for the principal
 

@@ -11,7 +11,7 @@ Files, voice notes, cards and the composer have their own parts. Group rules are
 The bubble appears the moment you press send. It never waits for the store, a background worker, a relay or a connection.
 - Bug: while a phantom was streaming its reply, your own bubble took up to 25 seconds to appear.
 - Test: block the store and the network, then send. The bubble is there within 100 ms.
-- Sources: P28, R:agents-1, T:phantomchat/vmt-outgoing-dialog
+- Sources: P28, R:agents-1, T:phantomchat/vmt-outgoing-dialog, R:virtual-mtproto-middleware-rules-10, T:e2e/e2e-contacts-and-sending
 
 ### MSG-002 A message is stored before it is sent
 The message is saved as "sending" first and goes to the network after that. Leaving the chat or closing the app in between does not lose it.
@@ -47,13 +47,13 @@ A text over 4,096 characters is sent as several messages, in order.
 If a message cannot be saved or prepared, the person sees an error. It does not stay behind as a bubble or as the preview in the chat list.
 - Bug: a refused message left a ghost in the chat list that could not be opened, and it came back after a restart.
 - Test: make saving fail and send. An error shows, the chat and the list are as before, also after a restart.
-- Sources: I333, F:57989db1, Ca7f957d
+- Sources: I333, F:57989db1, Ca7f957d, T:phantomchat/virtual-mtproto-server-errors, T:phantomchat/virtual-mtproto-server
 
 ### MSG-008 Sending works right after a restart
 You can write to anyone whose chat is in the list, also if you only ever received messages from them.
 - Bug: after a restart, sending to someone you had never added yourself silently did nothing.
 - Test: receive from a contact, restart, and send without anything else. It arrives.
-- Sources: P35, T:phantomchat/peer-mapping-backfill
+- Sources: P35, T:phantomchat/peer-mapping-backfill, T:fuzz/invariants/lifecycle, D:VERIFICATION_2A
 
 ### MSG-009 A phantom's secret is never kept as readable text
 `/secret NAME value` to a phantom goes to its vault. Your device stores and shows only a placeholder. The value is not put in the waiting list and not copied to your other devices. If it cannot be sent now, you are told to send it again.
@@ -67,7 +67,7 @@ You can write to anyone whose chat is in the list, also if you only ever receive
 Without a connection, or when every relay refuses, the message waits on disk and is sent when a relay is back, also after a restart.
 - Bug: still incomplete in the old app, see question 1.
 - Test: go offline, write to three contacts, restart, go online and touch nothing. All three messages arrive.
-- Sources: T:phantomchat/offline-queue, T:phantomchat/chat-api
+- Sources: T:phantomchat/offline-queue, T:phantomchat/chat-api, T:fuzz/invariants/queue
 
 ### MSG-021 Sending again never makes a second message
 Every new attempt carries the same message id, in a new envelope. A relay passes a new envelope on, while it ignores one it has already delivered. The receiver sees the same id and shows it once.
@@ -105,13 +105,13 @@ A refusal of the direct copy makes the app stop waiting quickly and rely on the 
 A clock is "being sent". One tick is "a relay has it". Two ticks are "it is on the other device". Two coloured ticks are "read". The state only moves forward.
 - Bug: a late "sent" turned two ticks back into one. A waiting message shows one tick in the old app before it has left, see question 2.
 - Test: play all four events in every order. The bubble always shows the furthest state.
-- Sources: Cb952e7f, Cab7cd81, F:9fa52e43, T:phantomchat/delivery-tracker, T:phantomchat/delivery-ui-bubble-state, T:e2e/e2e-persistence-status
+- Sources: Cb952e7f, Cab7cd81, F:9fa52e43, T:phantomchat/delivery-tracker, T:phantomchat/delivery-ui-bubble-state, T:e2e/e2e-persistence-status, I149
 
 ### MSG-031 Ticks stay
 The state is saved with the message. It is the same after a new answer, a chat switch and a restart.
 - Bug: the second tick flickered away when the other person answered, because only the picture had been changed.
 - Test: get two ticks, let an answer come in, switch chats, restart. Two ticks every time.
-- Sources: R:delivery-tracker-receipts-1, R:delivery-tracker-receipts-4, T:phantomchat/delivery-ui-bubble-state
+- Sources: R:delivery-tracker-receipts-1, R:delivery-tracker-receipts-4, T:phantomchat/delivery-ui-bubble-state, T:fuzz/invariants/delivery
 
 ### MSG-032 A confirmation is never missed
 The app can match a confirmation from the first moment, for a text, a file, a message that waited offline, and a message for a chat that is not open.
@@ -137,7 +137,7 @@ Opening a direct chat tells the other person what you have read. With the settin
 The app listens for everything addressed to you from the start. Opening a chat does not restart the connection.
 - Bug: only the open chat got messages, and switching chats cut the connection.
 - Test: with chat A open, send to B's chat and switch quickly between chats during it. All messages arrive.
-- Sources: R:message-receive-pipeline-1, R:message-receive-pipeline-2, R:virtual-mtproto-middleware-rules-7, T:e2e/e2e-bidirectional, T:e2e/e2e-p2p-messaging, T:e2e/e2e-p2p-full
+- Sources: R:message-receive-pipeline-1, R:message-receive-pipeline-2, R:virtual-mtproto-middleware-rules-7, T:e2e/e2e-bidirectional, T:e2e/e2e-p2p-messaging, T:e2e/e2e-p2p-full, T:phantomchat/phantomchat-pending-flush, R:bubble-rendering-4, T:e2e/e2e-bug-regression
 
 ### MSG-041 Received means stored
 A message counts as received only after it is safely saved. Until then the app asks the relays for it again.
@@ -191,7 +191,7 @@ Requests between phantoms and apps, sync signals, confirmations and similar traf
 Hundreds of messages at once are shown in small steps, the open chat first, and in order per chat. Chats that are not open only update their row.
 - Bug: after a long sleep the app was stuck or black for minutes.
 - Test: receive 1,000 messages in 20 chats while typing in one. Typing stays smooth, each row ends with its newest message.
-- Sources: P19, P30, P32, P119, P203, R:agents-2, R:agents-3, R:agents-4, R:agents-5, R:agents-8, T:phantomchat/phantomchat-incoming-scheduler, T:phantomchat/message-store-cache
+- Sources: P19, P30, P32, P119, P203, R:agents-2, R:agents-3, R:agents-4, R:agents-5, R:agents-8, T:phantomchat/phantomchat-incoming-scheduler, T:phantomchat/message-store-cache, T:verticalVirtualListBurst, T:yieldToMainThread
 
 ### MSG-050 Showing a message never waits for sync
 What has arrived is shown at once. Sync runs beside it and fills gaps afterwards.
@@ -205,7 +205,7 @@ What has arrived is shown at once. Sync runs beside it and fills gaps afterwards
 The order is by the time of writing, to the millisecond, and is the same on every device. An answer stands below its question, also within one second.
 - Bug: half of the quick answers appeared above the question, because the time was only known in seconds.
 - Test: exchange 20 messages within two seconds. Both sides show the same order, also after a restart.
-- Sources: C1254190, F:c0046153, F:eef9f130, F:cfd24d69, R:agents-9, R:virtual-mtproto-middleware-rules-9, T:e2e/e2e-back-and-forth, T:e2e/e2e-stress-1to1
+- Sources: C1254190, F:c0046153, F:eef9f130, F:cfd24d69, R:agents-9, R:virtual-mtproto-middleware-rules-9, T:e2e/e2e-back-and-forth, T:e2e/e2e-stress-1to1, T:fuzz/invariants/bubbles, D:VERIFICATION_2B2A, T:slicedArray
 
 ### MSG-061 The time shown is the real time of sending
 The date in the envelope is not blurred. Messages can be fetched by time because of that.
@@ -217,7 +217,7 @@ The date in the envelope is not blurred. Messages can be fetched by time because
 Id, place in the order and sender are set once. A later update with missing or empty fields never erases them.
 - Bug: an incomplete update from another device wiped the sender, so a group message appeared to come from the group itself.
 - Test: save a message, then save it again with fields missing and with fields empty. The first values stay.
-- Sources: P139, F:e49755c1, R:virtual-mtproto-middleware-rules-6, T:phantomchat/message-identity-triple, T:phantomchat/mirror-idb-coherent
+- Sources: P139, F:e49755c1, R:virtual-mtproto-middleware-rules-6, T:phantomchat/message-identity-triple, T:phantomchat/mirror-idb-coherent, T:phantomchat/phantomchat-bridge
 
 ## History
 
@@ -225,7 +225,7 @@ Id, place in the order and sender are set once. A later update with missing or e
 Every stored message is kept, without a limit per chat. The app asks the browser not to clean it up. A chat with 100,000 messages opens as fast as a small one.
 - Bug: chats were cut at 500 messages for a while. Older ones were only on the relays, and those do not keep them.
 - Test: store 100,000 messages in one chat, open it, and scroll to the first. Opening stays under a second.
-- Sources: P490, P113, I107, R:agents-6, T:phantomchat/message-store-uncapped, T:phantomchat/message-store-retention, T:phantomchat/persistent-storage
+- Sources: P490, P113, I107, R:agents-6, T:phantomchat/message-store-uncapped, T:phantomchat/message-store-retention, T:phantomchat/persistent-storage, T:phantomchat/storage-single-store, T:e2e/e2e-final-batch
 
 ### MSG-071 You can scroll back to the first message
 Older pages load from the device while scrolling. No message is skipped or shown twice, also when many have the same second. An unknown starting point gives the nearest messages, not the newest page.
@@ -243,7 +243,7 @@ If the relays may still have older messages, scrolling to the top fetches them, 
 After switching chats, coming back from the background, a restart or a return with the browser's Back, no stored message is missing. A smaller answer never replaces a fuller screen.
 - Bug: own messages vanished after "send, go to another chat, come back". It was repaired again and again, because the screen worked from a second list that could differ from the store.
 - Test: send, switch, receive in the closed chat, come back, sleep and wake, 100 times in random order. The screen always equals the store.
-- Sources: P106, P116, P118, P467, P472, I99, I117, T:phantomchat/history-mirror-union, T:phantomchat/history-self-heal, T:phantomchat/bubble-disk-reconcile, T:phantomchat/append-local-history-message, T:e2e/e2e-bubble-disk-reconcile, T:e2e/e2e-reload-test
+- Sources: P106, P116, P118, P467, P472, I99, I117, T:phantomchat/history-mirror-union, T:phantomchat/history-self-heal, T:phantomchat/bubble-disk-reconcile, T:phantomchat/append-local-history-message, T:e2e/e2e-bubble-disk-reconcile, T:e2e/e2e-reload-test, T:fuzz/invariants/state, T:phantomchat/api-proxy-p2p-cache, T:phantomchat/e2e-expanded, R:bubble-rendering-3
 
 ### MSG-074 The first chat after a restart opens complete
 It shows its full last page at once, with quotes filled in.
@@ -268,6 +268,12 @@ If a second window blocks an update of the store, the app says so and goes on wh
 - Bug: an old tab kept the new version on a blank screen.
 - Test: open the old version in one tab and the new one in another. The new one starts, or shows why not.
 - Sources: P211, I209, T:phantomchat/group-209-migration-hardening
+
+### MSG-078 Going back to a chat is instant
+A chat you had open before is there at once, at the place where you left it, with what came in since. The app does not build it up again from nothing.
+- Bug: every switch between two chats took a moment and showed the chat being built up.
+- Test: scroll up in chat A, open B, and go back to A. It is there within a tenth of a second, at the same place, also with a new message in it.
+- Sources: R:agents-7, P25
 
 ## Unread
 

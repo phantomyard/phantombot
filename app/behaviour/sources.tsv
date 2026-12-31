@@ -1,8 +1,8 @@
 id	title	no entry needed because
 G402d249	Initial import: copy of nostra-chat (Telegram Web K fork)	import commit; covered by the C, T, R and F sources
-P1	Rebrand to PhantomChat + phantombot-style CI (points 2 & 3)	
+P1	Rebrand to PhantomChat + phantombot-style CI (points 2 & 3)	new name, icons and colours only; the name is in DSK-001 and the icon in SGN-041
 P2	feat: remove trust-minimized update system, revert SW to vanilla, add 1.0.<build> versioning	
-P3	refs: purge "Nostra" brand from code, tests, UI; keep Nostr protocol	
+P3	refs: purge "Nostra" brand from code, tests, UI; keep Nostr protocol	new name, icons and colours only; the name is in DSK-001 and the icon in SGN-041
 P4	feat: tasteful install-app modal + always-on install button	
 P5	fix(pwa): add maskable icons to kill white install ring	
 P6	feat(relays): serve canonical relay list at /relays.json (single source of truth)	
@@ -40,7 +40,7 @@ P41	fix(folders): kill the REAL folder-wipe (boot multi-account migration) + sin
 P44	fix(folders): stop custom folders painting permanent ghost skeleton rows (#42)	
 P45	feat(typing): bidirectional typing & voice-recording indicators, coupled to read receipts (#43)	
 P46	fix(folders): stop folder rows bouncing/vanishing on send (folder UX stability)	
-P47	chore: remove orphaned pre-adoption files and stray debugger statements	
+P47	chore: remove orphaned pre-adoption files and stray debugger statements	removed unused files only
 P48	fix(notifications): hide unreliable tab-title/favicon unread count	
 P49	fix(relay): heal half-open sockets fast so typing/reactions survive long sessions	
 P51	fix(relay): bound the gift-wrap firehose with since+limit on the live subscription	
@@ -48,7 +48,7 @@ P53	fix(typing): re-apply typing indicator when a dialog row remounts
 P54	fix(folders): stop group/folder flicker by indexing real folders by id	
 P55	feat(typing): switch from ephemeral kind-20001 to stored kind-30001 (NIP-33)	
 P56	fix(typing): render gift-wrapped typing ticks (skip redundant sig re-check on unwrapped events)	
-P58	Revert typing transport to PR #54 state (undo #55 + #56)	
+P58	Revert typing transport to PR #54 state (undo #55 + #56)	went back to an earlier way of sending "is typing"; REL-080 to REL-083 are the rules now
 P59	fix(typing): ensure 1:1 typing indicators render by syncing worker users map	
 P60	Fix P2P contact rename persistence	
 P62	feat(transport): tiered P2P transport ladder, relay demoted to fallback (#61)	
@@ -108,14 +108,14 @@ P144	p2p: deliver over a live data channel first, relays as backstop (#143)
 P145	fix(p2p-receipts): log failed receipt sends; settle early on rejected receipt	
 P147	fix(p2p): an early rejection can't pre-empt a genuine P2P ack (#146)	
 P148	fix(chat-list): fill blank previews, open top chat on desktop, catch up a chat on open	
-P151	Electron desktop app for Linux (AppImage + deb) — issue #150, PR#1	
-P152	fix(desktop): .deb on PATH + sandbox, service worker on app://, visible deactivation popup	
+P151	Electron desktop app for Linux (AppImage + deb) — issue #150, PR#1	build, release or CI only
+P152	fix(desktop): .deb on PATH + sandbox, service worker on app://, visible deactivation popup	retired Electron app only
 P157	fix(ui): remove non-functional Poll and Checklist from attach menu	
 P153	feat(desktop): allow mic, camera and notifications; ship the PWA's version	
 P156	fix(sync): deleted contacts resurrect — retry tombstone publishes, stop cosmetic re-arming, reconcile periodically	
-P158	feat(desktop): build unsigned macOS apps	
+P158	feat(desktop): build unsigned macOS apps	build, release or CI only
 P159	fix(sync): a fresh device never walks history — cold-profile backfill (#154)	
-P160	feat(desktop): build native Windows installers	
+P160	feat(desktop): build native Windows installers	build, release or CI only
 P161	fix(desktop+ui): round launcher icon from PWA source; hide top-bar avatar with a single left-bar item	
 P163	fix(relay): Palm-Pilot resume — hard-reset sockets on return to foreground	
 P165	feat(desktop): Stable/Preview update channels with 24h auto-update	
@@ -164,7 +164,7 @@ P232	fix(#231): voice auto-advance plays below-only and stops
 P234	fix(#233): repaint chat-list previews after the cold backfill settles	
 P236	fix(#235): contact-init seed row must not become the dialog top message	
 P238	fix(#237): native spellcheck context menu on editable fields	
-P242	fix(#239): keep post-staple verification local	
+P242	fix(#239): keep post-staple verification local	build, release or CI only
 P241	fix(deb/rpm): always install chrome-sandbox setuid; stock postinst strips it as root	
 P245	fix(#243): cat-readable freeze/crash diagnostics for the desktop app	
 P249	fix(#246): log the stuck call's manager.method on invoke TIMEOUT	
@@ -217,7 +217,7 @@ P341	feat(sidebar): move Interface Settings to the hamburger menu as Appearance
 P335	fix(dialogs): keep a group's sort anchor across a state restore	
 P343	chore(channels): re-pin Stable to ee2ae80 and refresh approvals	build, release or CI only
 P345	ci(release): make Electron Preview manual-only and name pipelines clearly	build, release or CI only
-P342	fix(environment): only trust a string result from the WebP probe	
+P342	fix(environment): only trust a string result from the WebP probe	a check for old browsers about one picture format, only used by the old code
 P346	fix(read-state): make Mark as Read persist and refresh folder badges	
 P349	feat(desktop): thin Electron shell that runs the live PWA, parallel release builds	
 P354	fix(ui): compact folder badges and hide unavailable sidebar toggles	
@@ -245,19 +245,19 @@ P398	fix(history): show full history and reply quotes on first open after reload
 P401	test(e2e): pin a group and session voice note across a refresh	
 P400	feat(chat): Open New Session on a text selection; session titles up to 50 chars	
 P403	chore(chat): remove Search Selected Text from the selection menu	
-P405	feat(desktop): External AI contacts and Local PC access (#276)	
+P405	feat(desktop): External AI contacts and Local PC access (#276)	added a feature that P410 took out again; DSK-030 to DSK-037 are the rules now
 P409	fix(release): install Pi runtime in the Electron test job; stop smoke cleanup hiding failures	build, release or CI only
 P408	fix(media): paint an inbound group voice note without reopening the chat	
-P410	chore(desktop): remove External AI contacts, Local PC access and Providers (#405)	
-P411	feat(desktop): bundle the phantombot engine in place of Pi (#276)	
+P410	chore(desktop): remove External AI contacts, Local PC access and Providers (#405)	took out the feature of P405; DSK-030 to DSK-037 are the rules now
+P411	feat(desktop): bundle the phantombot engine in place of Pi (#276)	how the phantom engine was built into the old app; the new app has it already
 P412	fix(drafts): draft lost on navigate-away	
 P414	feat(desktop): show the app as Phantomyard Desktop (display text only)	
-P415	test(bridge): require messages.getMessages and validate the real apiManager literals	
+P415	test(bridge): require messages.getMessages and validate the real apiManager literals	only served the fake Telegram server; the new app has none
 P416	ci: run type checks before the channel gates and name the published check	build, release or CI only
 P419	fix(release): re-pin approvals at PWA promotion, stable notes on Electron promotion, offline shell fallbacks	build, release or CI only
 P418	fix(voice): keep voice-note waveform and media class across wire and store	
-P424	docs(agents): HARD RULE: review findings fixed in the PR, no follow-up issues	
-P423	fix: app-bugs batch (#358 #364 #315 #339 + partial #386 #391 #319 #369 #396)	
+P424	docs(agents): HARD RULE: review findings fixed in the PR, no follow-up issues	build, release or CI only
+P423	fix: app-bugs batch (#358 #364 #315 #339 + partial #386 #391 #319 #369 #396)	collection of fixes; each issue in it is a source of its own
 P427	feat(release): store PWA builds in GitHub Packages, not draft releases	build, release or CI only
 P428	fix(deploy): restore contents: write so the legacy draft import can see drafts	build, release or CI only
 P425	fix(release): drop the re-pin PR; check deployed Stable live (#301)	build, release or CI only
@@ -287,8 +287,8 @@ P460	fix(sessions): + opens New Contact with no contacts, skips the picker for o
 P459	feat(desktop): New Update Notification for Stable and Preview	
 P461	feat(theme): Graphite Corporate theme, now the default	
 P462	feat(sessions): say Session, not Group, in session dialogs and buttons	
-P464	feat(desktop): bundle the phantombot Latest release, not a hand-bumped pin	
-P465	fix(desktop): drop the escort hook from the phantombot host	
+P464	feat(desktop): bundle the phantombot Latest release, not a hand-bumped pin	build, release or CI only
+P465	fix(desktop): drop the escort hook from the phantombot host	build, release or CI only
 P466	feat(desktop): Specialized Models rework + Provider contact model editor	
 P467	fix(chat): paint history bubbles whose message object the mirror dropped	
 P468	fix(desktop): Test and Apply, Voice ID on Provider contacts only, tidy Provider Edit pane	
@@ -342,8 +342,8 @@ P527	fix(menu): drop 'Select messages' from the touch menu; Copy on a card copie
 P529	fix(nostr): retry auth-rejected reads after NIP42 acceptance	
 P528	config: prefer deployed private relay and Blossom endpoints	
 P530	chore(relays): trim public list to four durable relays	
-P532	fix(electron): Electron 45 + fix the upgrade-smoke relaunch hang (Playwright SW deadlock)	
-P533	fix(smoke): stop the macOS settings-smoke flakes (boot wait + no live-deploy race)	
+P532	fix(electron): Electron 45 + fix the upgrade-smoke relaunch hang (Playwright SW deadlock)	build, release or CI only
+P533	fix(smoke): stop the macOS settings-smoke flakes (boot wait + no live-deploy race)	build, release or CI only
 P535	fix(relay): re-arm the live subscription when a relay ends it on an open socket	
 P536	fix(ui): stop theme switch freezing the app while the chat-list placeholder is alive	
 P537	feat(desktop): Claude Code, Codex and Pi found on this PC as Provider options	
@@ -369,7 +369,7 @@ P559	chore(relays): add the second private relay
 P560	Move to the new Phantomyard Desktop	
 P561	Cards: forms can start filled in; default text size 15	
 P562	Desktop: one Edit screen for every phantom's models, and offer the phantoms already on this PC	
-P563	Remove the Electron workflows and PR checks	
+P563	Remove the Electron workflows and PR checks	build, release or CI only
 I42	Remove ghost chat placeholders and clean up folder UX glitches	
 I43	Improve typing/voice indicator: emit on typing & recording, and deliver regardless of selected chat	
 I50	Subscription hygiene: bound the kind-1059 live REQ + reconcile isSubscribed flag	
@@ -393,7 +393,7 @@ I107	Chat history in IndexedDB is retained indefinitely — no count/age cap or 
 I117	PWA visible transition should rehydrate conversation state from IndexedDB	
 I124	Kill the idle persistent WebSocket: connect-on-activity + Nostr REQ heartbeat when idle	
 I125	Phase 1 — Transport state machine: connect-on-activity, close-on-idle, REQ tick backoff (10s→2min)	
-I126	Phase 2 — Desktop app (Tauri) owned by phantomchat + Pi-pattern installer	
+I126	Phase 2 — Desktop app (Tauri) owned by phantomchat + Pi-pattern installer	build, release or CI only
 I127	Phase 3 — Zero-copy-paste onboarding: pre-register local phantom npub as contact	
 I130	NIP-42 AUTH + publish read-back for phantomchat relay transport (mirror of phantombot #368)	
 I140	Refresh the canonical relay set: drop relay.kaleidoswap.com + offchain.pub, add 0xchat-aligned relays	
@@ -401,13 +401,13 @@ I142	P2P receipts: log failed receipt sends; resolve early on rejected receipt
 I143	P2P-first message delivery: try the direct tier before relay fan-out for live conversations	
 I146	P2P receipts: don't let an unsolicited rejection pre-empt P2P confirmation (#142 follow-up)	
 I149	PWA-side delivery receipt: ack decrypted rumors so the double tick is real	
-I150	Build and release Electron desktop apps for Windows, macOS and Linux	
+I150	Build and release Electron desktop apps for Windows, macOS and Linux	build, release or CI only
 I154	Fresh devices never catch up: startup backfill drops its resume cursor, then the watermark locks the tail out	
 I155	Deleted contacts resurrect: tombstone publishes are fire-once, profile refreshes re-arm them, reconcile is boot-only	
 I162	PWA stuck on 'Reconnecting' after phone lock — zombie sockets are never redialed	
 I164	Desktop: Stable/Preview update channel setting with 24h auto-update	
 I169	macOS updates are dead: no latest-mac.yml and no zip target, so every Mac install is frozen	
-I171	Preview channel update 404s: bare v1.0.N tags poison the atom feed	
+I171	Preview channel update 404s: bare v1.0.N tags poison the atom feed	build, release or CI only
 I173	Deleted contacts resurrect across devices: the delete is derived from a watermark that contacts-sync itself wipes	
 I180	contacts/groups sync: deliberateAdd stamp so only user-initiated re-adds can clear a durable delete	
 I181	Kicked member (handleRemoveMember) contributes only an absence — own device's live record can re-materialise the group	
@@ -429,12 +429,12 @@ I219	EMERGENCY: App Permissions tab freezes the app on open and corrupts permiss
 I221	read-state: timestamp-derived mids can hide a genuinely new message from badges and notifications	
 I222	read-cursor boot gate: harden against warm hangs and close the pre-listener connect() window	
 I223	Version-yield overlay can loop on a stale app-shell serve; its only recovery is a plain reload into the same caches	
-I224	app-release: transient Apple stapler/CloudKit error (exit 68) fails the whole release run — add retry around xcrun stapler	
+I224	app-release: transient Apple stapler/CloudKit error (exit 68) fails the whole release run — add retry around xcrun stapler	build, release or CI only
 I231	Voice auto-advance in P2P chats loops the whole chat: plays every voice bubble above the clicked one and never stops	
 I233	Chat-list previews stay blank on a cold device until a new message arrives	
 I235	Chat-list previews blank on freshly synced devices: contact-init seed row becomes dialog top message	
 I237	Electron app: right-click on a misspelled word shows no spelling suggestions	
-I239	fix(release): stop redundant online stapler validation from failing notarized macOS releases	
+I239	fix(release): stop redundant online stapler validation from failing notarized macOS releases	build, release or CI only
 I240	Deb/rpm install strips chrome-sandbox setuid as root: FATAL 'SUID sandbox helper not configured correctly' after updates	
 I243	Desktop app freezes randomly and after idle (v1.0.318–v1.0.322): GPU off + freeze diagnostics	
 I244	Desktop app v1.0.322: locks up randomly and after idle — regression hunt vs v1.0.320	
@@ -449,11 +449,11 @@ I265	Refresh PhantomChat with an understated, professional visual style
 I266	Allow custom chat folders to choose an icon or badge	
 I267	Allow a preferred chat folder on startup	
 I270	Follow-ups from #269: selector placement and Electron-shell docs caveat	
-I272	Harden signing/publish secrets with a protected GitHub Environment	
+I272	Harden signing/publish secrets with a protected GitHub Environment	build, release or CI only
 I276	Desktop: embed Pi for External AI contacts and local tools for trusted phantoms	
-I278	Code Mode #277 follow-ups: secret gate explanation, secret input timing, 401 wording, rail glyph size + doc claims	
-I279	Code Mode: session-first UI spec (sessions, not contacts)	
-I280	Code Mode: turn-state tracker needs send/receive edges, and the hard cap must measure silence	
+I278	Code Mode #277 follow-ups: secret gate explanation, secret input timing, 401 wording, rail glyph size + doc claims	Code Mode was removed from the old app; sessions are in groups.md
+I279	Code Mode: session-first UI spec (sessions, not contacts)	Code Mode was removed from the old app; sessions are in groups.md
+I280	Code Mode: turn-state tracker needs send/receive edges, and the hard cap must measure silence	Code Mode was removed from the old app; sessions are in groups.md
 I281	group_add_member controls apply from ANY sender — no authority check on the receive path	
 I283	AppSelectPeers: the Groups stage of the forward-picker walk has no test	
 I284	getFolderDialogs: move the Chats-hides-groups rule to the display layer (follow-up from #282)	
@@ -497,10 +497,10 @@ I364	fix(groups): groups-sync never advances the info watermarks, so a relayed r
 I365	fix(groups): info watermark hygiene — monotone legacy floor and sub-field carry-over on rebind	
 I369	groups: a re-invite is lost when the kick teardown stamps now instead of the kick's time	
 I370	PWA Preview deploy fails on main after a Stable promotion: build.mjs checks the deployed baseline against the pin column	build, release or CI only
-I372	Assign the build.mjs caller a test: the deployed-column argument is unguarded	
+I372	Assign the build.mjs caller a test: the deployed-column argument is unguarded	build, release or CI only
 I373	PWA prepare-stable checks historical releases against repository-pin approval digests	build, release or CI only
 I374	prepare-stable compares the promotion base against the pin column: older-release promotions block on already-published files	build, release or CI only
-I375	Release lanes around #370: prepare-stable reads a column that does not describe its baseline, and the published column is never re-derived at promotion	
+I375	Release lanes around #370: prepare-stable reads a column that does not describe its baseline, and the published column is never re-derived at promotion	build, release or CI only
 I376	groups: the targeted cold-join create carries no avatar, and a membership event that beats it is dropped	
 I377	check-published.mjs hardcodes the published column, so CI and the deploy gate disagree after a rollback to the pin	build, release or CI only
 I380	test(composer): pin the full draft key in consumeComposerAfterBatch	
@@ -514,18 +514,18 @@ I393	Folders: setting a default from the context menu leaves the open folder pan
 I395	test(typing): dialog-typing-repaint's beforeAll hook times out, so its 5 tests never run	test tooling only
 I396	media: temp-mid swap residuals from #383 (count drift, temp/real mid slot collision, unguarded managers deref, mid>0 consumers)	
 I397	Group voice note hidden after refresh until the next reply (second symptom from #382)	
-I399	test(#398 follow-ups): unguarded getMessages bridge registration, duplicated peer-range predicate, no group/session anchor coverage	
+I399	test(#398 follow-ups): unguarded getMessages bridge registration, duplicated peer-range predicate, no group/session anchor coverage	only served the fake Telegram server; the new app has none
 I402	test(#401 notices): three uninvestigated send/refresh paths behind the new group voice e2e	
 I404	test(selection menu): pin the menu in a real browser, not just source text (carried from #403)	
 I406	Local tools: revoke running calls on owner change and shutdown (#276 follow-up)	
 I407	local-access: deleting a contact leaves its Local PC access switch ON (#276 follow-up)	
 I413	promote-release.sh leaves the preview ring note on the stable release, so the promoted body says it is not stable	build, release or CI only
-I417	bridge: snapshot the registered method list, and harden the apiManager literal parser	
+I417	bridge: snapshot the registered method list, and harden the apiManager literal parser	only served the fake Telegram server; the new app has none
 I420	release: re-pin automation has no durability (transient Pages read kills it, wait budget can time the job out, a refused re-pin leaves no queue item)	build, release or CI only
 I421	groups: outgoing group voice row is written without mediaType, so the send and receive writers can drift	
 I429	PWA Preview deploy fails at baseline: legacy import can't see draft releases with a read-scoped GITHUB_TOKEN	build, release or CI only
-I430	Import invariant for ABSENT_STORE is undocumented and untested: a reorder of importLegacy would silently re-point live	
-I431	Legacy-import message and docs should name draft visibility; deploy.yml can drop back to contents: read	
+I430	Import invariant for ABSENT_STORE is undocumented and untested: a reorder of importLegacy would silently re-point live	build, release or CI only
+I431	Legacy-import message and docs should name draft visibility; deploy.yml can drop back to contents: read	build, release or CI only
 I432	ci.yml: channel-gate comment still refers to a re-pin PR that no longer exists	build, release or CI only
 I433	ci.yml: stale 're-pin PR' comment in the channel-gate step name	build, release or CI only
 I449	Desktop Settings: Decision Model (OpenRouter/TypeSafe) applied to all engine personas	
@@ -564,9 +564,9 @@ C4da2d6f	0.25.0 explorer: F3a foundation — status helpers + regex tripwire + c
 Cd887f6f	0.25.0 explorer: F3b fixer agent + slash command wiring	test tooling only
 C8cc9e32	0.25.0 explorer: F3c cleanup script + package.json explorer scripts	test tooling only
 Cd0e65cf	0.25.0 privacy: persist account.setPrivacy/getPrivacy through localStorage	
-Cadd57d1	0.25.0 api: guard processResult against undefined _ discriminator	
+Cadd57d1	0.25.0 api: guard processResult against undefined _ discriminator	only served the fake Telegram server; the new app has none
 C66350b0	0.25.0 chat: hide Pin/Unpin context-menu items in Nostra builds	
-C1b1e5e7	0.25.0 env: guard navigator access in userAgent.ts	
+C1b1e5e7	0.25.0 env: guard navigator access in userAgent.ts	only for code that runs outside a browser
 C1438228	0.25.0 explorer: F3d — mark-status CLI replaces tsx-eval calls in fixer prompt	test tooling only
 C08f0c0a	0.25.0 explorer: guard appWebPagesManager.saveWebPage against undefined webpage	test tooling only
 C48aa784	0.25.0 explorer: replay skips unknown observation-only intents instead of aborting	test tooling only
@@ -577,7 +577,7 @@ C8155137	0.25.0 fuzz: make setPeer-per-action idempotent in messaging harness	te
 Ce7dce00	0.25.0 i18n: fall back to other_value for static plural keys without args	
 C5ae1819	0.25.0 media: preserve album grouped_id on multi-image P2P send	
 Cdc00df2	0.25.0 p2p: give VirtualMTProto a monotonic pts so deleteMessages clears the bubble	
-C9fcde0f	0.25.0 p2p: null-safe sponsoredMessage read for negative-mid bubbles	
+C9fcde0f	0.25.0 p2p: null-safe sponsoredMessage read for negative-mid bubbles	only served the fake Telegram server; the new app has none
 Cb1b3c44	0.25.0 p2p: seed VMT pts from persisted state to survive reload	
 Cab7cd81	0.25.0 p2p: show 'sent' bubble state so spinner clears even without delivery receipt	
 C529f1c5	0.25.0 p2p: wire delete-for-everyone through Virtual MTProto Server	
@@ -616,11 +616,11 @@ Ca121e12	0.20.0 settings: default to 24h time format
 Cfadd6ea	0.20.0 groups: render group dialog on creation + route sends via GroupAPI	
 Ca92b9b7	0.20.0 p2p: bump sidebar dialog on outgoing VMT send	
 C4249d1f	0.20.0 p2p: phase 2b.5 — mirror cleanup on P2P send + group orphan-peer cleanup	
-Cea1bbbe	0.19.3 settings: render Tor mode labels via i18n	
+Cea1bbbe	0.19.3 settings: render Tor mode labels via i18n	Tor was removed from the old app
 Ceef8eba	0.19.3 update: propagate manifestText from popup to SW for signature verification	old update system, removed in P2
 Cc2ba660	0.19.2 groups: end-to-end render pipeline + admin auto-transfer	
-C1afb51f	0.19.1 i18n: bump langPackLocalVersion to 10 for Tor.Mode.* keys	
-C089eb3a	0.19.0 lang: add Tor.Mode.* keys for three-mode Tor setting UI	
+C1afb51f	0.19.1 i18n: bump langPackLocalVersion to 10 for Tor.Mode.* keys	Tor was removed from the old app
+C089eb3a	0.19.0 lang: add Tor.Mode.* keys for three-mode Tor setting UI	Tor was removed from the old app
 C97271a4	0.19.0 tor: add TorBootstrapLoop helper with ladder + steady-state schedule	Tor was removed from the old app
 C83065ed	0.19.0 tor: add TorMode/RuntimeState types and readMode migration shim	Tor was removed from the old app
 C18a36a4	0.19.0 tor: dispatch PrivacyTransport bootstrap on TorMode, introduce retry loop	Tor was removed from the old app
@@ -633,19 +633,19 @@ C7cb68fe	0.19.0 update: restore real production signing pubkey	old update system
 Cdbe74b5	0.18.2 update: dispatch update events via dispatchEventSingle on main thread	old update system, removed in P2
 C90368d1	0.18.1 sw: strip `redirected` flag from cached Responses	
 C3d7e5dd	0.18.0 settings: replace Reset baseline + dev Force reload with unified "Reinstall app"	
-C4bd7727	0.18.0 vmt: add static stubs for attach-menu-bots, stars-status, promo-data	
+C4bd7727	0.18.0 vmt: add static stubs for attach-menu-bots, stars-status, promo-data	only served the fake Telegram server; the new app has none
 C542437b	0.17.0 dev: skip Service Worker in dev + Force reload (dev) button in App Updates	development tooling only
-Cab62802	0.17.0 settings: show per-source gitSha and auto-expand Diagnostics on bad verdict	
-C356e7b0	0.17.0 sw: exclude Cloudflare Pages _headers/_redirects from bundle manifest	
+Cab62802	0.17.0 settings: show per-source gitSha and auto-expand Diagnostics on bad verdict	old update system, removed in P2
+C356e7b0	0.17.0 sw: exclude Cloudflare Pages _headers/_redirects from bundle manifest	build, release or CI only
 C0615c1d	0.17.0 update: accept schemaVersion 2 + split offline/error verdicts + simplify App Updates tab	old update system, removed in P2
 C168a0d4	0.16.0 onboarding: redesign Import Seed Phrase screen with 2x6 grid	
-C98238cf	0.16.0 settings: polish App Updates — signature panel, sources list, updated copy	
+C98238cf	0.16.0 settings: polish App Updates — signature panel, sources list, updated copy	old update system, removed in P2
 C431b59e	0.16.0 settings: surface install-now + snooze controls in App Updates tab	
 Cf5047ff	0.16.0 onboarding: give seed-phrase fields a visible border and filled state	
 Cfa11cc0	0.16.0 sw: fail-fast precache install + reinstall overlay on cache miss	
 Cde7d25b	0.16.0 sw: suppress false cache-miss overlay for browser auto-requests	
 Cbdc9106	0.15.0 onboarding: polish welcome + display-name to match splash	
-C7a6685f	0.15.0 popup: redesign first-install info — English + polished	
+C7a6685f	0.15.0 popup: redesign first-install info — English + polished	old update system, removed in P2
 C3e8c3ee	0.15.0 sw: normalize manifest path before emoji-skip regex	
 Cd28eff0	0.14.1 boot: reveal splash via explicit hook, drop faulty DOM observer	
 C6fe4bd6	0.14.1 sw: skip emoji PNGs from install precache	
@@ -667,7 +667,7 @@ Ca212e1e	0.12.0 sw: cache-only fetch handler must not gate on import.meta.env.PR
 C854a605	0.12.0 sw: cache.match uses ignoreSearch to handle asset query-string cache-busters (e.g. site.webmanifest?v=xyz)	
 C60e16c2	0.12.0 sw: install uses cache.addAll for parallel precache (4275 files in ~4s)	
 Cfb56a9d	0.12.0 sw: persist active-version in IDB during install (not activate)	
-C09a3b16	0.12.0 ui: popup inline styles + register listener in module side-effect + setActiveVersion in install	
+C09a3b16	0.12.0 ui: popup inline styles + register listener in module side-effect + setActiveVersion in install	old update system, removed in P2
 C19d11cb	0.12.0 update: full accept flow (sign verify + chunk download + atomic swap)	old update system, removed in P2
 Ca7f957d	0.11.2 nostra: P2P send failure must not pollute mirror with tempId	
 C6c7adfd	0.11.2 nostra: reactions on own messages propagate bilaterally to peer	
@@ -679,7 +679,7 @@ Cc58dc61	0.11.0 sidebar: remove redundant version under npub in hamburger menu
 Cabd8895	0.10.1 i18n: reload local lang pack in production when localVersion bumps	
 C96cc7a2	0.10.0 update: user-driven version control improvements	old update system, removed in P2
 C5372da1	0.9.1 update: register popup listeners before updateBootstrap dispatches	old update system, removed in P2
-Cf268022	0.9.0 settings: mount App Updates tab with diagnostics, reset baseline, and inline explainer	
+Cf268022	0.9.0 settings: mount App Updates tab with diagnostics, reset baseline, and inline explainer	old update system, removed in P2
 C0a0f38a	0.8.3 nostra: populate getAvailableReactions stub so reactions menu renders	
 Cff6550f	0.8.2 update: register already-installed SW URL to stop false compromise alerts on every deploy	old update system, removed in P2
 C331b9ae	0.8.1 build: apply solid plugin to worker bundle so TSX dynamic imports parse	not app behaviour
@@ -706,7 +706,7 @@ Cea3ea98	0.8.0 reaction: skip around-animation when reaction + sticker + effect 
 C954d5bc	0.8.0 security: verify inbound sigs, bind seal↔rumor pubkey, zero keys on logout	
 Ce600677	0.8.0 stickers: don't throw NO_STICKERS when sticker backend is empty (Nostra)	
 C04d07ff	0.8.0 vmtproto: static response for messages.getMessageReactionsList	
-Cfbd8b56	0.8.0 vmtproto: static responses for chat-open MTProto methods + diagnostic fallback log	
+Cfbd8b56	0.8.0 vmtproto: static responses for chat-open MTProto methods + diagnostic fallback log	only served the fake Telegram server; the new app has none
 C5f9b01f	0.8.0 build: drop prod sourcemaps, slim prism, gate visualizer	not app behaviour
 Cc10fc89	0.7.5 contacts: consolidate P2P contact add into single robust helper	
 Cb1c4721	0.7.4 boot: skip update-bootstrap in dev; lazy-load confirmationPopup in resetLocalData	development tooling only
@@ -798,16 +798,16 @@ T:electron/updateRestart		retired Electron app only
 T:electron/updateSettings		retired Electron app only
 T:electron/updaterSnooze		retired Electron app only
 T:electron/voiceModels		retired Electron app only
-T:scripts/after-install		
-T:scripts/merge-update-feed		
-T:scripts/restamp-update-feed		
+T:scripts/after-install		build, release or CI only
+T:scripts/merge-update-feed		build, release or CI only
+T:scripts/restamp-update-feed		build, release or CI only
 T:appReleaseManualControls		build, release or CI only
 T:applicationChannelShell		
-T:build-output		
+T:build-output		build, release or CI only
 T:cacheStorageKeys		
 T:cards		payment card numbers of the Telegram fork; removed feature
 T:collapsedChatTooltip		
-T:crypto_methods		
+T:crypto_methods		building blocks of the Telegram fork that the new app does not use
 T:desktopCsp		retired Electron app only
 T:dialogsPlaceholderBootSplash		
 T:dialogsPlaceholderThemeChange		
@@ -873,7 +873,7 @@ T:e2e/e2e-relay-status
 T:e2e/e2e-reload-test		
 T:e2e/e2e-remaining-bugs		
 T:e2e/e2e-remaining		
-T:e2e/e2e-screenshots		
+T:e2e/e2e-screenshots		test tooling only
 T:e2e/e2e-seed-recovery		
 T:e2e/e2e-selected-chat		
 T:e2e/e2e-selected-row-click		
@@ -887,11 +887,11 @@ T:e2e/e2e-sidebar-message-search
 T:e2e/e2e-status-ui		
 T:e2e/e2e-stress-1to1		
 T:e2e/e2e-ui-theme		
-T:e2e/e2e-update-cache-only		
+T:e2e/e2e-update-cache-only		old update system, removed in P2
 T:e2e/e2e-update-consent-flow		
 T:e2e/e2e-update-popup		
 T:e2e/e2e-user-info-kind0		
-T:e2e/e2e-vmtproto-smoke		
+T:e2e/e2e-vmtproto-smoke		only served the fake Telegram server; the new app has none
 T:e2e/e2e-voice-autoadvance-direction		
 T:electronBuilderConfig		retired Electron app only
 T:electronSmokeCleanup		retired Electron app only
@@ -916,12 +916,12 @@ T:explorer/reporter		test tooling only
 T:explorer/selector-resolver		test tooling only
 T:explorer/signature		test tooling only
 T:explorer/socket-client		test tooling only
-T:fixSdp		
+T:fixSdp		building blocks of the Telegram fork that the new app does not use
 T:fuzz/actions/profile		
 T:fuzz/actions/reactions		
-T:fuzz/baseline		
+T:fuzz/baseline		test tooling only
 T:fuzz/invariants/bubbles		
-T:fuzz/invariants/console		
+T:fuzz/invariants/console		test tooling only
 T:fuzz/invariants/delivery		
 T:fuzz/invariants/groups		
 T:fuzz/invariants/lifecycle		
@@ -956,7 +956,7 @@ T:phantomchat/blossom-media
 T:phantomchat/blossom-servers		
 T:phantomchat/blossom-upload-progress		
 T:phantomchat/blossom-upload		
-T:phantomchat/boot-no-mtproto		
+T:phantomchat/boot-no-mtproto		only served the fake Telegram server; the new app has none
 T:phantomchat/bubble-disk-reconcile		
 T:phantomchat/bubbles-dup-mid		
 T:phantomchat/card-forward-select		
@@ -990,7 +990,7 @@ T:phantomchat/delete-reaches-vmt
 T:phantomchat/delivery-tracker		
 T:phantomchat/delivery-ui-bubble-state		
 T:phantomchat/desktop-permissions		
-T:phantomchat/desktop-phantombot		
+T:phantomchat/desktop-phantombot		how the phantom engine was built into the old app; the new app has it already
 T:phantomchat/desktop-presence-rows		
 T:phantomchat/desktop-switch		
 T:phantomchat/desktop-updates		
@@ -1107,11 +1107,11 @@ T:phantomchat/message-store-cache
 T:phantomchat/message-store-retention		
 T:phantomchat/message-store-uncapped		
 T:phantomchat/message-store		
-T:phantomchat/messageport-bridge		
+T:phantomchat/messageport-bridge		only served the fake Telegram server; the new app has none
 T:phantomchat/migration		
 T:phantomchat/mini-relay		code that never ran: passing messages on through other contacts was built but not connected
 T:phantomchat/mirror-idb-coherent		
-T:phantomchat/mtproto-stub		
+T:phantomchat/mtproto-stub		only served the fake Telegram server; the new app has none
 T:phantomchat/multiaccount-migration-folder-survival		
 T:phantomchat/new-contact-voice		
 T:phantomchat/nip05		
@@ -1137,7 +1137,7 @@ T:phantomchat/openui-cards
 T:phantomchat/openui-link-confirm		
 T:phantomchat/optimistic-send-bubble		
 T:phantomchat/own-profile-sync		
-T:phantomchat/p2p-integration		
+T:phantomchat/p2p-integration		only served the fake Telegram server; the new app has none
 T:phantomchat/p2p-receipts		
 T:phantomchat/peer-editor-dismiss		
 T:phantomchat/peer-editor-toggle		
@@ -1175,7 +1175,7 @@ T:phantomchat/phantomchat-reactions-store
 T:phantomchat/phantomchat-read-receipts		
 T:phantomchat/phantomchat-ready-gate		
 T:phantomchat/phantomchat-security-tab		
-T:phantomchat/phantomchat-send-bridge		
+T:phantomchat/phantomchat-send-bridge		only served the fake Telegram server; the new app has none
 T:phantomchat/phantomchat-send-file		
 T:phantomchat/phantomchat-status-about		
 T:phantomchat/phantomchat-sync-triggers		
@@ -1257,8 +1257,8 @@ T:phantomchat/updates-single-control
 T:phantomchat/v2-crypto		
 T:phantomchat/vault-secret		
 T:phantomchat/version-overlay-hard-reload		
-T:phantomchat/virtual-mtproto-filters		
-T:phantomchat/virtual-mtproto-invariants		
+T:phantomchat/virtual-mtproto-filters		only served the fake Telegram server; the new app has none
+T:phantomchat/virtual-mtproto-invariants		only served the fake Telegram server; the new app has none
 T:phantomchat/virtual-mtproto-server-errors		
 T:phantomchat/virtual-mtproto-server		
 T:phantomchat/virtual-peers-db-deliberate-add		
@@ -1286,12 +1286,12 @@ T:releaseChannels		build, release or CI only
 T:releaseTagNamespace		build, release or CI only
 T:slicedArray		
 T:smokeDiagnosticsUpload		build, release or CI only
-T:solid-transition-group		
-T:solid		
+T:solid-transition-group		building blocks of the Telegram fork that the new app does not use
+T:solid		building blocks of the Telegram fork that the new app does not use
 T:splitString		
 T:superMessagePort		
 T:understatedTheme		
-T:vendor-stubs		
+T:vendor-stubs		building blocks of the Telegram fork that the new app does not use
 T:verticalVirtualListBurst		
 T:yieldToMainThread		
 R:agents-1	A user's own action renders optimistically on the main thread — NEVER gated on the worker, network, or IndexedDB.	
@@ -1311,27 +1311,27 @@ R:agents-14	Linux package installs self-update THROUGH the package manager, neve
 R:agents-15	A group conversation has EXACTLY ONE store key: `group:<groupId>`.	
 R:agents-16	Receive paths need PERSISTENT replay dedup, not just an in-memory set.	
 R:agents-17	A delete is FINAL — a security rule, not a UX nicety.	
-R:worker-context-1	Managers run in a DedicatedWorker even with noSharedWorker=true. src/lib/appManagers/ + src/lib/storages/ run Worker-side where window is undefined — never impo	
-R:worker-context-2	loadIdentity() returns {publicKey, privateKey} as hex strings (not base64). No conversion needed before passing to nostr-tools helpers like finalizeEvent (with	
-R:worker-context-3	@noble/hashes/utils exports require the explicit .js suffix in this version (e.g. import {hexToBytes} from '@noble/hashes/utils.js'). Bare '@noble/hashes/utils'	
-R:worker-context-4	getSelf() returns undefined in PhantomChat mode (no MTProto auth) — guard all .id access.	
-R:worker-context-5	rootScope.myId === NULL_PEER_ID (0) → isOurMessage() uses pFlags.out as fallback.	
-R:worker-context-6	Worker rootScope events don't cross to main thread (separate instances). Only message_sent/messages_pending are mirrored via MessagePort.	
-R:worker-context-7	Vite worker build does NOT inject import.meta.env.PROD — guards inside src/lib/serviceWorker/ evaluate PROD to false and tree-shake the gated block out of the S	
+R:worker-context-1	Managers run in a DedicatedWorker even with noSharedWorker=true. src/lib/appManagers/ + src/lib/storages/ run Worker-side where window is undefined — never impo	rule about how the old code works inside; nothing a person sees
+R:worker-context-2	loadIdentity() returns {publicKey, privateKey} as hex strings (not base64). No conversion needed before passing to nostr-tools helpers like finalizeEvent (with	rule about how the old code works inside; nothing a person sees
+R:worker-context-3	@noble/hashes/utils exports require the explicit .js suffix in this version (e.g. import {hexToBytes} from '@noble/hashes/utils.js'). Bare '@noble/hashes/utils'	rule about how the old code works inside; nothing a person sees
+R:worker-context-4	getSelf() returns undefined in PhantomChat mode (no MTProto auth) — guard all .id access.	only served the fake Telegram server; the new app has none
+R:worker-context-5	rootScope.myId === NULL_PEER_ID (0) → isOurMessage() uses pFlags.out as fallback.	only served the fake Telegram server; the new app has none
+R:worker-context-6	Worker rootScope events don't cross to main thread (separate instances). Only message_sent/messages_pending are mirrored via MessagePort.	rule about how the old code works inside; nothing a person sees
+R:worker-context-7	Vite worker build does NOT inject import.meta.env.PROD — guards inside src/lib/serviceWorker/ evaluate PROD to false and tree-shake the gated block out of the S	rule about how the old code works inside; nothing a person sees
 R:virtual-mtproto-middleware-rules-1	createTwebUser() in virtual-mtproto-server.ts MUST pass firstName: mapping?.displayName via getMapping() | Omitting → hex fallback names overwrite correct names	
-R:virtual-mtproto-middleware-rules-2	PHANTOMCHAT_ACTION_PREFIXES in apiManager.ts must NOT contain .get or .check | Query methods need shaped responses, not return true	
-R:virtual-mtproto-middleware-rules-3	window.__phantomchatOwnPubkey must be set in phantomchat-onboarding-integration.ts | contacts.ts needs it to persist conversations	
+R:virtual-mtproto-middleware-rules-2	PHANTOMCHAT_ACTION_PREFIXES in apiManager.ts must NOT contain .get or .check | Query methods need shaped responses, not return true	only served the fake Telegram server; the new app has none
+R:virtual-mtproto-middleware-rules-3	window.__phantomchatOwnPubkey must be set in phantomchat-onboarding-integration.ts | contacts.ts needs it to persist conversations	only served the fake Telegram server; the new app has none
 R:virtual-mtproto-middleware-rules-4	saveApiUser() preserves P2P synthetic user's first_name | Prevents bridge responses overwriting nicknames with hex fallbacks	
-R:virtual-mtproto-middleware-rules-5	phantomchat_new_message handler must build messages via mapper.createTwebMessage() directly | Never re-read from message-store — IndexedDB round-trip has 0-5s l	
+R:virtual-mtproto-middleware-rules-5	phantomchat_new_message handler must build messages via mapper.createTwebMessage() directly | Never re-read from message-store — IndexedDB round-trip has 0-5s l	only served the fake Telegram server; the new app has none
 R:virtual-mtproto-middleware-rules-6	PhantomChatSync.onIncomingMessage() MUST save with eventId = msg.relayEventId \|\| msg.id | Mismatched eventIds (parsed chat-XXX-N vs rumor hex) → duplicate row	
 R:virtual-mtproto-middleware-rules-7	ChatAPI.connect(peerPubkey) MUST be a lightweight activePeer switch, NOT disconnect() + reconnect | disconnect() tears down the relay pool and kills the self-ec	
-R:virtual-mtproto-middleware-rules-8	inputMessagesFilterPinned intercepted in BOTH searchMessages AND getHistory, return empty | ChatPinnedMessage routes via either depending on context	
+R:virtual-mtproto-middleware-rules-8	inputMessagesFilterPinned intercepted in BOTH searchMessages AND getHistory, return empty | ChatPinnedMessage routes via either depending on context	only served the fake Telegram server; the new app has none
 R:virtual-mtproto-middleware-rules-9	generateTempMessageId MUST use base + 1 (integer) for base >= 2^50, NOT base + 0.0001 | Float precision collapses for P2P virtual mids ≈1.78e15 → tempMid == top	
 R:virtual-mtproto-middleware-rules-10	beforeMessageSending MUST skip history_append dispatch for P2P peers (peerId >= 1e15) | Main-thread injectOutgoingBubble is sole render path; dual dispatch → du	
 R:virtual-mtproto-middleware-rules-11	messages.editMessage MUST be in PHANTOMCHAT_BRIDGE_METHODS | Otherwise .edit action prefix short-circuits it	
 R:virtual-mtproto-middleware-rules-12	P2P edit protocol: edits are new NIP-17 gift-wraps carrying ['phantomchat-edit', '<originalAppMessageId>'] — the chat-XXX-N form, NOT rumor hex. Sender rows use	
 R:service-worker-install-precache-1	SKIP_PRECACHE_PATTERNS (in src/lib/serviceWorker/index.service.ts) filters paths out of the install-time fetch loop so first-install finishes in ~3-4s instead o	
-R:service-worker-install-precache-2	Manifest path format trap: update-manifest.json paths ship with a leading ./ prefix (release-pipeline quirk, not Vite). Any regex against bundle paths MUST norm	
+R:service-worker-install-precache-2	Manifest path format trap: update-manifest.json paths ship with a leading ./ prefix (release-pipeline quirk, not Vite). Any regex against bundle paths MUST norm	old update system, removed in P2
 R:service-worker-install-precache-3	The install handler is tolerant of per-path fetch failures (catches URL-reserved chars like # in changelog filenames). It throws only when successCount === 0.	
 R:message-receive-pipeline-1	initGlobalSubscription() in chat-api.ts subscribes to kind 1059 on all relays at boot. Without it, only peers from chatAPI.connect() are heard.	
 R:message-receive-pipeline-2	Receive chain: relay WS → NostrRelay.handleEvent() → gift-wrap decrypt → RelayPool.handleIncomingMessage() → ChatAPI.handleRelayMessage() → PhantomChatSync.onIn	
@@ -1350,8 +1350,8 @@ R:logout-data-cleanup-6	PhantomChat localStorage: phantomchat_identity, phantomc
 R:logout-data-cleanup-7	.toasts-container has z-index: 5 — too low for popup transitions. Use a dedicated overlay with z-index: 9999 for destructive-action feedback.	
 R:logout-data-cleanup-8	Reset Local Data (sibling of logout): showResetLocalDataPopup() in src/components/popups/resetLocalData.ts wipes everything except the seed via clearAllExceptSe	
 R:ui-components-1	The active "Add Contact" dialog is in src/components/sidebarLeft/tabs/contacts.ts (imperative DOM), NOT src/components/phantomchat/AddContact.tsx (Solid.js — un	
-R:ui-components-2	bubbles.ts is 11000+ lines. appMessagesManager.ts is 8500+ lines. Changes to these files risk cascading side effects.	
-R:ui-components-3	All notDirect flags were removed from contextMenu.ts — all chats are PhantomChat, there are no Telegram DMs. The type field, invocation logic, and all 10 button	
+R:ui-components-2	bubbles.ts is 11000+ lines. appMessagesManager.ts is 8500+ lines. Changes to these files risk cascading side effects.	rule about how the old code works inside; nothing a person sees
+R:ui-components-3	All notDirect flags were removed from contextMenu.ts — all chats are PhantomChat, there are no Telegram DMs. The type field, invocation logic, and all 10 button	rule about how the old code works inside; nothing a person sees
 R:ui-components-4	Hamburger profile entry (buildPhantomChatProfileMenuContent in sidebarLeft/index.ts): the async storage-read path must generate a dicebear avatar from the store	
 R:background-push-notifications-1	Client subscribes via phantomchat-push-client.ts to a self-hosted Nostr → Web Push relay (NOT in this repo). Default endpoint https://push.phantomchat.chat; con	
 R:background-push-notifications-2	Server source: https://github.com/phantomchat-chat/nostr-webpush-relay (AGPL-3.0, Node.js). HTTP contract in that repo's docs/PROTOCOL.md.	
@@ -1359,11 +1359,11 @@ R:background-push-notifications-3	Auth: NIP-98 signed events (buildNip98Header i
 R:background-push-notifications-4	SW handler: src/lib/serviceWorker/phantomchat-push.ts — discriminates on payload.app === 'phantomchat-webpush-relay'. Decryption gated by user's preview level (	
 R:background-push-notifications-5	SW-safe identity loader: phantomchat-identity-sw.ts (IDB-only, no localStorage fallback — SW context lacks it).	
 R:background-push-notifications-6	Privacy disclosure: [PUSH-NOTIFICATIONS.md](PUSH-NOTIFICATIONS.md).	
-R:mtproto-intercept-apimanager-ts-1	phantomchatIntercept() tries dynamic server first (main thread only), then checks PHANTOMCHAT_STATIC, then PHANTOMCHAT_BRIDGE_METHODS (Worker→Main via MessagePo	
-R:mtproto-intercept-apimanager-ts-2	PHANTOMCHAT_STATIC must return properly shaped responses — {pFlags: {}} causes "Cannot read properties" errors in managers.	
-R:mtproto-intercept-apimanager-ts-3	messages.getDialogFilters must return {filters: []} not [] — filtersStorage calls .filters on the result.	
-R:mtproto-intercept-apimanager-ts-4	stories.getAllStories must include peer_stories: [], stealth_mode: {} — appStoriesManager iterates these.	
-R:mtproto-intercept-apimanager-ts-5	users.getFullUser must include profile_photo: {_: 'photoEmpty'} — appProfileManager accesses it.	
+R:mtproto-intercept-apimanager-ts-1	phantomchatIntercept() tries dynamic server first (main thread only), then checks PHANTOMCHAT_STATIC, then PHANTOMCHAT_BRIDGE_METHODS (Worker→Main via MessagePo	only served the fake Telegram server; the new app has none
+R:mtproto-intercept-apimanager-ts-2	PHANTOMCHAT_STATIC must return properly shaped responses — {pFlags: {}} causes "Cannot read properties" errors in managers.	only served the fake Telegram server; the new app has none
+R:mtproto-intercept-apimanager-ts-3	messages.getDialogFilters must return {filters: []} not [] — filtersStorage calls .filters on the result.	only served the fake Telegram server; the new app has none
+R:mtproto-intercept-apimanager-ts-4	stories.getAllStories must include peer_stories: [], stealth_mode: {} — appStoriesManager iterates these.	only served the fake Telegram server; the new app has none
+R:mtproto-intercept-apimanager-ts-5	users.getFullUser must include profile_photo: {_: 'photoEmpty'} — appProfileManager accesses it.	only served the fake Telegram server; the new app has none
 R:bug-fuzzer-stateful-property-based-1	pnpm fuzz --duration=2h — overnight run	test tooling only
 R:bug-fuzzer-stateful-property-based-2	pnpm fuzz --replay=FIND-<sig> — deterministic replay of a finding	test tooling only
 R:bug-fuzzer-stateful-property-based-3	pnpm fuzz --replay-baseline — 30s regression check against the committed baseline (see [FUZZ-FINDINGS.md](FUZZ-FINDINGS.md) for emit status)	test tooling only
@@ -1381,7 +1381,7 @@ R:bug-fuzzer-stateful-property-based-14	Stale pnpm start from removed worktrees 
 R:bug-fuzzer-stateful-property-based-15	Push API E2E tests MUST use chromium.launchPersistentContext(), NOT chromium.launch().newContext(). Chrome blocks Push API in incognito/ephemeral profiles (crbu	test tooling only
 R:bug-fuzzer-stateful-property-based-16	In a persistent context the installed Service Worker intercepts /src/... requests and 404s them — the dynamic-import pattern from e2e-reactions-bilateral.ts (im	test tooling only
 R:bubble-rendering-1	Kind 0 profile must be PUBLISHED during onboarding (not just saved locally) for other users to fetch it.	
-R:bubble-rendering-2	P2P messages are populated in mirrors automatically via the bridge pipeline (Worker calls getHistory → saveMessages → mirror).	
+R:bubble-rendering-2	P2P messages are populated in mirrors automatically via the bridge pipeline (Worker calls getHistory → saveMessages → mirror).	rule about how the old code works inside; nothing a person sees
 R:bubble-rendering-3	Calling appMessagesManager.getHistory({peerId, limit: 1}) from the main thread pollutes the Worker's history cache — it marks the slice as SliceEnd.Both fulfill	
 R:bubble-rendering-4	history_append is a one-shot event that only fires when the chat is open with an active bubbles.ts listener. For messages arriving while the chat is closed, use	
 R:bubble-rendering-5	When auto-adding an unknown sender as a contact from handleRelayMessage, also inject the User object into apiManagerProxy.mirrors.peers[peerId] + call reconcile	outdated: strangers no longer become contacts; MSG-046 is the rule now
@@ -1396,17 +1396,17 @@ D:PERF-STARTUP	whole document
 D:VERIFICATION_2A	whole document	
 D:VERIFICATION_2B1	whole document	
 D:VERIFICATION_2B2A	whole document	
-D:VERIFICATION_2B2B	whole document	
+D:VERIFICATION_2B2B	whole document	test tooling only
 F:01e78a01	fuzz test finding	
-F:0be5c329	fuzz test finding	
+F:0be5c329	fuzz test finding	the fault was in a call inside the old app; SGN-023 covers what a person sees
 F:0ed3a22c	fuzz test finding	
 F:12ebc512	fuzz test finding	
 F:1526f892	fuzz test finding	
 F:16af771a	fuzz test finding	
 F:191385d3	fuzz test finding	
-F:1d3adc13	fuzz test finding	
-F:1e5f4a80	fuzz test finding	
-F:2e8cec33	fuzz test finding	
+F:1d3adc13	fuzz test finding	test tooling only
+F:1e5f4a80	fuzz test finding	an invented example in a design text, not a real finding
+F:2e8cec33	fuzz test finding	test tooling only
 F:2f61ff8b	fuzz test finding	
 F:2fda8762	fuzz test finding	
 F:3786a35f	fuzz test finding	
@@ -1423,9 +1423,9 @@ F:79c70e73	fuzz test finding
 F:7fd7bc72	fuzz test finding	
 F:9df3527d	fuzz test finding	
 F:9fa52e43	fuzz test finding	
-F:a7b3c9d2	fuzz test finding	
-F:b3c9d2a7	fuzz test finding	
-F:bb9ecb86	fuzz test finding	
+F:a7b3c9d2	fuzz test finding	an invented example in a design text, not a real finding
+F:b3c9d2a7	fuzz test finding	an invented example in a design text, not a real finding
+F:bb9ecb86	fuzz test finding	test tooling only
 F:bbf8efa8	fuzz test finding	
 F:c0046153	fuzz test finding	
 F:cfd24d69	fuzz test finding	

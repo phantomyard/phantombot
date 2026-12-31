@@ -228,7 +228,7 @@ For sessions the words are Delete Session and Leave Session. If the role cannot 
 It leaves the open chat, the chat list preview and the store, and is still gone after a reload.
 - Bug: the bubble stayed on screen, or came back the next time the chat was opened.
 - Test: delete a message, reopen the chat, reload. Gone each time.
-- Sources: P544, Cdc00df2, T:phantomchat/delete-messages-p2p, T:e2e/e2e-deletion-and-extras
+- Sources: P544, Cdc00df2, T:phantomchat/delete-messages-p2p, T:e2e/e2e-deletion-and-extras, F:0ed3a22c, F:676d365a, Cb1b3c44
 
 ### DEL-081 "Also delete for" really deletes on the other side
 In a direct chat the box is shown for a phantom and for a person. For a phantom it is ticked beforehand, so that a pasted password also leaves its memory; for a person it is not. Ticked, the other side removes the message too. Cleared, only your copy goes.

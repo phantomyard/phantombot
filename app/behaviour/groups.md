@@ -11,7 +11,7 @@ A group is a chat with several members and one admin. A session is the same thin
 Choose the members, give a name, and the chat opens. It is in the list of every member before anyone writes, also after a restart, and with the right name. Every member can write in it at once.
 - Bug: groups stayed invisible until the first message, or needed a reload.
 - Test: make a group with two others. All three see it within seconds, without a message. Restart all: still there.
-- Sources: P12, C796df94, C2fc2068, Cfadd6ea, Cbf761be, T:phantomchat/group-inject-create-dialog, T:phantomchat/group-create-row-order, T:fuzz/postconditions/groups
+- Sources: P12, C796df94, C2fc2068, Cfadd6ea, Cbf761be, T:phantomchat/group-inject-create-dialog, T:phantomchat/group-create-row-order, T:fuzz/postconditions/groups, F:e60cef56
 
 ### GRP-002 The plus button does what the folder is about
 In Groups it opens the list to choose members. In Sessions it starts a session (GRP-020). Everywhere else it opens the contacts.
@@ -43,13 +43,13 @@ It gives an empty chat its place in the list. It is never sent, never shown as a
 It shows once for each. Your own message is at the right on all your devices, now and after a restart.
 - Bug: messages were stored but not shown, or your own moved to the left after a restart.
 - Test: with three members, of which one with two devices, send from each. Everyone sees each message once, on the right side. Restart and check again.
-- Sources: Cfadd6ea, C5127104, C4249d1f, F:dbe8fdd2, F:79c70e73, T:phantomchat/group-chat-api, T:phantomchat/group-crypto, T:e2e/e2e-groups-bilateral, T:e2e/e2e-groups-ui-attribution
+- Sources: Cfadd6ea, C5127104, C4249d1f, F:dbe8fdd2, F:79c70e73, T:phantomchat/group-chat-api, T:phantomchat/group-crypto, T:e2e/e2e-groups-bilateral, T:e2e/e2e-groups-ui-attribution, T:e2e/e2e-cross-browser
 
 ### GRP-011 You always see who wrote it
 Each message has its writer's name and picture, live and after a restart, in the chat and in the list. It never shows the group as writer, and never "Deleted Account" for a member who is not your contact. Such a member gets a short name made from the key until the real name is known.
 - Bug: names disappeared after a restart, and own messages got the name of the group.
 - Test: let a member you do not know write. The name is right in the chat and the list. Restart: the same, for your own messages too.
-- Sources: C499a1da, Cfca4cc1, I389, F:ee66f7ae, T:phantomchat/group-sender-attribution, T:e2e/e2e-groups-ui-attribution
+- Sources: C499a1da, Cfca4cc1, I389, F:ee66f7ae, T:phantomchat/group-sender-attribution, T:e2e/e2e-groups-ui-attribution, F:3ce67f93, T:phantomchat/phantomchat-peer-mapper
 
 ### GRP-012 Someone you only know from a group is not a contact
 Members do not appear in your contacts or in the list for a new chat until you add them. A group or session is never a contact.
@@ -223,7 +223,7 @@ If an admin leaves in another way, every member's app chooses the same new one w
 It shows at once in the list, at the top and in the pane, for all members. An old name that arrives later is ignored. A name and a picture changed at about the same time are both kept.
 - Bug: other members kept seeing the old name, or a rename removed the new picture.
 - Test: rename twice within a minute and deliver in reverse order. Everyone has the last name, also after a restart.
-- Sources: P360, Ce3c1e89, I365, F:3f07bfd3, T:phantomchat/group-name-revert-replay
+- Sources: P360, Ce3c1e89, I365, F:3f07bfd3, T:phantomchat/group-name-revert-replay, T:phantomchat/vmt-edit-chat-title
 
 ### GRP-049 A wrong date cannot freeze a group
 A change with a date more than a minute in the future is ignored, so it cannot block all later ones.
@@ -313,7 +313,7 @@ A row whose group is gone is removed, but only when the data was really read. If
 All its messages, its unread number and its last-read point belong together under one name in storage. Rows from an older version are moved there.
 - Bug: a group you had read was unread again after every restart.
 - Test: update an account with an old group. Read it and restart: still read, with every message there once.
-- Sources: R:agents-15, T:phantomchat/group-207-honest-dialog
+- Sources: R:agents-15, T:phantomchat/group-207-honest-dialog, I298
 
 ## Questions for the principal
 

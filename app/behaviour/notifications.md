@@ -65,7 +65,7 @@ Three choices: name and text, only the name, or only "New message". The choice i
 While the app waits for your code, a banner says only that there is a new message. Pressing it asks for the code first and then opens the chat.
 - Bug: none reported.
 - Test: lock the app and let a contact write. No name or text appears. Press it, enter the code, and the chat opens.
-- Old app: it asks for the code only at the start, and gives no notifications before you enter it.
+- Old app: the screen that locks a running app cannot be reached, and a PIN at the start does not work at all (see SEC-010).
 - Sources: CODE
 
 ### NTF-014 Several messages from one chat are one notification
