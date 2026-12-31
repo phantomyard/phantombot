@@ -1,5 +1,5 @@
 //! Long texts, a second press, secrets, "try again" and restarts.
-use phantomyard_chat_core::{Change, Command, State};
+use phantomyard_chat_core::{Change, Command, Input, State};
 
 use crate::direct::delete_chat;
 use crate::world::{id, World};
@@ -265,6 +265,91 @@ fn msg_020_being_offline_is_not_failing() {
     world.relays[0].refuses = false;
     world.wait(100_000);
     assert_eq!(world.shown(ben, "anna"), ["Hello"]);
+}
+
+const DAY: u64 = 24 * 3_600_000;
+
+/// Whatever came before: nothing, a restart, or two hours of refusals.
+#[test]
+fn msg_020_an_old_message_goes_out_when_the_connection_is_back_after_three_days() {
+    for before in ["nothing", "a restart", "refusals"] {
+        let mut world = World::new();
+        let [anna, ben] = ["anna", "ben"].map(|name| world.device(name));
+        world.settle();
+        if before == "refusals" {
+            world.relays[0].refuses = true;
+            world.send(anna, "ben", "Hello");
+            world.wait(2 * 3_600_000);
+        }
+        world.relay_goes_away(0);
+        world.relays[0].refuses = false;
+        if before != "refusals" {
+            world.send(anna, "ben", "Hello");
+            world.settle();
+        }
+        if before == "a restart" {
+            world.restart(anna);
+        }
+        world.wait(3 * DAY);
+        // Something else wakes it up, still without a connection.
+        world.give(anna, Input::Wake);
+        world.settle();
+        let failed = |change: &Change| {
+            matches!(change, Change::Chat(c)
+            if c.last.as_ref().unwrap().state == Some(State::Failed))
+        };
+        assert!(!world.changes(anna).iter().any(failed), "{before}");
+        world.relay_comes_back(0);
+        world.settle();
+        assert_eq!(world.shown(ben, "anna"), ["Hello"], "{before}");
+        assert!(!world.changes(anna).iter().any(failed), "{before}");
+        let state = world.sql(anna, "SELECT state FROM message", &[])[0].integer(0);
+        assert_eq!(state.unwrap(), State::Delivered as i64, "{before}");
+    }
+}
+
+#[test]
+fn msg_020_an_old_message_has_failed_after_53_minutes_with_a_connection() {
+    let mut world = World::new();
+    let anna = world.device("anna");
+    world.settle();
+    world.relay_goes_away(0);
+    world.send(anna, "ben", "Hello");
+    world.wait(3 * DAY);
+    world.relays[0].refuses = true;
+    world.relay_comes_back(0);
+    // Ten attempts, with waits of 10, 20, 40, 80, 160, 320 and four times 640 seconds.
+    world.wait(3_189_999);
+    assert_eq!(world.messages(anna, "ben")[0].state, Some(State::Sending));
+    world.wait(1);
+    assert_eq!(world.messages(anna, "ben")[0].state, Some(State::Failed));
+}
+
+/// An attempt that was cut short does not count, with or without another relay.
+#[test]
+fn msg_020_a_connection_that_comes_and_goes_does_not_use_up_the_attempts() {
+    for relays in [1, 2] {
+        let mut world = World::with_relays(relays);
+        let anna = world.device("anna");
+        for relay in &mut world.relays {
+            relay.refuses = true;
+        }
+        world.send(anna, "ben", "Hello");
+        world.wait(DAY + 1);
+        for _ in 0..20 {
+            world.relay_goes_away(0);
+            world.relay_comes_back(0);
+            world.wait(5_000);
+        }
+        for relay in &mut world.relays {
+            relay.refuses = false;
+        }
+        assert_eq!(world.messages(anna, "ben")[0].state, Some(State::Sending));
+        world.relay_goes_away(0);
+        world.relay_comes_back(0);
+        world.settle();
+        assert_eq!(world.messages(anna, "ben")[0].state, Some(State::Sent));
+    }
 }
 
 #[test]

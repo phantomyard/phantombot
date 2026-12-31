@@ -25,7 +25,8 @@ const AGAIN_MS: u64 = 10_000;
 /// wait that is more than an hour.
 const REMEMBERED: usize = 8;
 /// A message that no relay takes has failed (MSG-020) when it is older than this
-/// and was tried so many times since the app started. Being offline is no attempt.
+/// and was tried so many times since a connection was there, each time with the
+/// whole wait after it: 53 minutes together. Being offline is no attempt.
 const HOPELESS_MS: u64 = 24 * 3_600_000;
 const HOPELESS_ATTEMPTS: u32 = 10;
 
@@ -220,6 +221,8 @@ impl Relays {
         let now = out.clock.now_ms();
         for packet in self.packets.values_mut().filter(|p| !p.is_limited()) {
             packet.next_at = now;
+            // This cuts the last wait short, so that attempt does not count.
+            packet.attempts = packet.attempts.min(HOPELESS_ATTEMPTS).saturating_sub(1);
         }
     }
 
@@ -227,6 +230,11 @@ impl Relays {
         if let Some(relay) = self.relays.get_mut(url) {
             relay.connection = None;
             relay.unanswered.clear();
+        }
+        if !self.is_connected() {
+            for packet in self.packets.values_mut().filter(|p| !p.is_limited()) {
+                packet.attempts = 0;
+            }
         }
     }
 
