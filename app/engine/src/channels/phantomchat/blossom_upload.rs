@@ -94,7 +94,8 @@ fn upload(
     abort: &AbortSignal,
     http: &dyn BlossomPut,
 ) -> Result<Vec<String>, String> {
-    let slip = upload_authorization(keys, sha256_hex, AUTH_EXPIRATION_SEC)
+    let now_ms = crate::js::now_ms() as u64;
+    let slip = upload_authorization(keys, sha256_hex, AUTH_EXPIRATION_SEC, now_ms)
         .map_err(|error| format!("{error:?}"))?;
     let slip = base64::engine::general_purpose::STANDARD.encode(slip.as_json());
     let authorization = format!("Nostr {slip}");

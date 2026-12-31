@@ -1,5 +1,7 @@
 use super::*;
 use serde_json::{json, Value};
+#[cfg(target_arch = "wasm32")]
+use wasm_bindgen_test::wasm_bindgen_test as test;
 
 fn assert_json_close(actual: &Value, expected: &Value, path: &str) {
     match (actual, expected) {
@@ -37,10 +39,8 @@ fn urls(value: &Value) -> Vec<String> {
 
 #[test]
 fn recorded_typescript_health_trace() {
-    let fixture: Value = serde_json::from_str(include_str!(
-        "../../../../tests/fixtures/relay-health-ts.json"
-    ))
-    .unwrap();
+    let fixture: Value =
+        serde_json::from_str(include_str!("../../tests/fixtures/relay-health-ts.json")).unwrap();
     let mut health = RelayHealthTracker::new(urls(&fixture["relays"]));
     for (index, step) in fixture["steps"].as_array().unwrap().iter().enumerate() {
         let op = &step["op"];

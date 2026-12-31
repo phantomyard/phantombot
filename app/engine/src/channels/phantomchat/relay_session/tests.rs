@@ -1,5 +1,6 @@
 use super::*;
-use nostr::Kind;
+use nostr::{EventBuilder, Kind};
+use serde_json::json;
 use std::{
     net::{TcpListener, TcpStream},
     thread,
@@ -413,4 +414,40 @@ fn gift_wrap_round_trip_over_real_websocket() {
         session.close().await;
     });
     worker.join().unwrap();
+}
+
+/// A relay that keeps talking does not buy itself more time: each wait ends
+/// when it would have ended in silence.
+#[test]
+fn a_chatty_relay_cannot_stretch_a_deadline() {
+    let (url, worker) = relay(|mut peer| {
+        let started = std::time::Instant::now();
+        while started.elapsed() < Duration::from_secs(5) {
+            let noise = json!(["EVENT", "unknown", {}]).to_string();
+            if peer.send(Message::Text(noise.into())).is_err() {
+                return;
+            }
+            thread::sleep(Duration::from_millis(20));
+        }
+        panic!("the session outlived its deadline");
+    });
+    runtime().block_on(async {
+        let mut session = RelaySession::connect(&url, keys()).await.unwrap();
+        let started = Instant::now();
+        let quiet = session.next(Duration::from_millis(300)).await;
+        assert_eq!(quiet, Err(Error::Timeout));
+        assert!(started.elapsed() < Duration::from_millis(900));
+        let started = Instant::now();
+        assert_eq!(session.publish(&event()).await, Err(Error::Timeout));
+        let waited = started.elapsed();
+        assert!(waited >= OPERATION_TIMEOUT && waited < Duration::from_millis(3900));
+        session.close().await;
+    });
+    worker.join().unwrap();
+}
+
+#[test]
+fn deadlines_are_what_they_were() {
+    assert_eq!(CONNECT_TIMEOUT, Duration::from_secs(2));
+    assert_eq!(OPERATION_TIMEOUT, Duration::from_secs(3));
 }

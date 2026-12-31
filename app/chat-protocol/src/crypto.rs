@@ -20,6 +20,9 @@ use zeroize::Zeroizing;
 
 use super::media;
 
+/// NIP-16 ephemeral kind for activity updates.
+pub const ACTIVITY_KIND: u16 = 20002;
+
 pub type Result<T> = std::result::Result<T, Error>;
 
 /// Fixed errors never include plaintext, keys, or the received payload.
@@ -156,10 +159,9 @@ pub fn activity_event(
 ) -> Result<Event> {
     let content = nip44::encrypt(keys.secret_key(), reader, payload, nip44::Version::V2)
         .map_err(|_| Error::Encryption)?;
-    let kind = crate::channels::activity::NOSTR_KIND_ACTIVITY as u16;
     signed(
         keys,
-        kind,
+        ACTIVITY_KIND,
         content,
         reader_tags(group_id, &[*reader]),
         now_ms,
@@ -173,8 +175,12 @@ fn reader_tags(group_id: Option<&str>, readers: &[PublicKey]) -> Vec<Vec<String>
 }
 
 /// The permission slip a Blossom server wants with an upload (NIP-24242).
-pub fn upload_authorization(keys: &Keys, sha256_hex: &str, valid_secs: u64) -> Result<Event> {
-    let now_ms = crate::js::now_ms() as u64;
+pub fn upload_authorization(
+    keys: &Keys,
+    sha256_hex: &str,
+    valid_secs: u64,
+    now_ms: u64,
+) -> Result<Event> {
     let expires = (now_ms / 1000 + valid_secs).to_string();
     let tags = [["t", "upload"], ["x", sha256_hex], ["expiration", &expires]];
     let tags = tags.map(|tag| tag.map(str::to_owned).to_vec()).to_vec();

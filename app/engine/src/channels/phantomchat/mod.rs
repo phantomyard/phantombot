@@ -1,15 +1,12 @@
-//! PhantomChat wire protocol. Storage and channel orchestration are separate
-//! from these pure protocol operations; importing this module opens no store.
+//! The phantom's side of PhantomChat. What goes over the wire is in the shared
+//! crate `phantomyard-chat-protocol`; importing this module opens no store.
 pub mod blossom_upload;
 pub mod control_link;
-pub mod crypto;
-pub mod envelope;
 pub mod group_control;
 pub mod group_notice;
 pub mod group_requests;
 pub mod ingress;
 pub mod local_tools;
-pub mod media;
 pub mod media_fetch;
 pub mod one_shot;
 pub mod own_handoffs;
@@ -17,17 +14,14 @@ pub mod persona_store;
 #[allow(dead_code)] // called by the R5 daemon phantomchat turn loop
 pub mod reactions;
 pub mod relay_catchup;
-pub mod relay_health;
 pub mod relay_pool;
 pub mod relay_reader;
 pub mod relay_session;
 pub mod transport;
 pub mod working;
 
-#[cfg(test)]
-mod recorded_tests;
-#[cfg(test)]
-mod tests;
+// What the chat app has to do the same way is in a crate both use.
+pub use phantomyard_chat_protocol::{crypto, envelope, media, relay_health};
 
 use std::path::Path;
 

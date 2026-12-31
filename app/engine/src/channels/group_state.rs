@@ -28,20 +28,7 @@ const GROUPS_MAX: usize = 500;
 /// Cap on a group name as stored and as shown (`GROUP_NAME_MAX`).
 const GROUP_NAME_MAX: usize = 80;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum GroupKind {
-    Session,
-    Group,
-}
-
-impl GroupKind {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            GroupKind::Session => "session",
-            GroupKind::Group => "group",
-        }
-    }
-}
+pub use phantomyard_chat_protocol::group_control::GroupKind;
 
 #[derive(Debug, Clone, Default, PartialEq)]
 struct GroupState {

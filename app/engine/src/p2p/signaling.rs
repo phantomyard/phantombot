@@ -8,8 +8,9 @@
 use std::collections::HashSet;
 use std::time::Duration;
 
-use nostr::{nips::nip44, Event, EventBuilder, Filter, Keys, Kind, PublicKey, Tag, Timestamp};
-use serde::{Deserialize, Serialize};
+use nostr::{Event, Filter, Keys, Kind, PublicKey, Timestamp};
+use phantomyard_chat_protocol::p2p_signal;
+pub use phantomyard_chat_protocol::p2p_signal::{decode_signal, Signal, SIGNAL_KIND};
 use tokio::sync::mpsc::{unbounded_channel, UnboundedReceiver, UnboundedSender};
 use tokio::task::JoinSet;
 use tokio::time::timeout;
@@ -18,69 +19,21 @@ use crate::channels::phantomchat::relay_reader::{ReaderTiming, RelayReader, Subs
 use crate::channels::phantomchat::relay_session::{Error, Incoming, RelaySession};
 use crate::log;
 
-/// `NOSTR_KIND_P2P_SIGNAL`.
-pub const SIGNAL_KIND: u16 = 21050;
 /// `SIGNAL_SINCE_WINDOW_SEC`: a relay may briefly hold even an ephemeral event.
 const SIGNAL_SINCE_WINDOW_SEC: u64 = 30;
-/// NIP-78 app data, replaced by the next advert.
-pub const CAPABILITY_KIND: u16 = 30078;
-pub const CAPABILITY_D_TAG: &str = "phantomchat-p2p";
 
 const MAX_SEEN: usize = 4096;
 /// A handshake is a burst of signals; between bursts no socket is kept.
 const SENDER_IDLE: Duration = Duration::from_secs(20);
 
-/// `SignalMessage`, as the PhantomChat app reads and writes it.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(tag = "t", rename_all = "lowercase")]
-pub enum Signal {
-    Offer {
-        sdp: String,
-    },
-    Answer {
-        sdp: String,
-    },
-    #[serde(rename_all = "camelCase")]
-    Candidate {
-        candidate: String,
-        sdp_mid: Option<String>,
-        #[serde(rename = "sdpMLineIndex")]
-        sdp_m_line_index: Option<u16>,
-    },
-    Bye,
-    /// "You offer": sent by the side that never offers itself.
-    Hello,
-}
-
-/// `encodeSignal`.
+/// `encodeSignal`, dated now.
 pub fn encode_signal(keys: &Keys, recipient: &PublicKey, signal: &Signal) -> Option<Event> {
-    let plaintext = serde_json::to_string(signal).ok()?;
-    let version = nip44::Version::V2;
-    let content = nip44::encrypt(keys.secret_key(), recipient, plaintext, version).ok()?;
-    EventBuilder::new(Kind::from(SIGNAL_KIND), content)
-        .tag(Tag::public_key(*recipient))
-        // A nudge to our own key is a no-op, not an error.
-        .allow_self_tagging()
-        .sign_with_keys(keys)
-        .ok()
+    p2p_signal::encode_signal(keys, recipient, signal, Timestamp::now())
 }
 
-/// `decodeSignal`: `None` for anything that is not a signal to us.
-pub fn decode_signal(keys: &Keys, event: &Event) -> Option<Signal> {
-    if event.kind != Kind::from(SIGNAL_KIND) {
-        return None;
-    }
-    let plaintext = nip44::decrypt(keys.secret_key(), &event.pubkey, &event.content).ok()?;
-    serde_json::from_str(&plaintext).ok()
-}
-
-/// `buildCapabilityEvent`. Plaintext on purpose: a contact reads it before the
-/// two share any encrypted channel.
+/// `buildCapabilityEvent`, dated now.
 pub fn capability_event(keys: &Keys) -> Option<Event> {
-    EventBuilder::new(Kind::from(CAPABILITY_KIND), r#"{"webrtc":true}"#)
-        .tag(Tag::identifier(CAPABILITY_D_TAG))
-        .sign_with_keys(keys)
-        .ok()
+    p2p_signal::capability_event(keys, Timestamp::now())
 }
 
 /// `NostrSignaling`: reads signals to us from every relay, and publishes ours to
@@ -213,6 +166,7 @@ async fn publish(
 mod tests {
     use super::*;
     use futures_util::{SinkExt, StreamExt};
+    use nostr::{EventBuilder, Tag};
     use serde_json::{json, Value};
     use tokio::net::TcpListener;
     use tokio_tungstenite::tungstenite::Message;

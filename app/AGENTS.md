@@ -41,3 +41,9 @@ Read the repo-root AGENTS.md first; these rules add to it for `app/`.
 10. **Linux paste reads the clipboard natively.** WebKitGTK's paste event
     carries no files, so api.js asks the shell (`src/clipboard.rs`), which
     offers what it read under random ids. The page never names a path.
+11. **`chat-protocol/` exists once and stays pure.** What a phantom and the chat
+    app must do the same way goes there and nowhere else: encryption, message
+    envelope, group rules, relay conversation (#1283). It never opens a file or
+    socket or reads the clock; times are arguments. Its tests also run in a
+    browser, so a new test module there starts with the `wasm_bindgen_test`
+    import its neighbours have (`guards/tests/engine_rules.rs`).
