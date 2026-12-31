@@ -1,4 +1,4 @@
-name: Promote to Stable
+name: 2. Promote to Stable
 
 # The manual half of the release rings (#432), for BOTH products: a release
 # carries phantombot and Phantomyard Desktop (release.yml), and the app's
@@ -6,9 +6,9 @@ name: Promote to Stable
 # (app/src-tauri/src/update.rs). Moving GitHub's "latest" here therefore
 # ships both at once; there is no separate app promotion.
 #
-# release.yml cuts EVERY merge to main as a prerelease, which GitHub keeps out
-# of `/releases/latest`. That endpoint is what a stable host resolves against
-# (app/engine/src/update/releases.rs), so a merge reaches only hosts running
+# release.yml ("1. Publish Preview") publishes a prerelease, which GitHub keeps
+# out of `/releases/latest`. That endpoint is what a stable host resolves against
+# (app/engine/src/update/releases.rs), so it reaches only hosts running
 # `update_channel = "preview"`. This workflow is the button that ships a build
 # to everyone else.
 #
@@ -27,7 +27,7 @@ name: Promote to Stable
 # If a PROMOTED release turns out bad, promote the previous good tag — GitHub
 # lets `--latest` move backwards, and the same equality gate lets hosts follow.
 #
-# Usage: Actions → "Promote to Stable" → Run workflow. Leave `tag`
+# Usage: Actions → "2. Promote to Stable" → Run workflow. Leave `tag`
 # empty to promote the newest prerelease (the usual case), or name a tag
 # explicitly to promote an older one.
 

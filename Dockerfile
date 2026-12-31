@@ -2,7 +2,7 @@
 #
 # Builds and tests the engine in a container, without a local Rust toolchain.
 # See docker-compose.yml for the commands. Release files are built by
-# .github/workflows/engine-files.yml, not here.
+# .github/workflows/release.yml, not here.
 
 FROM rust:1-bookworm
 RUN rustup component add clippy rustfmt

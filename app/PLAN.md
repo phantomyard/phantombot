@@ -57,7 +57,7 @@ Decided with the principal 2026-12-19.
   the two Linux files 2026-12-25, macOS and Windows 2026-12-26. Each keeps
   the floor of the TypeScript file it replaces, so an old host still starts
   after updating: Linux glibc 2.17 (cargo-zigbuild against the 2.17 stubs;
-  the `legacy-linux` job (`.github/workflows/engine-files.yml`, run by CI and by the release) fails a file that needs a newer `GLIBC_*`
+  the `legacy-linux` job (`.github/workflows/release.yml`) fails a file that needs a newer `GLIBC_*`
   symbol), macOS 13.0 (`minos` no newer than the Bun file's; `legacy-darwin`
   fails a newer one and any dylib outside the four system ones the Bun file
   linked and the engine's own three (Security, CoreFoundation, libiconv)),

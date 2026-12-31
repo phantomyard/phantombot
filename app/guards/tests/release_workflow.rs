@@ -14,7 +14,7 @@
 //! `uses:` is added back.
 //!
 //! Behaviour-change banner (#797): a PR labelled `behaviour-change` must put
-//! a warning banner at the TOP of its release notes. The #785 sandbox broke
+//! a warning banner at the TOP of the release notes. The #785 sandbox broke
 //! existing scheduled tasks and the notes said nothing beyond the PR title.
 //! These tests run the workflow's real shell and jq, so deleting either half
 //! of the wiring turns them red.
@@ -26,8 +26,7 @@
 
 use phantomyard_guards::read;
 use regex::Regex;
-use std::io::Write;
-use std::process::{Command, Stdio};
+use std::process::Command;
 
 fn sha_ref(s: &str) -> bool {
     s.len() == 40
@@ -165,36 +164,74 @@ fn step_run(workflow: &str, name: &str) -> String {
     panic!("step has no run script: {name}");
 }
 
-fn jq(pr_json: &str) -> String {
+/// Runs the workflow's own "What is new" script with a `gh` that answers from
+/// fixtures through the real `jq`. Returns success, and what it printed or put
+/// out.
+fn whats_new(releases: &str, commits: &str, pulls: &[(&str, &str)]) -> (bool, String) {
     let workflow = read(".github/workflows/release.yml");
-    let script = step_run(&workflow, "Resolve originating PR (audit trail only)");
-    let filter = Regex::new(r#"BEHAVIOUR_CHANGE=\$\(echo "\$PR_JSON" \| jq -r '([^']+)'\)"#)
-        .unwrap()
-        .captures(&script)
-        .unwrap_or_else(|| panic!("BEHAVIOUR_CHANGE jq filter not found in:\n{script}"))[1]
-        .to_string();
-    let mut child = Command::new("jq")
-        .args(["-r", &filter])
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .spawn()
-        .expect("spawn jq");
-    child
-        .stdin
-        .as_mut()
-        .expect("jq stdin")
-        .write_all(pr_json.as_bytes())
-        .expect("write jq stdin");
-    let out = child.wait_with_output().expect("jq output");
-    assert!(
-        out.status.success(),
-        "jq failed: {}",
-        String::from_utf8_lossy(&out.stderr)
+    let script = step_run(&workflow, "What is new since the previous release");
+    let dir = tempfile::tempdir().expect("temp dir");
+    let file = |name: &str, text: &str| std::fs::write(dir.path().join(name), text).unwrap();
+    file("releases.json", releases);
+    file("compare.json", commits);
+    for (sha, json) in pulls {
+        file(&format!("pulls-{sha}.json"), json);
+    }
+    // gh api [--paginate] <path> --jq <filter>
+    file(
+        "gh",
+        r#"#!/usr/bin/env bash
+set -euo pipefail
+shift
+[ "$1" = --paginate ] && shift
+case "$1" in
+  */releases*) f=releases.json ;;
+  */compare/v1.1.576...tip*) f=compare.json ;;
+  */commits/*/pulls) f=${1%/pulls}; f=pulls-${f##*/}.json ;;
+  *) echo "unexpected: $1" >&2; exit 1 ;;
+esac
+exec jq -r "$3" "$FIXTURES/$f"
+"#,
     );
-    String::from_utf8_lossy(&out.stdout).trim().to_string()
+    use std::os::unix::fs::PermissionsExt;
+    let gh = dir.path().join("gh");
+    std::fs::set_permissions(gh, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let path = std::env::var("PATH").unwrap_or_default();
+    let output = dir.path().join("output");
+    let out = Command::new("bash")
+        .args(["-e", "-c", &script])
+        .env_clear()
+        .env("PATH", format!("{}:{path}", dir.path().display()))
+        .env("FIXTURES", dir.path())
+        .env("REPO", "phantomyard/phantombot")
+        .env("SERVER_URL", "https://github.com")
+        .env("SHA", "tip")
+        .env("GITHUB_OUTPUT", &output)
+        .env("GITHUB_STEP_SUMMARY", dir.path().join("summary"))
+        .output()
+        .expect("run the what-is-new step");
+    let text = if out.status.success() {
+        std::fs::read_to_string(output).expect("GITHUB_OUTPUT")
+    } else {
+        format!(
+            "{}{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        )
+    };
+    (out.status.success(), text)
 }
 
-fn render_notes(behaviour_change: &str, pr_number: &str) -> String {
+/// Newest commit first, as GitHub sorts them; the highest version is a
+/// prerelease, and neither the draft nor the other product's tag counts.
+const RELEASES: &str = r#"[
+  {"tag_name":"v1.1.99","draft":false},
+  {"tag_name":"v1.1.900","draft":true},
+  {"tag_name":"app-v1.1.901","draft":false},
+  {"tag_name":"v1.1.576","draft":false},
+  {"tag_name":"v1.1.574","draft":false}]"#;
+
+fn render_notes(behaviour_changes: &str) -> String {
     let workflow = read(".github/workflows/release.yml");
     let script = step_run(&workflow, "Write release notes to file");
     let dir = tempfile::tempdir().expect("temp dir");
@@ -205,9 +242,12 @@ fn render_notes(behaviour_change: &str, pr_number: &str) -> String {
         .env_clear()
         .env("PATH", path)
         .env("TAG", "v1.1.999")
-        .env("PR_NUMBER", pr_number)
-        .env("PR_TITLE", "Sandbox scheduled wakes")
-        .env("BEHAVIOUR_CHANGE", behaviour_change)
+        .env("PREVIOUS", "v1.1.576")
+        .env(
+            "CHANGES",
+            "- Sandbox scheduled wakes (#785)\n- Faster (#786)",
+        )
+        .env("BEHAVIOUR_CHANGES", behaviour_changes)
         .env("RUN_NUMBER", "999")
         .env("RUN_ID", "1")
         .env("REPO", "phantomyard/phantombot")
@@ -223,43 +263,141 @@ fn render_notes(behaviour_change: &str, pr_number: &str) -> String {
     std::fs::read_to_string(dir.path().join("release-notes.md")).expect("release-notes.md")
 }
 
+/// The Actions menu is these files, by these names. Nobody should have to
+/// guess what an entry is for: the two buttons are numbered in the order they
+/// are used, and the rest says it runs by itself.
 #[test]
-fn flags_a_pr_carrying_the_behaviour_change_label() {
+fn the_actions_menu_explains_itself() {
+    let dir = phantomyard_guards::repo_root().join(".github/workflows");
+    let mut menu: Vec<(String, String)> = std::fs::read_dir(dir)
+        .unwrap()
+        .map(|e| e.unwrap().file_name().into_string().unwrap())
+        .map(|file| {
+            let text = read(&format!(".github/workflows/{file}"));
+            let name = text.lines().find_map(|l| l.strip_prefix("name: "));
+            let name = name.expect("a workflow without a name").trim_matches('"');
+            (file, name.to_string())
+        })
+        .collect();
+    menu.sort();
+    let menu: Vec<(&str, &str)> = menu.iter().map(|(f, n)| (&**f, &**n)).collect();
     assert_eq!(
-        jq(r#"[{"number":785,"labels":[{"name":"security"},{"name":"behaviour-change"}]}]"#),
-        "true"
+        menu,
+        [
+            ("ci.yml", "Automatic: PR checks"),
+            ("deploy-pages.yml", "Automatic: Docs site"),
+            ("promote.yml", "2. Promote to Stable"),
+            // The path is the version counter; see the file's header.
+            ("release.yml", "1. Publish Preview"),
+        ]
     );
 }
 
 #[test]
-fn does_not_flag_an_unlabelled_pr_or_a_direct_push() {
-    assert_eq!(jq(r#"[{"number":1,"labels":[{"name":"bug"}]}]"#), "false");
-    assert_eq!(jq("[]"), "false");
+fn both_buttons_run_only_when_pressed() {
+    for file in ["release.yml", "promote.yml"] {
+        let text = read(&format!(".github/workflows/{file}"));
+        let on = text.split_once("\non:\n").expect("on:").1;
+        let triggers: Vec<&str> = on
+            .lines()
+            .take_while(|l| l.is_empty() || l.starts_with(' '))
+            .filter(|l| l.starts_with("  ") && !l.starts_with("   "))
+            .collect();
+        assert_eq!(triggers, ["  workflow_dispatch:"], "{file}");
+    }
+}
+
+#[test]
+fn a_preview_is_published_from_main_only() {
+    let script = step_run(
+        &read(".github/workflows/release.yml"),
+        "Only main is published",
+    );
+    for (reference, ok) in [("refs/heads/main", true), ("refs/heads/x", false)] {
+        let status = Command::new("bash")
+            .args(["-e", "-c", &script])
+            .env("REF", reference)
+            .output()
+            .unwrap()
+            .status;
+        assert_eq!(status.success(), ok, "{reference}");
+    }
+}
+
+#[test]
+fn lists_every_pr_since_the_highest_version_and_flags_behaviour_changes() {
+    let (ok, out) = whats_new(
+        RELEASES,
+        r#"{"commits":[
+          {"sha":"a1","commit":{"message":"One (#785)\n\nbody"}},
+          {"sha":"a2","commit":{"message":"One, second commit"}},
+          {"sha":"b1","commit":{"message":"Two (#786)"}},
+          {"sha":"c1","commit":{"message":"Straight to main\n\nbody"}}]}"#,
+        &[
+            (
+                "a1",
+                r#"[{"number":785,"title":"One $(x) `y`","labels":[{"name":"security"},{"name":"behaviour-change"}]}]"#,
+            ),
+            (
+                "a2",
+                r#"[{"number":785,"title":"One $(x) `y`","labels":[{"name":"behaviour-change"}]}]"#,
+            ),
+            (
+                "b1",
+                r#"[{"number":786,"title":"Two","labels":[{"name":"bug"}]}]"#,
+            ),
+            ("c1", "[]"),
+        ],
+    );
+    assert!(ok, "{out}");
+    assert_eq!(
+        out,
+        "previous=v1.1.576\n\
+         changes<<END\n\
+         - One $(x) `y` (#785)\n\
+         - Two (#786)\n\
+         - Straight to main (https://github.com/phantomyard/phantombot/commit/c1)\n\
+         END\n\
+         behaviour_changes<<END\n\
+         - One $(x) `y`: https://github.com/phantomyard/phantombot/pull/785\n\
+         END\n"
+    );
+}
+
+#[test]
+fn stops_when_there_is_nothing_new_or_a_lookup_fails() {
+    let (ok, out) = whats_new(RELEASES, r#"{"commits":[]}"#, &[]);
+    assert!(!ok && out.contains("nothing to publish: v1.1.576"), "{out}");
+
+    // No answer for this commit's PR: its label could be the one that matters.
+    let commits = r#"{"commits":[{"sha":"a1","commit":{"message":"One"}}]}"#;
+    let (ok, out) = whats_new(RELEASES, commits, &[]);
+    assert!(!ok, "{out}");
+
+    let (ok, out) = whats_new("[]", commits, &[]);
+    assert!(!ok && out.contains("no previous release"), "{out}");
 }
 
 #[test]
 fn puts_the_banner_first_linking_the_pr_when_flagged() {
-    let notes = render_notes("true", "785");
+    let link = "- Sandbox scheduled wakes: https://github.com/phantomyard/phantombot/pull/785";
+    let notes = render_notes(link);
     assert!(
         notes.starts_with("## ⚠️ Behaviour change"),
         "notes do not start with the banner:\n{notes}"
     );
-    assert!(
-        notes.contains("Read https://github.com/phantomyard/phantombot/pull/785 before you update")
-    );
-    assert!(notes.contains("Automated release from workflow run #999"));
+    assert!(notes.find(link).unwrap() < notes.find("## New since v1.1.576").unwrap());
 }
 
 #[test]
-fn links_the_commit_when_there_is_no_pr() {
-    assert!(render_notes("true", "").contains(
-        "Read https://github.com/phantomyard/phantombot/commit/abc123 before you update"
-    ));
-}
-
-#[test]
-fn leaves_notes_unchanged_when_not_flagged() {
-    let notes = render_notes("false", "785");
+fn starts_with_what_is_new_when_nothing_is_flagged() {
+    let notes = render_notes("");
     assert!(!notes.contains("Behaviour change"));
-    assert!(notes.starts_with("Automated release from workflow run #999"));
+    assert!(
+        notes.starts_with(
+            "## New since v1.1.576\n\n- Sandbox scheduled wakes (#785)\n- Faster (#786)\n"
+        ),
+        "{notes}"
+    );
+    assert!(notes.contains("phantombot/commit/abc123"));
 }

@@ -116,17 +116,15 @@ Release builds always load https://chat.phantomyard.ai.
 
 The app is built, signed and released together with phantombot, same version.
 
-- `PR checks` (`ci.yml`): for any PR touching `app/`, phantombot code or the
-  pipeline: engine and shell fmt, clippy and tests; unsigned bundles for Linux x64, macOS arm64 + x64 and
-  Windows x64 + arm64 with THIS branch's phantombot inside, each running its
-  packaged command line (`--phantombot-probe`). The installers are on the run's
-  artifacts.
-- `Release` (`release.yml`, every runtime merge to main): one prerelease
-  `v1.1.<run>` with the phantombot binaries, Developer ID signed + notarized
-  DMGs, eSigner-signed Windows installers, the Linux .deb + AppImage,
-  minisign-signed update files, `phantomyard-update.json` and `SHA256SUMS`.
-  The embedded engine is compiled from that same commit.
-- `Promote to Stable` (`promote.yml`): makes a release Latest, which is the
+- `Automatic: PR checks` (`ci.yml`): for any PR touching `app/`, phantombot code
+  or the pipeline: engine unit tests, fmt, and the desktop app's own clippy and
+  tests, on Linux. It builds no installers.
+- `1. Publish Preview` (`release.yml`, only when someone starts it): one
+  prerelease `v1.1.<run>` of everything on main, with the phantombot binaries,
+  Developer ID signed + notarized DMGs, eSigner-signed Windows installers, the
+  Linux .deb + AppImage, minisign-signed update files, `phantomyard-update.json`
+  and `SHA256SUMS`. The embedded engine is compiled from that same commit.
+- `2. Promote to Stable` (`promote.yml`): makes a release Latest, which is the
   app's stable feed too; nothing is rebuilt.
 - Canonical rules: [release-and-install.md](../docs/contributing/invariants/release-and-install.md#desktop-app-releases-app),
   invariants 94 and 95.

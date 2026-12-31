@@ -4,26 +4,26 @@ Part of the phantombot contributor guide: the release pipeline and rings, versio
 
 ## Release pipeline
 
-Every runtime-affecting merge to `main` auto-releases `v1.1.<RUN_NUMBER>` as a
-**prerelease**. Docs-only merges run a lightweight classifier and no build or
-release job. The workflow at `.github/workflows/release.yml`:
+Merging to `main` publishes nothing. `1. Publish Preview`
+(`.github/workflows/release.yml`) publishes everything that is on `main` as one
+**prerelease** `v1.1.<RUN_NUMBER>`:
 
-1. Triggers on `push: main` (branch protection means a push IS a merge), then a
-   lightweight fail-safe classifier skips the release job for a narrow
-   denylist of docs/website surfaces. It checks old and new names for renames
-   and defaults to releasing if GitHub's file listing fails. NOT
-   `pull_request: closed` — a fork-merged PR runs that with a read-only token and
-   `gh release create` 403s.
-2. Checks out `github.sha` (the merge commit), so the tag pins to exactly the
-   code that merged.
+1. Runs only when someone starts it (`workflow_dispatch`): the button on the
+   Actions page, or `gh workflow run release.yml --ref main`. No step waits for
+   a person, so it can run unattended: watch the run, and
+   `gh run rerun <id> --failed` a job that failed on something temporary (the
+   version stays the same). It refuses any ref but `main`, and runs one at a
+   time.
+2. Checks out the tip of `main` at the start, so the tag pins to exactly that
+   code, and lists the PRs merged since the previous release. With nothing new
+   it stops.
 3. Tests the engine and the editor extensions as gates.
 4. `sed -i "s/0.1.0-dev/1.1.${RUN_NUMBER}/" app/engine/src/version.rs` (replaces
    only the literal placeholder, preserves the doc comment block).
 5. Regenerates + version-stamps the embedded VS Code extension.
 6. Builds the six engine-only `phantombot-<tag>-<target>` files (linux, darwin,
-   windows; x64 and arm64) through `.github/workflows/engine-files.yml`, each on
-   its own OS and arch, and runs each one before it ships. CI calls the same
-   workflow on every `rust` push, so a release ships what CI proves.
+   windows; x64 and arm64) in the `legacy-*` jobs, each on its own OS and arch,
+   and runs each one before it ships.
 7. Computes `SHA256SUMS`.
 8. `gh release create v1.1.<RUN_NUMBER> --prerelease --target <sha> …`.
 
@@ -31,8 +31,8 @@ release job. The workflow at `.github/workflows/release.yml`:
 `/releases/latest` excludes prereleases, and that is what a `stable` host
 resolves (`app/engine/src/update/releases.rs`); a host with `update_channel = "preview"`
 resolves the `/releases` LIST instead and takes its newest non-draft entry. So a
-merge reaches only the preview ring until a human runs the
-`.github/workflows/promote.yml` workflow_dispatch, which flips
+Preview reaches only the preview ring until a human runs
+`2. Promote to Stable` (`.github/workflows/promote.yml`), which flips
 `--prerelease=false --latest` on an **existing** release.
 
 Four things here look like tidy-up candidates and are not:
@@ -58,20 +58,20 @@ all resolve through the host's configured ring, and `phantombot doctor` reports
 it — a bug report that does not say which ring it came from is uninterpretable
 once `latest` stops meaning "newest build".
 
-**Behaviour-change label (#797).** Release notes are generated from the
-originating PR, so on their own they say no more than its title. When a PR
+**Behaviour-change label (#797).** Release notes list the PRs since the previous
+release, so on their own they say no more than their titles. When a PR
 changes what an existing, working setup does after `phantombot update` (a
 default flips, something that used to work is now refused, a task or config
 needs migrating), add the `behaviour-change` label **before merging**. The
-release job reads the PR's labels and puts a `⚠️ Behaviour change` banner at the
-top of the notes, linking the PR, so the PR description must explain what
+release job reads the labels of every PR it lists and puts a
+`⚠️ Behaviour change` banner at the top of the notes, linking those PRs, so the PR description must explain what
 changes and what to do about it. The banner stays when the release is promoted,
 because promotion never touches the notes. `app/guards/tests/release_workflow.rs`
 runs the workflow's real step to pin this.
 
 **Versioning is intentionally not semver.** `1.1.<RUN_NUMBER>` — patch is the
 release workflow's monotonic run number, not semantic impact and not the PR
-number (PR numbers can regress; the PR is recorded in the release title/notes).
+number (PR numbers can regress; the PRs are recorded in the release notes).
 Don't bolt semver-aware logic on (`phantombot update --major-only` etc.); the
 version string can't carry that information.
 
@@ -80,22 +80,26 @@ version string can't carry that information.
 Phantomyard Desktop lives in `app/` and ships **in the same release as
 phantombot**: one pipeline, one version, one release.
 
-- **Workflows.** Five, by display name: `PR checks` (`ci.yml`), `Release`
-  (`release.yml`), `Promote to Stable` (`promote.yml`), `Security sandbox`
-  and `Docs site` (`deploy-pages.yml`). `release.yml`'s file path never
-  changes: `run_number` is keyed to it and is the version.
+- **Workflows.** The Actions menu explains itself: two buttons, numbered in the
+  order they are used, `1. Publish Preview` (`release.yml`) and
+  `2. Promote to Stable` (`promote.yml`), and two that nobody starts,
+  `Automatic: PR checks` (`ci.yml`) and `Automatic: Docs site`
+  (`deploy-pages.yml`). GitHub adds its own `CodeQL`. Adding or renaming one
+  means editing the list in `app/guards/tests/release_workflow.rs`. A workflow
+  tried out on a branch stays in the menu until its runs are deleted, so delete
+  them with the branch. `release.yml`'s file path never changes: `run_number` is
+  keyed to it and is the version.
 - **PR checks.** The classifier has two classes: `runtime` (not docs, not
-  `app/`) runs the phantombot suites; `app` (`app/` code, any runtime change,
-  or a pipeline change) runs the desktop jobs. The app embeds phantombot
-  compiled from the branch, so an engine PR
-  gets its own unsigned installers. No PR job sees a secret.
-- **Release.** Every runtime merge to main (now including `app/` code) builds
-  the phantombot binaries, then the desktop bundles from the same stamped
-  source, then signs and publishes ONE prerelease `v1.1.<run>` holding
-  `phantombot-<tag>-*`, `phantomyard-<tag>-*`, `phantomyard-update.json` and
-  one `SHA256SUMS`. Engine resolvers, `install.sh` and `install.ps1` pick their
-  file by exact name, so the desktop files beside them are inert to them. The
-  release is created only after every file exists.
+  `app/`) and `app` (`app/` code, any runtime change, or a pipeline change).
+  `app` runs the engine unit tests and the desktop app's clippy and tests, both
+  in the required `test` job: a merge does not build the app, so a mistake there
+  has to show on the PR. No PR job sees a secret.
+- **Release.** A run builds the phantombot binaries and the desktop bundles from
+  the same stamped source, then signs and publishes ONE prerelease `v1.1.<run>`
+  holding `phantombot-<tag>-*`, `phantomyard-<tag>-*`, `phantomyard-update.json`
+  and one `SHA256SUMS`. Engine resolvers, `install.sh` and `install.ps1` pick
+  their file by exact name, so the desktop files beside them are inert to them.
+  The release is created only after every file exists.
 - **Signing environment.** The macOS jobs and `publish` run in the
   `release-signing` environment (restricted to `main`): `APPLE_CSC_LINK`
   (base64 .p12), `APPLE_CSC_KEY_PASSWORD`, `APPLE_ID`,
@@ -199,7 +203,7 @@ Tests: `app/engine/src/update/releases.rs` ("shared feed with app-v* releases" a
 <a id="inv-95"></a>
 ### 95. A signed Windows installer passes only on full cryptographic verification plus an exact signer CN — never on the CN alone.
 
-`osslsigncode verify … || true` followed by `grep "CN=<signer>"` accepts a file whose PKCS#7 signature is corrupt: the certificate, and so its CN, is still printed (PR #843 review reproduced it with a one-byte flip of the RSA signature). `app/scripts/verify-authenticode.sh` fails on any non-zero `osslsigncode` exit (verified against the system roots for the signer and the timestamp authority), requires `Signature verification: ok`, and matches the LEAF signer's CN exactly. `app/scripts/verify-authenticode.test.sh` (run by `PR checks`, job `release-guards`) signs a real PE with a throwaway CA and proves it accepts the good file and rejects unsigned, corrupt-signature, tampered-body, wrong-signer, lookalike-CN and untrusted-root files. `release.yml` runs it on all four signed `.exe` files, phantombot and Phantomyard alike.
+`osslsigncode verify … || true` followed by `grep "CN=<signer>"` accepts a file whose PKCS#7 signature is corrupt: the certificate, and so its CN, is still printed (PR #843 review reproduced it with a one-byte flip of the RSA signature). `app/scripts/verify-authenticode.sh` fails on any non-zero `osslsigncode` exit (verified against the system roots for the signer and the timestamp authority), requires `Signature verification: ok`, and matches the LEAF signer's CN exactly. `app/scripts/verify-authenticode.test.sh` (`ci.yml`, job `release-guards`) signs a real PE with a throwaway CA and proves it accepts the good file and rejects unsigned, corrupt-signature, tampered-body, wrong-signer, lookalike-CN and untrusted-root files. `release.yml` runs it on all four signed `.exe` files, phantombot and Phantomyard alike.
 
 <a id="inv-107"></a>
 ### 107. Every Desktop install adds the `phantombot` command, and never takes the name from a phantombot that is already there.
