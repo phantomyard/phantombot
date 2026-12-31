@@ -809,6 +809,28 @@ fn rel_040_a_flood_from_a_stranger_pushes_out_no_group_message() {
     assert_eq!(world.sql(ben, is_here, &[&kept]).len(), 1);
 }
 
+/// It is not thrown away with what strangers send once its date can be true.
+#[test]
+fn rel_040_a_group_message_dated_ahead_is_kept_like_the_others_later() {
+    let mut world = World::new();
+    let ben = world.device("ben");
+    world.clock_is_off(ben, -4 * 24 * HOUR as i64);
+    world.wait(1_000);
+    let group = from_group("Hello", world.now());
+    world.publish(0, group);
+    world.settle();
+    let spare = |world: &mut World| {
+        world.sql(ben, "SELECT spare FROM unread", &[])[0]
+            .integer(0)
+            .ok()
+    };
+    assert_eq!(spare(&mut world), Some(1));
+    world.clock_is_off(ben, 0);
+    world.restart(ben);
+    world.settle();
+    assert_eq!(spare(&mut world), Some(0));
+}
+
 /// Then what no key opens goes first, and after that the oldest.
 #[test]
 fn rel_040_what_cannot_be_read_yet_has_a_limit() {
@@ -980,6 +1002,24 @@ fn sec_022_a_blurred_date_is_not_lost_while_the_live_feed_is_away() {
     world.wait(HOUR);
     assert_eq!(world.shown(ben, "anna"), ["Hello", "Hello again"]);
     assert_eq!(world.relays[0].attempts.len(), 1);
+}
+
+/// Then the feed is asked for again at once, and not after a while.
+#[test]
+fn sec_022_a_blurred_date_is_not_lost_when_a_sign_in_brings_the_live_feed_back() {
+    let mut world = World::new();
+    let ben = world.device("ben");
+    world.open(ben, "anna");
+    world.wait(2 * HOUR);
+    world.end_feeds(0);
+    world.wait(1_000);
+    let event = blurred(&world, "Hello", 86_400);
+    world.publish(0, event);
+    let newer = from_group("newer", world.now());
+    world.publish(0, newer);
+    world.asks_for_sign_in(0);
+    world.wait(HOUR);
+    assert_eq!(world.shown(ben, "anna"), ["Hello"]);
 }
 
 /// The questions go back two days once an hour and no more.

@@ -492,8 +492,8 @@ impl Relays {
     }
 
     /// Notices that the last connection has gone, whatever ended it. No new one can
-    /// have been made in between.
-    pub(crate) fn count_losses(&mut self) {
+    /// have been made in between: that only happens just before this is asked.
+    fn count_losses(&mut self) {
         let connected = self.is_connected();
         if std::mem::replace(&mut self.was_connected, connected) && !connected {
             self.losses += 1;
@@ -767,9 +767,8 @@ impl Relays {
             Heard::Incoming(Incoming::Eose(subscription)) => (subscription, None, false),
             Heard::Incoming(Incoming::Closed(subscription)) => (subscription, None, true),
             Heard::SignedIn => {
-                // The feed was asked for again already. On a new connection the first
-                // look comes after it.
-                relay.gap |= relay.feed_at.take().is_some() && relay.looked;
+                // The feed was asked for again already.
+                relay.gap |= relay.feed_at.take().is_some();
                 return news;
             }
             _ => return news,

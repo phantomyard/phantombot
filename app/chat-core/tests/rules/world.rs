@@ -394,6 +394,16 @@ impl World {
         }
     }
 
+    /// From now on it wants to know who is connected.
+    pub fn asks_for_sign_in(&mut self, relay: usize) {
+        self.relays[relay].asks_sign_in = true;
+        let devices: Vec<usize> = self.relays[relay].connections.keys().copied().collect();
+        for device in devices {
+            let text = json!(["AUTH", "prove it"]).to_string();
+            self.post(relay, device, What::Text(text));
+        }
+    }
+
     fn connect(&mut self, relay: usize, device: usize) {
         let now = self.now;
         let it = &mut self.relays[relay];
