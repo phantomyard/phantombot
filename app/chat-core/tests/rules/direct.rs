@@ -98,6 +98,36 @@ fn msg_030_a_late_yes_from_a_relay_takes_no_tick_away() {
     assert!(world.sql(anna, "SELECT 1 FROM outgoing", &[]).is_empty());
 }
 
+/// In the time between a yes and the moment it can be saved.
+#[test]
+fn msg_030_a_yes_that_is_saved_later_changes_nothing_newer() {
+    let mut world = World::new();
+    let anna = world.device("anna");
+    world.settle();
+    world.relays[0].delay_ms = 1_000;
+    let yes_but_not_saved = |world: &mut World| {
+        world.send(anna, "ben", "Hello");
+        world.settle();
+        world.store_fails(anna, 4);
+        world.wait(1_000);
+        assert_eq!(world.fails_left(anna), 0);
+        world.changes(anna);
+    };
+    yes_but_not_saved(&mut world);
+    world.sql(anna, "UPDATE message SET state = 3", &[]);
+    world.wait(3_600_000);
+    assert_eq!(world.changes(anna), []);
+    let state = &world.sql(anna, "SELECT state FROM message", &[])[0];
+    assert_eq!(state.integer(0), Ok(3));
+
+    yes_but_not_saved(&mut world);
+    delete_chat(&mut world, anna, "ben");
+    world.wait(3_600_000);
+    assert_eq!(world.changes(anna), []);
+    assert!(world.sql(anna, "SELECT 1 FROM message", &[]).is_empty());
+    assert!(world.sql(anna, "SELECT 1 FROM outgoing", &[]).is_empty());
+}
+
 #[test]
 fn msg_041_a_message_that_was_not_saved_comes_again() {
     let mut world = World::new();

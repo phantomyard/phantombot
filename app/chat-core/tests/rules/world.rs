@@ -288,6 +288,10 @@ impl World {
         self.devices[device].store_fails = times;
     }
 
+    pub fn fails_left(&self, device: usize) -> usize {
+        self.devices[device].store_fails
+    }
+
     pub fn relay_goes_away(&mut self, relay: usize) {
         self.relays[relay].away = true;
         self.mail.retain(|_, mail| mail.relay != relay);
@@ -385,8 +389,7 @@ impl World {
         panic!("this never comes to rest");
     }
 
-    /// The next thing that happens without time passing, if there is one.
-    pub fn step(&mut self) -> bool {
+    fn step(&mut self) -> bool {
         for device in 0..self.devices.len() {
             let running = &mut self.devices[device];
             if running.store_is_stuck {

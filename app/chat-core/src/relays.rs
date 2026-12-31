@@ -16,13 +16,19 @@ use crate::Outside;
 /// How many envelopes are made in one go, so that a person who types does not
 /// notice. One took a millisecond on the server this was measured on; a phone may
 /// need more.
-const AT_ONCE: usize = 10;
-/// The wait after a first attempt that no relay confirmed. It doubles each time,
+pub(crate) const AT_ONCE: usize = 10;
+/// The wait after a first attempt that no relay confirmed, or a first write that
+/// failed. It doubles each time,
 /// up to 64 times as long.
 const AGAIN_MS: u64 = 10_000;
 /// How many envelopes of one packet are remembered for a late yes. At the longest
 /// wait that is more than an hour.
 const REMEMBERED: usize = 8;
+
+/// The wait after so many earlier attempts.
+pub(crate) fn wait_ms(attempts: u32) -> u64 {
+    AGAIN_MS << attempts.min(6)
+}
 
 /// An event for one reader that no relay has confirmed yet.
 #[derive(Clone)]
@@ -98,8 +104,8 @@ struct Unanswered {
 #[derive(Default)]
 pub(crate) struct News {
     pub(crate) event: Option<Box<Event>>,
-    /// What this relay has now, by number.
-    pub(crate) confirmed: Vec<(u64, Packet)>,
+    /// What this relay has now. It is never sent again.
+    pub(crate) confirmed: Vec<Packet>,
 }
 
 pub(crate) struct Relays {
@@ -146,13 +152,6 @@ impl Relays {
         }
     }
 
-    /// Takes back a confirmed packet that could not be removed from the store. Its
-    /// next attempt settles it, and comes when it would have come anyway: a store
-    /// that keeps failing is not asked more often than that.
-    pub(crate) fn take_back(&mut self, number: u64, packet: Packet) {
-        self.packets.insert(number, packet);
-    }
-
     pub(crate) fn connected(&mut self, url: &str, out: &mut Outside) {
         let Some(relay) = self.relays.get_mut(url) else {
             return;
@@ -196,7 +195,7 @@ impl Relays {
         }
         let due = self.packets.iter_mut().filter(|(_, p)| p.next_at <= now);
         for (number, packet) in due.take(AT_ONCE) {
-            packet.next_at = now + (AGAIN_MS << packet.attempts.min(6));
+            packet.next_at = now + wait_ms(packet.attempts);
             packet.attempts += 1;
             let made = envelope(&mut out.random, &packet.event, keys, &packet.reader, now);
             // `send` made one before the message was saved, so this one works too.
@@ -256,10 +255,8 @@ impl Relays {
             }
             !yes
         });
-        for number in arrived {
-            let packet = self.packets.remove(&number);
-            news.confirmed.extend(packet.map(|packet| (number, packet)));
-        }
+        let arrived = arrived.iter().filter_map(|n| self.packets.remove(n));
+        news.confirmed.extend(arrived);
         if let Heard::Incoming(Incoming::Event { event, .. }) = heard {
             news.event = Some(event);
         }

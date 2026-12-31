@@ -1,5 +1,5 @@
 //! How the core runs: the store, the relays and the clock around it.
-use phantomyard_chat_core::{Change, Command, Input, State};
+use phantomyard_chat_core::{Change, Command, Input, Message, State};
 use serde_json::{json, Value};
 
 use crate::world::{id, World};
@@ -356,47 +356,53 @@ fn a_silent_relay_does_not_fill_the_memory_with_ids() {
     assert_eq!(state(&world, anna), State::Sent);
 }
 
-/// The other person's copy, then also the one for the own devices.
+/// What a relay has said once needs no relay any more.
 #[test]
-fn msg_030_a_tick_that_could_not_be_saved_comes_with_the_next_attempt() {
-    for times in 1..=4 {
+fn msg_030_a_yes_is_not_lost_when_it_cannot_be_saved() {
+    for (messages, times, goes_away) in [
+        (1, 1, true),
+        (1, 2, true),
+        (1, 7, true),
+        (1, 7, false),
+        (30, 1, true),
+        (30, 200, true),
+    ] {
         let mut world = World::new();
+        world.relays[0].silent = true;
         let anna = world.device("anna");
+        for _ in 0..messages {
+            world.send(anna, "ben", "Hello");
+        }
         world.settle();
-        world.relays[0].delay_ms = 1_000;
-        world.send(anna, "ben", "Hello");
-        world.settle();
+        let first = given(&world, anna, 0);
+        assert_eq!(first.len(), 2 * messages);
         world.store_fails(anna, times);
-        world.wait(1_000);
-        assert_eq!(state(&world, anna), State::Sending);
-        world.wait(10_000);
-        assert_eq!(state(&world, anna), State::Sent);
+        say_yes(&mut world, anna, 0, &first);
+        let sending = |m: &&Message| m.state == Some(State::Sending);
+        assert!(world.messages(anna, "ben").iter().any(sending));
+        if goes_away {
+            world.relay_goes_away(0);
+        }
+        world.wait(3_600_000);
+        assert!(!world.messages(anna, "ben").iter().any(sending));
         assert_eq!(count(&mut world, anna, "SELECT count(*) FROM outgoing"), 0);
+        assert_eq!(given(&world, anna, 0), first);
     }
 }
 
 #[test]
 fn msg_030_a_store_that_keeps_failing_causes_no_rush() {
     let mut world = World::new();
+    world.relays[0].silent = true;
     let anna = world.device("anna");
-    world.settle();
     world.send(anna, "ben", "Hello");
-    // The message itself is saved, nothing after it.
-    while world
-        .ran
-        .last()
-        .is_none_or(|last| !last.sql.contains("INTO outgoing"))
-    {
-        world.step();
-    }
-    world.store_fails(anna, usize::MAX);
+    world.settle();
+    let first = given(&world, anna, 0);
+    world.store_fails(anna, 1_000);
+    say_yes(&mut world, anna, 0, &first);
     world.wait(3_600_000);
-    // As with a relay that refuses: 11 attempts in an hour, for two readers.
-    assert_eq!(given(&world, anna, 0).len(), 22);
-    world.store_fails(anna, 0);
-    world.wait(640_000);
-    assert_eq!(state(&world, anna), State::Sent);
-    assert_eq!(count(&mut world, anna, "SELECT count(*) FROM outgoing"), 0);
+    // After 10, 20, 40, 80, 160, 320 and then 640 seconds, for two readers.
+    assert_eq!(world.fails_left(anna), 1_000 - 2 * 11);
 }
 
 /// Until long texts are split (MSG-006), an envelope cannot hold this one.

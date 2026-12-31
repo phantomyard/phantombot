@@ -101,6 +101,19 @@ pub enum Change {
 enum After {
     Start,
     Message(messages::After),
+    Kept(Write),
+}
+
+/// A write of something that nobody will tell us again. It is repeated until the
+/// store has done it.
+struct Write {
+    /// What it is about: a later write with the same name takes its place.
+    name: String,
+    batch: Vec<Statement>,
+    /// To show when it is done, if the first statement returned a row.
+    change: Change,
+    attempts: u32,
+    next_at: u64,
 }
 
 pub struct Core {
@@ -109,6 +122,8 @@ pub struct Core {
     /// When the last own message was written: the next one is later.
     last_written: u64,
     waiting: BTreeMap<u64, After>,
+    /// Writes that failed, by name.
+    failed: BTreeMap<String, Write>,
     tickets: u64,
     started: bool,
     /// What came in before the store was read.
@@ -125,6 +140,7 @@ impl Core {
             keys,
             last_written: 0,
             waiting: BTreeMap::new(),
+            failed: BTreeMap::new(),
             tickets: 0,
             started: false,
             early: Vec::new(),
@@ -140,6 +156,7 @@ impl Core {
             Input::Stored { ticket, answer } => match self.waiting.remove(&ticket) {
                 Some(After::Start) => self.read(answer, out),
                 Some(After::Message(after)) => self.message_stored(after, answer, out),
+                Some(After::Kept(write)) => self.written(write, answer, out),
                 None => {}
             },
             input if !self.started => self.early.push(input),
@@ -149,14 +166,17 @@ impl Core {
             Input::Disconnected { relay } => self.relays.disconnected(&relay),
             Input::Heard { relay, text } => {
                 let heard = self.relays.heard(&relay, &text, out);
-                for (number, packet) in heard.confirmed {
-                    self.confirmed(number, packet, out);
+                for packet in heard.confirmed {
+                    self.confirmed(&packet, out);
                 }
                 if let Some(event) = heard.event {
                     self.envelope(event, out);
                 }
             }
-            Input::Wake => self.relays.wake(&self.keys, out),
+            Input::Wake => {
+                self.write_again(out);
+                self.relays.wake(&self.keys, out);
+            }
         }
         std::mem::take(&mut self.changes)
     }
@@ -164,13 +184,49 @@ impl Core {
     /// When to call with [`Input::Wake`]. Ask again after every input. A time that
     /// has passed means "as soon as nothing else is waiting".
     pub fn next_wake(&self) -> Option<u64> {
-        self.relays.next_wake()
+        let writes = self.failed.values().map(|write| write.next_at);
+        writes.chain(self.relays.next_wake()).min()
     }
 
     fn submit(&mut self, batch: Vec<Statement>, after: After, out: &mut Outside) {
         self.tickets += 1;
         self.waiting.insert(self.tickets, after);
         out.store.submit(self.tickets, batch);
+    }
+
+    /// Submits a batch that must not get lost when the store fails.
+    fn keep(&mut self, name: String, batch: Vec<Statement>, change: Change, out: &mut Outside) {
+        let write = Write {
+            name,
+            batch: batch.clone(),
+            change,
+            attempts: 0,
+            next_at: 0,
+        };
+        self.submit(batch, After::Kept(write), out);
+    }
+
+    fn written(&mut self, mut write: Write, answer: Answer, out: &mut Outside) {
+        match answer {
+            Ok(rows) if rows[0].is_empty() => {}
+            Ok(_) => self.changes.push(write.change),
+            Err(_) => {
+                write.next_at = out.clock.now_ms() + relays::wait_ms(write.attempts);
+                write.attempts += 1;
+                self.failed.insert(write.name.clone(), write);
+            }
+        }
+    }
+
+    fn write_again(&mut self, out: &mut Outside) {
+        let now = out.clock.now_ms();
+        let due = self.failed.values().filter(|write| write.next_at <= now);
+        let names = due.take(relays::AT_ONCE).map(|write| write.name.clone());
+        for name in names.collect::<Vec<_>>() {
+            if let Some(write) = self.failed.remove(&name) {
+                self.submit(write.batch.clone(), After::Kept(write), out);
+            }
+        }
     }
 
     fn start(&mut self, out: &mut Outside) {

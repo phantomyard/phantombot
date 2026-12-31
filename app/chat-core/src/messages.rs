@@ -52,10 +52,6 @@ pub(crate) enum After {
     /// Was this envelope handled before?
     LookedUp(Box<Event>),
     Received(Message),
-    Confirmed {
-        number: u64,
-        packet: relays::Packet,
-    },
     History {
         chat: String,
     },
@@ -254,15 +250,19 @@ impl Core {
 
     /// A relay has the packet for this reader. The copy for the own devices sets no
     /// tick.
-    pub(crate) fn confirmed(&mut self, number: u64, packet: relays::Packet, out: &mut Outside) {
+    pub(crate) fn confirmed(&mut self, packet: &relays::Packet, out: &mut Outside) {
+        let id = packet.event.id.clone();
         let mut batch = vec![packet.remove()];
         if packet.reader != self.keys.public_key() {
-            batch.push(Statement::new(
+            let sent = Statement::new(
                 "UPDATE message SET state = ?2 WHERE id = ?1 AND state < ?2 RETURNING 1",
-                [(&*packet.event.id).into(), (State::Sent as i64).into()],
-            ));
+                [(&*id).into(), (State::Sent as i64).into()],
+            );
+            batch.insert(0, sent);
         }
-        self.submit(batch, After::Confirmed { number, packet }.into(), out);
+        let name = format!("{id} {}", packet.reader);
+        let state = State::Sent;
+        self.keep(name, batch, Change::State { id, state }, out);
     }
 
     pub(crate) fn message_stored(&mut self, after: After, answer: Answer, out: &mut Outside) {
@@ -277,16 +277,6 @@ impl Core {
             (After::LookedUp(event), _) => self.open(&event, out),
             (After::Received(message), Ok(rows)) if !rows[0].is_empty() => {
                 self.changes.push(Change::Message(message));
-            }
-            // No row: it was further already, or this was the copy for the own devices.
-            (After::Confirmed { packet, .. }, Ok(rows)) => {
-                if rows.get(1).is_some_and(|row| !row.is_empty()) {
-                    let (id, state) = (packet.event.id, State::Sent);
-                    self.changes.push(Change::State { id, state });
-                }
-            }
-            (After::Confirmed { number, packet }, Err(_)) => {
-                self.relays.take_back(number, packet);
             }
             // Known, or not saved: then it is not marked as handled either, and
             // comes in again with the next connection.
