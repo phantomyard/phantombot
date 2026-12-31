@@ -213,7 +213,7 @@ The order is by the time of writing, to the millisecond, and is the same on ever
 - Sources: C1254190, F:c0046153, F:eef9f130, F:cfd24d69, R:agents-9, R:virtual-mtproto-middleware-rules-9, T:e2e/e2e-back-and-forth, T:e2e/e2e-stress-1to1, T:fuzz/invariants/bubbles, D:VERIFICATION_2B2A, T:slicedArray
 
 ### MSG-061 The time shown is the real time of sending
-The date in the envelope is not blurred. Messages can be fetched by time because of that.
+The date in the envelope is not blurred. Messages can be fetched by time because of that. A message that waited gets the date of the attempt on its envelope; the time shown stays that of writing.
 - Bug: a standard privacy trick put the date up to two days back, so new messages fell outside the search and were missed.
 - Test: compare the date inside and outside for 100 messages: at most a second apart.
 - Sources: P11
