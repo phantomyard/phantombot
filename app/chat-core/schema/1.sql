@@ -58,7 +58,10 @@ CREATE TABLE deleted (
   PRIMARY KEY (what, id)
 ) STRICT, WITHOUT ROWID;
 
--- Apart from the chat, because it can arrive before the chat does.
+-- Apart from the chat, because it can arrive before the chat does. `chat` is the
+-- chat's own id, the same as chat.id and message.chat. The read-state record has
+-- other keys ("low:high", "group:<id>"): part 5 converts them where it reads and
+-- writes that record.
 CREATE TABLE read_position (
   chat TEXT PRIMARY KEY,
   position INTEGER NOT NULL, -- the furthest on any device

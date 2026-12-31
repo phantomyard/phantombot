@@ -58,7 +58,7 @@ relay, so a field we do not know survives, and a deleted one stays as a deleted 
 | `chat` | DEL-008, DEL-009, SYN-001, SYN-002, LST-032, LST-043 |
 | `message` | MSG-002, MSG-004, MSG-031, MSG-060 to MSG-062, MSG-070, MSG-071, MSG-080, MSG-100, MSG-101, FIL-015, SRC-005 |
 | `deleted` | DEL-001 to DEL-005, DEL-010, DEL-029, DEL-041, DEL-080, DEL-082 |
-| `read_position` | MSG-081, MSG-084, MSG-086, SYN-020 |
+| `read_position` | MSG-081, MSG-084, MSG-086, SYN-020. `chat` is the chat's own id, as in `chat.id` and `message.chat`; part 5 converts the keys of the read-state record where it reads and writes it |
 | `catalog` | SYN-010 to SYN-012, SYN-050, SYN-052, LST-001, LST-010 |
 | `outgoing` | MSG-020, MSG-021, GRP-019, DEL-044 |
 | `handled` | MSG-041 to MSG-043, SYN-030 |
