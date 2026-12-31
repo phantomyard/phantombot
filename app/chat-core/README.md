@@ -50,7 +50,9 @@ envelope, and gets a new one at every attempt (MSG-021).
     This also opens everything in `unread` again, so what a new contact wrote earlier comes in without a restart.
   - Group and control messages wait in `unread` until part 4 can read them; then the next start brings them. When
     something else than a contact makes more readable, such as an invitation to a group, set `Core::again` to `Some(0)`.
-  - What `is_admitted` refuses is refused for good. Something that may be allowed later belongs in `Core::unread`.
+  - What `is_admitted` refuses waits in `unread` too, as `spare`. Something that is refused for good belongs in `handled`.
+  - Anybody can also write an envelope that our key opens. When part 4 knows who may write, those of strangers
+    must be `spare` as well, or go into `handled`: now a flood of them can push out older group messages.
   - Deleting is one row in `deleted`, plus removing the message itself. Triggers clear ticks, edits, reactions and what
     still waits in `outgoing`. `Relays` has a copy of what waits, so a delete must take it out there too, with `Relays::withdraw`:
     after that no relay gets it again, also not after a late sign-in.
@@ -93,7 +95,9 @@ how far back it came, so a stop halfway costs one page.
 That is not enough for the apps that put a date of up to two days back on the envelope (SEC-022): what
 came in while we were away can have a date before any such moment. So a *wide* look starts 50 hours before
 it: at every start of the app, and after an interruption, but not more than once an hour. The live feed has no
-start date and brings such envelopes at once.
+start date and brings such envelopes at once. So an interruption is every time without the feed: a new connection, and a
+relay that ends only the feed. It counts from the moment the feed is back. After it, the wide look may come up to an
+hour later, which is why it goes back two hours more than two days.
 
 What it costs, with about 2.5 KB for an envelope (measured on the recordings), per relay:
 
@@ -116,12 +120,20 @@ the look, so the moment is only written while nothing at all is in hand.
 |---|---|
 | no key fits: perhaps from someone who becomes a contact later | the whole envelope goes into `unread` |
 | a group or control message, or a form we do not know | the same |
-| wrong signature, damaged, or dated too far ahead (MSG-043, MSG-045) | into `handled`: dropped for good |
+| dated more than three days ahead (MSG-045): this clock may be wrong | the same. It is read at the first start after the date is less far away |
+| wrong signature, or damaged (MSG-043) | into `handled`: dropped for good |
 | the store fails, also while it looks for the message of a tick | not "unreadable": it is repeated until it works, and the look waits for it |
 
-`unread` holds up no look and has no limit. It has the envelope and not only its id, so nothing has to be fetched
+`unread` holds up no look. It has the envelope and not only its id, so nothing has to be fetched
 again and the relay may have forgotten it. That takes about 2.5 KB each. It is opened again, ten at a time while
 nothing else is in hand, at every start and after every `Core::read_people`. What can be read then leaves the table by a trigger.
+
+**The limit.** `unread` has at most 64 MB: about 25,000 group messages, or four months with 200 a day. What no key opens and
+what is dated ahead is `spare`, because anybody can send that. It has at most 8 MB of the 64, or 3,000 to 6,000 envelopes, because
+opening one takes nearly a millisecond, at every start. Beyond a limit, room is made for a tenth: first all that is `spare`,
+the oldest first, and then the oldest of the rest. That is lost, unless a relay still has it and a look goes
+back that far. So lost are: the oldest messages of a new contact when a stranger sent a flood, and the oldest messages of a
+group if months of them came before there was a version that can read them.
 
 ### Two clocks
 
@@ -134,8 +146,12 @@ nothing else is in hand, at every start and after every `Core::read_people`. Wha
 | | a message, edit or reaction | a receipt | a repeat (MSG-022) | a secret |
 |---|---|---|---|---|
 | when a relay connects | due at once | due at once | keeps its own time | was refused without a connection |
-| no connection: offline, relays put aside, in the background | no attempt; the count starts again | the same | waits | fails |
+| no connection: offline, relays put aside, in the background | no attempt; the count starts again | the same | waits | it never goes out |
 | in the background | connects, and stays connected until a relay has it | goes out in a look, which waits 10 seconds for the answer at most | goes out in a look, which does not wait | as a message |
+
+`Relays::count_losses` notices that the last connection has gone, whatever ended it, and is the only place that does. A
+secret goes out in the moment its placeholder is stored, if no such loss came in between, and only to relays that get
+messages now (REL-014). `Relays::withdraw` is the only place where something is taken back.
 
 A message that has failed is not in memory any more; only "try again" brings it back. Going to sleep closes everything at once.
 
