@@ -2,6 +2,7 @@
 use serde_json::json;
 
 use crate::messages::{self, chat_list, chats, row, views, Chat};
+use crate::relays::without_receipts;
 use crate::store::{Answer, Statement, Value};
 use crate::{Change, Core, Outside, Write};
 
@@ -36,12 +37,21 @@ impl Core {
         self.submit(batch, After::Read { chat, marked }.into(), out);
     }
 
+    /// Off counts at once, and also if it cannot be saved. On counts when it is saved.
     pub(crate) fn show_activity(&mut self, on: bool, out: &mut Outside) {
+        if !on {
+            self.shows_activity = false;
+            self.relays.drop_receipts();
+        }
         let set = Statement::new(
             "UPDATE account SET shows_activity = ?1",
             [i64::from(on).into()],
         );
-        self.submit(vec![set, chats()], After::Activity(on).into(), out);
+        self.submit(
+            vec![set, chats(), without_receipts()],
+            After::Activity(on).into(),
+            out,
+        );
     }
 
     pub(crate) fn unread_stored(&mut self, after: After, answer: Answer, out: &mut Outside) {
@@ -58,7 +68,11 @@ impl Core {
                 }
             }
             (After::Activity(on), Ok(rows)) => {
-                self.shows_activity = on;
+                let off = |after: &crate::After| {
+                    use messages::After::Unread;
+                    matches!(after, crate::After::Message(Unread(After::Activity(false))))
+                };
+                self.shows_activity = on && !self.waiting.values().any(off);
                 self.changes.push(chat_list(&rows[1]));
                 if let Some(chat) = self.open.clone() {
                     self.history(chat, None, out);

@@ -240,6 +240,105 @@ fn msg_034_rel_075_the_switch_works_both_ways_and_without_a_restart() {
     }
 }
 
+/// The switch goes off while a read receipt is being made, and after each step of
+/// the store on its way out. It also goes off when the receipt waits for a relay, or
+/// when the store could not save it.
+#[test]
+fn msg_034_rel_075_nothing_tells_what_you_read_after_the_switch_is_off() {
+    #[derive(Debug, Clone, Copy, PartialEq)]
+    enum When {
+        Steps(usize),
+        Offline,
+        NotSaved,
+    }
+    use When::*;
+    for when in [Steps(0), Steps(1), Steps(2), Offline, NotSaved] {
+        for restarts in [false, true] {
+            let mut world = World::new();
+            let [anna, ben] = ["anna", "ben"].map(|name| world.device(name));
+            world.open(anna, "ben");
+            // This text only looks like a receipt.
+            let text = r#"["receipt-type","read"]"#;
+            world.send(anna, "ben", text);
+            world.settle();
+            if when == Offline {
+                world.relay_goes_away(0);
+                world.send(ben, "anna", text);
+                world.settle();
+            }
+            world.store_is_stuck(ben, true);
+            world.command(ben, Command::MarkRead { chat: id("anna") });
+            match when {
+                // The look, and saving it with the receipt.
+                Steps(steps) => (0..steps).for_each(|_| world.step_store(ben)),
+                Offline => {
+                    world.store_is_stuck(ben, false);
+                    world.settle();
+                }
+                NotSaved => {
+                    world.step_store(ben);
+                    world.store_fails(ben, 1);
+                    world.store_is_stuck(ben, false);
+                    world.settle();
+                }
+            }
+            world.command(ben, Command::ShowActivity(false));
+            world.store_is_stuck(ben, false);
+            world.settle();
+            world.wait(20_000);
+            if restarts {
+                world.restart(ben);
+            }
+            world.relay_goes_away(0);
+            world.relay_comes_back(0);
+            world.wait(3_600_000);
+            let what = format!("{when:?}, restart: {restarts}");
+            let state = "SELECT state FROM message WHERE state IS NOT NULL";
+            let state = world.sql(anna, state, &[])[0].integer(0).unwrap();
+            assert_eq!(state, State::Delivered as i64, "{what}");
+            let unread = "SELECT 1 FROM message WHERE unread = 1";
+            assert!(world.sql(ben, unread, &[]).is_empty(), "{what}");
+            let from_ben = usize::from(when == Offline);
+            assert_eq!(world.shown(anna, "ben").len(), 1 + from_ben, "{what}");
+        }
+    }
+}
+
+/// Off counts from the press, also when the answer to an earlier "on" comes later.
+#[test]
+fn msg_034_rel_075_the_last_press_of_the_switch_counts() {
+    for on_last in [false, true] {
+        let mut world = World::new();
+        let [anna, ben] = ["anna", "ben"].map(|name| world.device(name));
+        world.open(anna, "ben");
+        world.send(anna, "ben", "Hello");
+        world.settle();
+        world.store_is_stuck(ben, true);
+        world.command(ben, Command::MarkRead { chat: id("anna") });
+        world.command(ben, Command::ShowActivity(true));
+        // The look is done. Saving the receipt comes after "on" and before "off".
+        world.step_store(ben);
+        world.command(ben, Command::ShowActivity(false));
+        if on_last {
+            world.command(ben, Command::ShowActivity(true));
+        }
+        world.store_is_stuck(ben, false);
+        world.settle();
+        assert_eq!(state(&world, anna), Some(State::Delivered));
+        world.send(anna, "ben", "And now?");
+        world.settle();
+        world.open(ben, "anna");
+        world.settle();
+        let expected = if on_last {
+            State::Read
+        } else {
+            State::Delivered
+        };
+        let last = world.messages(anna, "ben")[1].state;
+        assert_eq!(last, Some(expected), "on: {on_last}");
+    }
+}
+
 #[test]
 fn msg_034_a_switch_that_cannot_be_saved_says_so() {
     let mut world = World::new();

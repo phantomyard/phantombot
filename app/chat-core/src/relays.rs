@@ -10,6 +10,7 @@ use phantomyard_chat_protocol::relay::{
 };
 use serde_json::Value as Json;
 
+use crate::messages::tag;
 use crate::store::{Row, Statement, StoreError, Value};
 use crate::Outside;
 
@@ -56,6 +57,11 @@ impl Packet {
             attempts: 0,
             next_at: 0,
         }
+    }
+
+    /// Whether it tells the other person that something was read.
+    pub(crate) fn tells_read(&self) -> bool {
+        tag(&self.event, "receipt-type") == Some("read")
     }
 
     /// Goes out at `next_at` and after each of the `waits`, and then no more.
@@ -126,6 +132,16 @@ pub(crate) fn outgoing() -> Statement {
         "SELECT reader, event FROM outgoing WHERE NOT EXISTS (
              SELECT 1 FROM message WHERE message.id = outgoing.id AND state = -1)
          ORDER BY number",
+        [],
+    )
+}
+
+/// Read receipts that still wait do not go out with the switch of REL-075 off. In a
+/// text or another tag these quotes would have a backslash.
+pub(crate) fn without_receipts() -> Statement {
+    Statement::new(
+        r#"DELETE FROM outgoing WHERE event LIKE '%["receipt-type","read"]%'
+             AND (SELECT shows_activity FROM account) = 0"#,
         [],
     )
 }
@@ -228,6 +244,10 @@ impl Relays {
 
     fn is_connected(&self) -> bool {
         self.relays.values().any(|r| r.connection.is_some())
+    }
+
+    pub(crate) fn drop_receipts(&mut self) {
+        self.packets.retain(|_, packet| !packet.tells_read());
     }
 
     /// The other device has this message: no more repeats.

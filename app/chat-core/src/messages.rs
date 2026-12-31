@@ -361,7 +361,10 @@ impl Core {
         };
         let saved = before[before.len() - packets.len()..].iter().zip(packets);
         let saved = saved.filter(|(row, _)| !row.is_empty());
-        let saved = saved.map(|(_, packet)| packet).collect();
+        let saved = saved.map(|(_, packet)| packet);
+        // The switch may have gone off while it was being saved.
+        let saved = saved.filter(|packet| self.shows_activity || !packet.tells_read());
+        let saved = saved.collect();
         self.relays.add(saved, out.clock.now_ms());
         if before[0].is_empty() {
             return false;

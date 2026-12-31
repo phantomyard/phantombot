@@ -193,6 +193,7 @@ pub struct Core {
     people: BTreeMap<String, String>,
     /// The chat on screen.
     open: Option<String>,
+    /// Whether read receipts may go out.
     shows_activity: bool,
     /// When the last own message was written: the next one is later.
     last_written: u64,
@@ -373,6 +374,7 @@ impl Core {
         let batch = vec![
             store::open_account(&self.keys.public_key().to_hex(), device),
             store::account(),
+            relays::without_receipts(),
             // The app stopped while a secret was on its way, and nobody has it now.
             Statement::new(
                 "UPDATE message SET state = -1 WHERE state = 0
@@ -404,9 +406,9 @@ impl Core {
         };
         self.started = true;
         self.shows_activity = rows[1][0].integer(1) != Ok(0);
-        self.changes.push(messages::chat_list(&rows[3]));
-        self.relays.read(&rows[4]);
-        self.read_people(&rows[5]);
+        self.changes.push(messages::chat_list(&rows[4]));
+        self.relays.read(&rows[5]);
+        self.read_people(&rows[6]);
         for input in std::mem::take(&mut self.early) {
             self.changes = self.handle(input, out);
         }
