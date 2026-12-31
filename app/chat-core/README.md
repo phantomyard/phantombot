@@ -42,12 +42,15 @@ envelope, and gets a new one at every attempt (MSG-021).
   a store answer is a variant of `After`.
 - **Connections** (3): `src/relays.rs` has the conversation with each relay and the list of them,
   `src/connect.rs` when there is a connection, `src/catch_up.rs` what is fetched. The sockets, the loop and
-  the keychain are in `../chat-native`. The next section says more.
+  the keychain are in `../chat-native`. The section "Connections" says more.
 - **Contacts, groups, tasks, deletes** (4) and **own devices** (5): a file each, with its own `After`.
   - Who may write is decided in `Core::is_admitted`, and only there (MSG-046).
   - After every change to the contacts, run `receiving::people()` and hand the rows to `Core::read_people`: today's app writes
     in envelopes that open only with the sender's key, and what a contact is decides what `/secret` does.
-  - A group message or control message is left alone and not marked as handled, so part 4 gets the ones that came before it.
+    This also opens everything in `unread` again, so what a new contact wrote earlier comes in without a restart.
+  - Group and control messages wait in `unread` until part 4 can read them; then the next start brings them. When
+    something else than a contact makes more readable, such as an invitation to a group, set `Core::again` to `Some(0)`.
+  - What `is_admitted` refuses is refused for good. Something that may be allowed later belongs in `Core::unread`.
   - Deleting is one row in `deleted`, plus removing the message itself. Triggers clear ticks, edits, reactions and what
     still waits in `outgoing`. `Relays` has a copy of what waits, so a delete must take it out there too, with `Relays::withdraw`:
     after that no relay gets it again, also not after a late sign-in.
@@ -103,9 +106,38 @@ What it costs, with about 2.5 KB for an envelope (measured on the recordings), p
 What is known already is not opened again; it costs one look in the store. The table is written every five
 minutes at most, so a crash can make this five minutes more.
 
-An envelope that cannot be read stays as an id in `unread`, and does not hold up the moment. At every start the
-newest 500 of these are asked for again, because a new version may read more. A row goes out of use when
-the envelope is in `handled`.
+"Stored" means that its envelope is not in `Core::in_hand` any more. It is in there while it is looked up, opened, waiting
+in `later` or waiting for a store that failed. An envelope from the live feed may have an older date than anything in
+the look, so the moment is only written while nothing at all is in hand.
+
+### What cannot be read yet
+
+| What | What happens |
+|---|---|
+| no key fits: perhaps from someone who becomes a contact later | the whole envelope goes into `unread` |
+| a group or control message, or a form we do not know | the same |
+| wrong signature, damaged, or dated too far ahead (MSG-043, MSG-045) | into `handled`: dropped for good |
+| the store fails, also while it looks for the message of a tick | not "unreadable": it is repeated until it works, and the look waits for it |
+
+`unread` holds up no look and has no limit. It has the envelope and not only its id, so nothing has to be fetched
+again and the relay may have forgotten it. That takes about 2.5 KB each. It is opened again, ten at a time while
+nothing else is in hand, at every start and after every `Core::read_people`. What can be read then leaves the table by a trigger.
+
+### Two clocks
+
+- `Core::now` is for everything that waits: attempts, the repeats after 8, 20 and 45 seconds, failed writes, connections.
+- The clock is for everything that is written into an envelope, a message or the store. "A day old" (MSG-020) compares
+  the date of the message with the clock.
+
+### What waits for a relay
+
+| | a message, edit or reaction | a receipt | a repeat (MSG-022) | a secret |
+|---|---|---|---|---|
+| when a relay connects | due at once | due at once | keeps its own time | was refused without a connection |
+| no connection: offline, relays put aside, in the background | no attempt; the count starts again | the same | waits | fails |
+| in the background | connects, and stays connected until a relay has it | goes out in a look, which waits 10 seconds for the answer at most | goes out in a look, which does not wait | as a message |
+
+A message that has failed is not in memory any more; only "try again" brings it back. Going to sleep closes everything at once.
 
 ## Known limits
 
