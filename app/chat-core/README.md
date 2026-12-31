@@ -46,11 +46,15 @@ envelope, and gets a new one at every attempt (MSG-021).
   - After every change to the contacts, run `receiving::people()` and hand the rows to `Core::read_people`: today's app writes
     in envelopes that open only with the sender's key, and what a contact is decides what `/secret` does.
   - A group message or control message is left alone and not marked as handled, so part 4 gets the ones that came before it.
-  - Deleting is one row in `deleted`, plus removing the message itself. Triggers clear ticks, edits and reactions.
+  - Deleting is one row in `deleted`, plus removing the message itself. Triggers clear ticks, edits, reactions and what
+    still waits in `outgoing`. `Relays` has a copy of what waits, so a delete must take it out there too.
+  - The time of a delete comes from `Core::next_time`. Then a text that is typed right after it is later, and is not refused.
   - Part 5 fills `read_position.elsewhere`. New messages up to that position are not unread.
 - **To write and send in one step**: a batch whose first statement returns a row if it did anything, then a
   `Packet::save` for each packet, then `views`. `Core::show` reads the answer: it sends what was saved and tells
   the screen. A packet is saved only if the message it is about is there.
+- **The store answers later.** What was true at the press may be over by then. So a condition stands in the batch itself, or
+  is looked at again when the answer comes: is the chat still on screen, is the switch still on, is it still the same connection.
 - **A write that failed.** What a relay told us is written with `Core::keep`, which repeats a failed write by itself, with
   growing waits: the relay may never say it again. What a person asked for is not repeated; the screen says that it failed.
 - **Two writes with one name** never run at once. The later one takes the place of one that waits, and keeps its waiting time.
