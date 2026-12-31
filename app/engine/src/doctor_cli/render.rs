@@ -293,7 +293,7 @@ fn settings(o: &mut String, r: &DoctorReport) {
         r.update.version,
         r.update.channel,
         if r.update.channel == "preview" {
-            "installs every merge to main (`update_channel` in config.toml)"
+            "installs every Preview release (`update_channel` in config.toml)"
         } else {
             "installs only promoted releases"
         }

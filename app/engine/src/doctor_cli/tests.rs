@@ -343,7 +343,7 @@ fn the_release_ring_is_reported_and_never_a_fault() {
     fx.config.update_channel = Some("preview".into());
     let r = fx.run();
     assert_eq!(r.code, 0);
-    r.has("preview channel — installs every merge to main (`update_channel` in config.toml)");
+    r.has("preview channel — installs every Preview release (`update_channel` in config.toml)");
 }
 
 #[test]

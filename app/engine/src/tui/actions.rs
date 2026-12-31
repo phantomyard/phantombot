@@ -328,7 +328,7 @@ pub fn describe_update_channel_change(to: &str) -> Consequence {
     let detail = format!(
         "update_channel is a HOST setting in the global config.toml. {}",
         if to == "preview" {
-            "'preview' installs every merge to main, within an hour of it landing."
+            "'preview' installs every Preview release, within an hour of it being published."
         } else {
             "'stable' only moves when a preview build is promoted, so it lags main by days."
         }
@@ -1360,7 +1360,7 @@ mod tests {
             preview.summary,
             "this host follows the preview release ring"
         );
-        assert!(preview.detail.contains("every merge to main"));
+        assert!(preview.detail.contains("every Preview release"));
         assert!(!preview.restarts);
         let stable = describe_update_channel_change("stable");
         assert!(stable

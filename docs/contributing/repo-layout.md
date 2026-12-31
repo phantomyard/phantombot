@@ -10,9 +10,9 @@ phantombot/
 ├── docs/                     # user docs; contributing/invariants/ holds the numbered rules, one file per area
 ├── .github/workflows/
 │   ├── ci.yml                # PR checks; the full matrix on a push to the integration branch
-│   ├── engine-files.yml      # builds the six phantombot-<tag>-<target> files (called by ci.yml and release.yml)
-│   ├── release.yml           # a prerelease per merged PR
-│   └── promote.yml           # prerelease → stable, by hand, never a rebuild
+│   ├── release.yml           # 1. Publish Preview: builds and publishes what is on main, only when started
+│   ├── promote.yml           # 2. Promote to Stable: prerelease → stable, by hand, never a rebuild
+│   └── deploy-pages.yml      # the docs site, when www/ changes
 ├── app/                      # the Cargo workspace
 │   ├── engine/               # the engine and every command (crate phantomyard-engine)
 │   │   ├── src/lib.rs        # run_cli: routes a command line to its module

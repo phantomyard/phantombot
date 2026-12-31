@@ -12,8 +12,8 @@ when requested or when the calling surface explicitly performs that action.
 
 ## Stable and preview rings
 
-Every functional merge to `main` produces a GitHub prerelease. Preview hosts
-can install it immediately. Stable hosts use GitHub's latest stable release and
+A maintainer publishes a Preview of what is on `main`, as a GitHub prerelease;
+merging on its own publishes nothing. Preview hosts can install it immediately. Stable hosts use GitHub's latest stable release and
 see a build only after a human promotes the already-published prerelease.
 
 ```toml
