@@ -84,6 +84,8 @@ pub enum Change {
     Chats(Vec<Chat>),
     /// A new message, or a new state of one that is already on screen.
     Message(Message),
+    /// An own message that is on screen got further.
+    State { id: String, state: State },
     /// This message was not saved: take it away and say so.
     NotSent { id: String },
     /// Oldest first.
@@ -150,7 +152,7 @@ impl Core {
             Input::Heard { relay, text } => {
                 let heard = self.relays.heard(&relay, &text, out);
                 for (id, reader) in heard.confirmed {
-                    self.submit(vec![relays::confirmed(id, reader)], After::Nothing, out);
+                    self.confirmed(id, reader, out);
                 }
                 if let Some(event) = heard.event {
                     self.envelope(event, out);

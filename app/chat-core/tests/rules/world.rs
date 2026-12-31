@@ -42,6 +42,8 @@ pub struct Relay {
     pub url: String,
     /// Says no to every event.
     pub refuses: bool,
+    /// Says no to envelopes for this account only.
+    pub refuses_for: Option<String>,
     /// Stays connected, and does nothing with an event, not even answer.
     pub silent: bool,
     /// Delivers everything twice.
@@ -110,10 +112,14 @@ impl Relay {
             "EVENT" => {
                 let event: Event = serde_json::from_value(message[1].clone()).unwrap();
                 event.verify().unwrap();
+                let to = |name: &String| {
+                    let reader = |tag: &nostr::Tag| tag.as_slice() == ["p", &id(name)];
+                    event.tags.iter().any(reader)
+                };
                 let answer = |yes: bool, why: &str| (from, json!(["OK", event.id, yes, why]));
                 if locked {
                     out.push(answer(false, "auth-required: who are you?"));
-                } else if self.refuses {
+                } else if self.refuses || self.refuses_for.as_ref().is_some_and(to) {
                     out.push(answer(false, "blocked: no"));
                 } else {
                     out.push(answer(true, ""));
@@ -468,6 +474,11 @@ impl Running {
             Change::History { messages, .. } => messages.iter().collect(),
             Change::Chats(chats) => chats.iter().filter_map(|c| c.last.as_ref()).collect(),
             Change::NotSent { id } => return self.screen.retain(|place, _| place.id != *id),
+            Change::State { id, state } => {
+                let shown = self.screen.values_mut().find(|m| m.id == *id);
+                shown.unwrap().state = Some(*state);
+                return;
+            }
             Change::Failed(_) => return,
         };
         for message in messages {

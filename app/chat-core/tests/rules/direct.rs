@@ -49,6 +49,56 @@ fn msg_023_a_message_also_reaches_your_other_devices() {
 }
 
 #[test]
+fn msg_030_one_tick_means_that_a_relay_has_it() {
+    let mut world = World::new();
+    let anna = world.device("anna");
+    world.settle();
+    let state = |world: &World| world.messages(anna, "ben")[0].state;
+    // A yes to the copy for Anna's own devices says nothing about Ben's.
+    world.relays[0].refuses_for = Some("ben".into());
+    world.send(anna, "ben", "Hello");
+    world.wait(3_600_000);
+    assert_eq!(world.relays[0].events.len(), 1);
+    assert_eq!(state(&world), Some(State::Sending));
+    world.restart(anna);
+    world.settle();
+    assert_eq!(state(&world), Some(State::Sending));
+
+    world.relays[0].refuses_for = None;
+    world.changes(anna);
+    world.wait(3_600_000);
+    assert_eq!(state(&world), Some(State::Sent));
+    let id = world.messages(anna, "ben")[0].id.clone();
+    let sent = Change::State {
+        id,
+        state: State::Sent,
+    };
+    assert_eq!(world.changes(anna), [sent]);
+    // MSG-031: the tick stays.
+    world.restart(anna);
+    world.settle();
+    assert_eq!(state(&world), Some(State::Sent));
+}
+
+#[test]
+fn msg_030_a_late_yes_from_a_relay_takes_no_tick_away() {
+    let mut world = World::new();
+    let anna = world.device("anna");
+    world.settle();
+    world.relays[0].delay_ms = 1_000;
+    world.send(anna, "ben", "Hello");
+    world.settle();
+    // Ben's confirmation came over a direct connection, say.
+    world.sql(anna, "UPDATE message SET state = 2", &[]);
+    world.changes(anna);
+    world.wait(5_000);
+    assert_eq!(world.changes(anna), []);
+    let state = &world.sql(anna, "SELECT state FROM message", &[])[0];
+    assert_eq!(state.integer(0), Ok(2));
+    assert!(world.sql(anna, "SELECT 1 FROM outgoing", &[]).is_empty());
+}
+
+#[test]
 fn msg_041_a_message_that_was_not_saved_comes_again() {
     let mut world = World::new();
     let [anna, ben] = ["anna", "ben"].map(|name| world.device(name));

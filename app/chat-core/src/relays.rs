@@ -67,10 +67,10 @@ pub(crate) fn outgoing() -> Statement {
     Statement::new("SELECT reader, event FROM outgoing ORDER BY number", [])
 }
 
-pub(crate) fn confirmed(id: String, reader: PublicKey) -> Statement {
+pub(crate) fn confirmed(id: &str, reader: PublicKey) -> Statement {
     Statement::new(
         "DELETE FROM outgoing WHERE id = ?1 AND reader = ?2",
-        [(&*id).into(), (&*reader.to_hex()).into()],
+        [id.into(), (&*reader.to_hex()).into()],
     )
 }
 

@@ -52,6 +52,9 @@ pub(crate) enum After {
     /// Was this envelope handled before?
     LookedUp(Box<Event>),
     Received(Message),
+    Confirmed {
+        id: String,
+    },
     History {
         chat: String,
     },
@@ -242,6 +245,20 @@ impl Core {
         self.submit(batch, After::Received(message).into(), out);
     }
 
+    /// A relay has the packet for this reader. The copy for the own devices sets no
+    /// tick.
+    pub(crate) fn confirmed(&mut self, id: String, reader: PublicKey, out: &mut Outside) {
+        let gone = relays::confirmed(&id, reader);
+        if reader == self.keys.public_key() {
+            return self.submit(vec![gone], crate::After::Nothing, out);
+        }
+        let sent = Statement::new(
+            "UPDATE message SET state = ?2 WHERE id = ?1 AND state < ?2 RETURNING 1",
+            [(&*id).into(), (State::Sent as i64).into()],
+        );
+        self.submit(vec![sent, gone], After::Confirmed { id }.into(), out);
+    }
+
     pub(crate) fn message_stored(&mut self, after: After, answer: Answer, out: &mut Outside) {
         match (after, answer) {
             (After::Sent { packets, .. }, Ok(rows)) if !rows[0].is_empty() => {
@@ -255,6 +272,13 @@ impl Core {
             (After::Received(message), Ok(rows)) if !rows[0].is_empty() => {
                 self.changes.push(Change::Message(message));
             }
+            (After::Confirmed { id }, Ok(rows)) if !rows[0].is_empty() => {
+                let state = State::Sent;
+                self.changes.push(Change::State { id, state });
+            }
+            // It was further already, or the packet still waits in the store and
+            // goes out again after a restart.
+            (After::Confirmed { .. }, _) => {}
             // Known, or not saved: then it is not marked as handled either, and
             // comes in again with the next connection.
             (After::Received(_), _) => {}
