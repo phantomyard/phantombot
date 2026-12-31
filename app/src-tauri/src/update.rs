@@ -443,8 +443,16 @@ impl<P, B> Updater<P, B> {
         is_check_due(self.settings.last_checked_at, now)
     }
 
+    /// While another version is being put in place, the file no longer holds
+    /// the way back: that version may be too old to know the setting, so it
+    /// would leave it for a later reinstall of this one. Memory keeps it, so a
+    /// failed install can be tried again.
     fn save(&self) {
-        if let Err(err) = store::write_json(&self.file, &self.settings) {
+        let mut settings = self.settings.clone();
+        if self.installing || self.in_place {
+            settings.back_to_stable_from = None;
+        }
+        if let Err(err) = store::write_json(&self.file, &settings) {
             log::warn!("could not persist update settings: {err}");
         }
     }
@@ -571,6 +579,7 @@ impl<P, B> Updater<P, B> {
         self.generation += 1;
         self.staged = None;
         self.in_place = true;
+        self.save();
         self.state.status = "ready";
         self.state.error = None;
         self.state.progress_percent = Some(100);
@@ -702,6 +711,9 @@ impl<P, B> Updater<P, B> {
             },
             _ => InstallAction::Nothing,
         };
+        if self.installing {
+            self.save();
+        }
         if !matches!(action, InstallAction::Nothing) {
             self.dismiss();
         }
@@ -711,6 +723,7 @@ impl<P, B> Updater<P, B> {
     /// The install itself failed after "ready": surface it, start over.
     pub fn install_failed(&mut self, err: String) {
         self.installing = false;
+        self.save();
         self.generation += 1;
         self.staged = None;
         self.state.status = "error";
@@ -1165,6 +1178,47 @@ mod tests {
         assert!(!run("1.1.577").back_to_stable());
         store::write_json(&file, &named("stable")).unwrap();
         assert!(run("1.1.577").back_to_stable());
+    }
+
+    /// #1287 review (Kai): the Stable that gets installed may predate the
+    /// setting and quit without ever writing the file. Reinstalling the same
+    /// Preview must then not find the permission still there.
+    #[test]
+    fn installing_uses_up_the_way_back_unless_it_fails() {
+        let dir = tempfile::tempdir().unwrap();
+        let run = |v: &str| -> Updater { Updater::new(dir.path(), v.into(), AUTO) };
+        let ready = |u: &mut Updater| {
+            let g = u.begin_check().unwrap();
+            assert!(u.finish_check(g, Ok(Some(("1.1.574".into(), ()))), 1));
+            assert!(u.begin_download(g));
+            assert!(u.finish_download(g, Ok(()), 2));
+        };
+        let mut u = run("1.1.577");
+        assert!(u.set_channel("preview"));
+        assert!(u.set_channel("stable"));
+        ready(&mut u);
+        assert!(run("1.1.577").back_to_stable(), "downloaded, not installed");
+
+        // A failed install can be tried again, also after a restart.
+        assert_eq!(u.install(), InstallAction::InstallAndRestart(((), ())));
+        u.install_failed("no password given".into());
+        assert!(u.back_to_stable());
+        let mut u = run("1.1.577");
+        assert!(u.back_to_stable());
+
+        // Installed. No run of 1.1.574 here: it leaves the file as it is.
+        ready(&mut u);
+        assert_eq!(u.install(), InstallAction::InstallAndRestart(((), ())));
+        assert!(!run("1.1.577").back_to_stable());
+        u.remind_later(3);
+        assert!(!run("1.1.577").back_to_stable(), "a later save");
+
+        // The same when `/update` put the older version in place.
+        let mut u = run("1.1.577");
+        assert!(u.set_channel("preview"));
+        assert!(u.set_channel("stable"));
+        assert!(u.replaced("1.1.574", 4));
+        assert!(!run("1.1.577").back_to_stable());
     }
 
     /// #848 review (Kai): Stable check held, switch to Preview, Preview
