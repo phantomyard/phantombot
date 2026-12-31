@@ -1,5 +1,5 @@
 //! What a message is, how it is stored and how it gets on screen. Sending,
-//! receiving and unread have a file each beside this one.
+//! receiving, unread and reactions have a file each beside this one.
 use nostr::PublicKey;
 use phantomyard_chat_protocol::crypto::{create_rumor, Rumor};
 use phantomyard_chat_protocol::group_control::rumor_instant;
@@ -35,6 +35,8 @@ pub struct Message {
     pub reply_to: Option<String>,
     /// That message, once it is on this device.
     pub quote: Option<Quote>,
+    /// Oldest first.
+    pub reactions: Vec<Reaction>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -43,6 +45,12 @@ pub struct Quote {
     /// With the id, the [`Place`] to go to.
     pub written_at: i64,
     pub text: String,
+}
+
+#[derive(Debug, Clone, PartialEq, serde::Deserialize)]
+pub struct Reaction {
+    pub emoji: String,
+    pub sender: String,
 }
 
 /// Where a message stands in its chat: by time, and by id within one millisecond.
@@ -90,7 +98,10 @@ macro_rules! columns {
     () => {
         "m.id, m.chat, m.sender, m.written_at, m.text,
          min(m.state, (SELECT iif(shows_activity, 3, 2) FROM account)),
-         m.edited_at, m.reply_to, q.sender, q.written_at, q.text"
+         m.edited_at, m.reply_to, q.sender, q.written_at, q.text,
+         (SELECT json_group_array(json_object('emoji', emoji, 'sender', sender)) FROM (
+             SELECT emoji, sender FROM reaction
+             WHERE message = m.id AND chat = m.chat AND removed = 0 ORDER BY at, sender))"
     };
 }
 macro_rules! messages {
@@ -187,6 +198,7 @@ impl Message {
             edited_at: None,
             reply_to: rumor.tags.iter().find(answers).map(|tag| tag[1].clone()),
             quote: None,
+            reactions: Vec::new(),
         }
     }
 
@@ -217,6 +229,7 @@ impl Message {
             edited_at: row.integer(6).ok(),
             reply_to: row.text(7).ok().map(str::to_owned),
             quote: quote(&row),
+            reactions: serde_json::from_str(row.text(11)?).unwrap_or_default(),
         })
     }
 

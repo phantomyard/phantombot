@@ -69,6 +69,18 @@ CREATE TABLE early (
   PRIMARY KEY (message, what, sender)
 ) STRICT, WITHOUT ROWID;
 
+-- May be here before its message. One that was taken back stays, so that an older
+-- copy does not bring it back.
+CREATE TABLE reaction (
+  message TEXT NOT NULL,
+  sender TEXT NOT NULL,
+  emoji TEXT NOT NULL,
+  chat TEXT NOT NULL, -- where it was made; it counts only if the message is there too
+  at INTEGER NOT NULL,
+  removed INTEGER NOT NULL,
+  PRIMARY KEY (message, sender, emoji)
+) STRICT, WITHOUT ROWID;
+
 -- Kept for ever. Deleting a chat adds the chat and each of its messages.
 CREATE TABLE deleted (
   what TEXT NOT NULL CHECK (what IN ('chat', 'message')),
@@ -79,9 +91,11 @@ CREATE TABLE deleted (
 -- Whoever deletes does not have to think of these.
 CREATE TRIGGER deleted_chat AFTER INSERT ON deleted WHEN new.what = 'chat' BEGIN
   DELETE FROM early WHERE chat = new.id;
+  DELETE FROM reaction WHERE chat = new.id;
 END;
 CREATE TRIGGER deleted_message AFTER INSERT ON deleted WHEN new.what = 'message' BEGIN
   DELETE FROM early WHERE message = new.id;
+  DELETE FROM reaction WHERE message = new.id;
 END;
 
 -- Apart from the chat, because it can arrive before the chat does. `chat` is the

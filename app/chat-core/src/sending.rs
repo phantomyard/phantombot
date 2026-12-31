@@ -8,7 +8,7 @@ use serde_json::json;
 use crate::messages::{self, folded, views, Message, State};
 use crate::relays::Packet;
 use crate::store::{Answer, Statement, Value};
-use crate::{Change, Core, Outside, Write};
+use crate::{reactions, Change, Core, Outside, Write};
 
 /// In characters. A longer text goes out as several messages (MSG-006).
 const LONGEST: usize = 4096;
@@ -29,8 +29,13 @@ pub(crate) enum After {
     },
     Retry,
     /// The message to change or react to was looked up.
-    Found(String, String),
+    Found(String, Act),
     Done(Vec<Packet>),
+}
+
+pub(crate) enum Act {
+    Edit(String),
+    React { emoji: String, on: bool },
 }
 
 /// The name and value in `/secret NAME value`, as a phantom reads it.
@@ -227,21 +232,23 @@ impl Core {
         self.submit(batch, After::Retry.into(), out);
     }
 
-    /// Changes an own text.
-    pub(crate) fn edit(&mut self, id: String, text: String, out: &mut Outside) {
-        // Splitting would need a second bubble, and a secret is never kept.
-        let fits = (1..=LONGEST).contains(&text.chars().count());
-        if !fits || secret(&text).is_some() {
-            return self.failed("the message cannot be changed to this");
+    /// Changes an own text, or puts a reaction on any message or takes it off.
+    pub(crate) fn act(&mut self, id: String, act: Act, out: &mut Outside) {
+        if let Act::Edit(text) = &act {
+            // Splitting would need a second bubble, and a secret is never kept.
+            let fits = (1..=LONGEST).contains(&text.chars().count());
+            if !fits || secret(text).is_some() {
+                return self.failed("the message cannot be changed to this");
+            }
         }
         let find = Statement::new(
             "SELECT chat, written_at FROM message WHERE id = ?1",
             [(&*id).into()],
         );
-        self.submit(vec![find], After::Found(id, text).into(), out);
+        self.submit(vec![find], After::Found(id, act).into(), out);
     }
 
-    fn found_to_edit(&mut self, id: String, text: String, answer: Answer, out: &mut Outside) {
+    fn found_to_act(&mut self, id: String, act: Act, answer: Answer, out: &mut Outside) {
         let found = answer.and_then(|rows| match rows[0].first() {
             Some(row) => Ok(Some((row.text(0)?.to_owned(), row.integer(1)?))),
             None => Ok(None),
@@ -256,14 +263,24 @@ impl Core {
         };
         let (me, now) = (self.me(), self.next_time(out));
         let changed: [&[&str]; 1] = [&["phantomchat-edit", &id]];
-        let content = json!({
-            "id": id, "from": me, "to": chat, "type": "text", "content": text,
-            "timestamp": written_at / 1000 * 1000, "editedAt": now / 1000,
-        });
-        let mut batch = edit(&id, &chat, &me, &text, now as i64).to_vec();
-        let rumor = self.rumor(&reader, content.to_string(), &changed, now);
+        let (mut batch, content, tags, edited) = match act {
+            Act::Edit(text) => {
+                let content = json!({
+                    "id": id, "from": me, "to": chat, "type": "text", "content": text,
+                    "timestamp": written_at / 1000 * 1000, "editedAt": now / 1000,
+                });
+                let batch = edit(&id, &chat, &me, &text, now as i64).to_vec();
+                (batch, content, &changed[..], Some(now))
+            }
+            Act::React { emoji, on } => {
+                let content = reactions::content(&id, &emoji, on);
+                let save = reactions::save(&id, &chat, &me, &emoji, on, now as i64);
+                (vec![save], content, &[][..], None)
+            }
+        };
+        let rumor = self.rumor(&reader, content.to_string(), tags, now);
         let packets = self.packets(rumor, reader).to_vec();
-        batch.extend(packets.iter().map(|p| p.save(&id, Some(now))));
+        batch.extend(packets.iter().map(|p| p.save(&id, edited)));
         batch.extend(views(&[&id], &id));
         self.submit(batch, After::Done(packets).into(), out);
     }
@@ -299,7 +316,7 @@ impl Core {
                     self.relays.read(&rows[1]);
                 }
             }
-            (After::Found(id, text), answer) => self.found_to_edit(id, text, answer, out),
+            (After::Found(id, act), answer) => self.found_to_act(id, act, answer, out),
             (After::Done(packets), Ok(rows)) => {
                 if !self.show(&rows, packets, out) {
                     self.failed("this message can no longer be changed");

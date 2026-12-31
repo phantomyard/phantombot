@@ -100,12 +100,15 @@ fn msg_070_every_query_uses_an_index() {
     // Everything that can come in or be done with a message.
     let message = world.messages(anna, "ben")[0].id.clone();
     let now = world.now();
-    let tags: [&[&[&str]]; 3] = [
+    let reaction = json!({"type": "reaction", "targetEventId": message, "emoji": "👍",
+        "removed": false});
+    let tags: [&[&[&str]]; 4] = [
         &[&["e", &message, "", "reply"]],
         &[&["e", &message], &["receipt-type", "read"]],
         &[&["phantomchat-edit", &message]],
+        &[],
     ];
-    for (tags, content) in tags.into_iter().zip(["Hi", "", "x"]) {
+    for (tags, content) in tags.into_iter().zip(["Hi", "", "x", &reaction.to_string()]) {
         world.deliver(by_hand("ben", "anna", content, tags, now));
     }
     world.settle();
@@ -132,8 +135,8 @@ fn msg_070_every_query_uses_an_index() {
         let explain = format!("EXPLAIN QUERY PLAN {sql}").leak();
         for step in world.run_sql(anna, Statement::new(explain, values)) {
             let step = step.text(3).unwrap();
-            let all =
-                ["message", "m", "q", "handled", "early"].map(|table| format!("SCAN {table}"));
+            let all = ["message", "m", "q", "handled", "early", "reaction"]
+                .map(|table| format!("SCAN {table}"));
             // This index holds only what is being sent.
             let reads_all =
                 all.iter().any(|scan| step.starts_with(scan)) && !step.ends_with("message_sending");

@@ -7,6 +7,7 @@ use nostr::Keys;
 use phantomyard_chat_protocol::crypto::{Rumor, V2Context};
 
 mod messages;
+mod reactions;
 mod receiving;
 pub mod records;
 mod relays;
@@ -14,8 +15,9 @@ mod sending;
 pub mod store;
 mod unread;
 
-pub use messages::{Chat, Message, Page, Place, Quote, State};
+pub use messages::{Chat, Message, Page, Place, Quote, Reaction, State};
 use relays::{Packet, Relays};
+use sending::Act;
 use store::{Answer, Statement, StoreError};
 
 /// The database. It works off the batches in the order they came, each as a
@@ -84,6 +86,12 @@ pub enum Command {
     Edit {
         id: String,
         text: String,
+    },
+    /// Puts a reaction on a message, or takes the own one off.
+    React {
+        id: String,
+        emoji: String,
+        on: bool,
     },
     /// This chat is on screen now, and no other. Gives its newest messages.
     Open {
@@ -268,7 +276,8 @@ impl Core {
                 reply_to,
             } => self.send(chat, text, reply_to, out),
             Command::Retry { id } => self.retry(id, out),
-            Command::Edit { id, text } => self.edit(id, text, out),
+            Command::Edit { id, text } => self.act(id, Act::Edit(text), out),
+            Command::React { id, emoji, on } => self.act(id, Act::React { emoji, on }, out),
             Command::Open { chat } => {
                 self.open = Some(chat.clone());
                 self.history(chat.clone(), None, out);

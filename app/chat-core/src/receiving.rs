@@ -8,7 +8,7 @@ use crate::messages::{self, tag, views, written_at, Message, State};
 use crate::relays::Packet;
 use crate::sending::{early, edit};
 use crate::store::{Answer, Row, Statement, Value};
-use crate::{Core, Outside, Write};
+use crate::{reactions, Core, Outside, Write};
 
 const AHEAD_MS: u64 = 3 * 24 * 3_600_000;
 
@@ -139,9 +139,15 @@ impl Core {
             (None, Envelope::Plain(text) | Envelope::Text { content: text, .. }) => {
                 self.take_in_text(envelope, &rumor, chat, text, out);
             }
-            _ => {
-                self.in_hand.remove(&envelope);
-            }
+            _ => match reactions::read(&rumor.content) {
+                Some((id, emoji, on)) => {
+                    let save = reactions::save(&id, &chat, &rumor.pubkey, &emoji, on, at);
+                    self.done(envelope, Some(vec![save]), &id, Vec::new(), out);
+                }
+                None => {
+                    self.in_hand.remove(&envelope);
+                }
+            },
         }
     }
 

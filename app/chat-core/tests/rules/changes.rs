@@ -1,4 +1,4 @@
-//! Edits and answers.
+//! Edits, answers and reactions.
 use phantomyard_chat_core::{Change, Command};
 use phantomyard_chat_protocol::crypto::unwrap_nip17;
 
@@ -13,8 +13,20 @@ fn edit(world: &mut World, device: usize, id: &str, text: &str) {
     world.command(device, Command::Edit { id, text });
 }
 
+fn react(world: &mut World, device: usize, id: &str, emoji: &str, on: bool) {
+    let (id, emoji) = (id.into(), emoji.into());
+    world.command(device, Command::React { id, emoji, on });
+}
+
 fn first(world: &World, device: usize, chat: &str) -> String {
     world.messages(device, chat)[0].id.clone()
+}
+
+/// Every reaction on the first message, with who made it.
+fn reactions(world: &World, device: usize, chat: &str) -> Vec<(String, String)> {
+    let message = world.messages(device, chat)[0];
+    let all = message.reactions.iter();
+    all.map(|r| (r.emoji.clone(), r.sender.clone())).collect()
 }
 
 #[test]
@@ -251,6 +263,131 @@ fn msg_101_a_quote_is_only_from_the_same_chat() {
     assert_eq!(world.messages(anna, "carl")[0].quote, None);
 }
 
+#[test]
+fn cmp_040_reactions_show_on_both_sides_and_stay() {
+    let mut world = World::new();
+    let [anna, ben] = ["anna", "ben"].map(|name| world.device(name));
+    world.send(anna, "ben", "Hello");
+    world.settle();
+    let message = first(&world, anna, "ben");
+    for emoji in ["👍", "❤", "🎉"] {
+        react(&mut world, ben, &message, emoji, true);
+    }
+    // CMP-041: also on one's own message. CMP-043: with who it was.
+    react(&mut world, anna, &message, "👍", true);
+    world.settle();
+    let expected = ["👍", "❤", "🎉"].map(|emoji| (emoji.to_owned(), id("ben")));
+    for (device, chat) in [(anna, "ben"), (ben, "anna")] {
+        world.restart(device);
+        world.open(device, chat);
+        world.settle();
+        let shown = reactions(&world, device, chat);
+        assert_eq!(shown.len(), 4);
+        assert!(expected.iter().all(|r| shown.contains(r)), "{shown:?}");
+        assert!(shown.contains(&("👍".into(), id("anna"))));
+    }
+}
+
+#[test]
+fn cmp_042_a_reaction_can_be_taken_away_by_who_made_it() {
+    let mut world = World::new();
+    let [anna, laptop, ben] = ["anna", "anna", "ben"].map(|name| world.device(name));
+    world.send(anna, "ben", "Hello");
+    world.settle();
+    let message = first(&world, anna, "ben");
+    react(&mut world, ben, &message, "👍", true);
+    world.settle();
+    // Anna takes one off that she never put on.
+    react(&mut world, anna, &message, "👍", false);
+    world.settle();
+    let ones = [(anna, "ben"), (laptop, "ben"), (ben, "anna")];
+    for (device, chat) in ones {
+        assert_eq!(reactions(&world, device, chat).len(), 1);
+    }
+    world.wait(1);
+    react(&mut world, ben, &message, "👍", false);
+    world.settle();
+    // Old copies in any order do not bring it back.
+    for device in [anna, laptop, ben] {
+        world.sql(device, "DELETE FROM handled", &[]);
+    }
+    world.relays[0].events.reverse();
+    world.replay(0);
+    world.settle();
+    for (device, chat) in ones {
+        assert!(reactions(&world, device, chat).is_empty());
+    }
+}
+
+#[test]
+fn cmp_044_reactions_are_private_and_only_from_that_chat() {
+    let mut world = World::new();
+    let [anna, ben] = ["anna", "ben"].map(|name| world.device(name));
+    world.send(anna, "ben", "Hello");
+    world.settle();
+    let message = first(&world, anna, "ben");
+    let before = world.log.len();
+    react(&mut world, ben, &message, "👍", true);
+    world.settle();
+    for line in &world.log[before..] {
+        assert!(!line.contains("👍") && !line.contains(&message), "{line}");
+    }
+    let content = serde_json::json!({"type": "reaction", "targetEventId": message,
+        "emoji": "💩", "removed": false});
+    world.deliver(by_hand(
+        "carl",
+        "anna",
+        &content.to_string(),
+        &[],
+        world.now(),
+    ));
+    world.settle();
+    world.open(anna, "ben");
+    world.settle();
+    assert_eq!(reactions(&world, anna, "ben"), [("👍".into(), id("ben"))]);
+    assert!(world.row(anna, "carl").is_none());
+}
+
+#[test]
+fn cmp_045_a_reaction_waits_for_its_message() {
+    let mut world = World::new();
+    let [anna, ben] = ["anna", "ben"].map(|name| world.device(name));
+    world.send(anna, "ben", "Hello");
+    world.settle();
+    let message = first(&world, anna, "ben");
+    react(&mut world, ben, &message, "👍", true);
+    world.settle();
+    let all = std::mem::take(&mut world.relays[0].events);
+    let laptop = world.device("anna");
+    world.settle();
+    for event in all.into_iter().rev() {
+        world.deliver(event);
+        world.wait(60_000);
+        world.restart(laptop);
+    }
+    world.settle();
+    assert_eq!(reactions(&world, laptop, "ben").len(), 1);
+}
+
+#[test]
+fn cmp_046_reactions_work_offline_and_on_all_your_devices() {
+    let mut world = World::new();
+    let [anna, laptop, ben] = ["anna", "anna", "ben"].map(|name| world.device(name));
+    world.send(ben, "anna", "Hello");
+    world.settle();
+    let message = first(&world, anna, "ben");
+    world.relay_goes_away(0);
+    react(&mut world, anna, &message, "👍", true);
+    world.settle();
+    assert_eq!(reactions(&world, anna, "ben").len(), 1);
+    world.restart(anna);
+    world.relay_comes_back(0);
+    world.settle();
+    for (device, chat) in [(laptop, "ben"), (ben, "anna")] {
+        assert_eq!(reactions(&world, device, chat), [("👍".into(), id("anna"))]);
+    }
+}
+
 /// With every way in that this part adds.
 #[test]
 fn del_001_nothing_of_a_deleted_message_comes_back() {
@@ -259,12 +396,15 @@ fn del_001_nothing_of_a_deleted_message_comes_back() {
     world.send(anna, "ben", "Hello");
     world.settle();
     let message = first(&world, anna, "ben");
+    react(&mut world, anna, &message, "👍", true);
     world.settle();
     delete_chat(&mut world, ben, "anna");
     world.settle();
     world.changes(ben);
     world.wait(5);
     edit(&mut world, anna, &message, "Goodbye");
+    react(&mut world, anna, &message, "🎉", true);
+    react(&mut world, ben, &message, "❤", true);
     edit(&mut world, ben, &message, "Mine");
     world.answer(anna, "ben", "Still there?", Some(&message));
     world.settle();
@@ -278,13 +418,13 @@ fn del_001_nothing_of_a_deleted_message_comes_back() {
         panic!("not only the new message");
     };
     assert_eq!((&*answer.text, &answer.quote), ("Still there?", &None));
-    for table in ["early", "message WHERE text != 'Still there?'"] {
+    for table in ["early", "reaction", "message WHERE text != 'Still there?'"] {
         let left = format!("SELECT 1 FROM {table}").leak();
         assert!(world.sql(ben, left, &[]).is_empty(), "{table}");
     }
 }
 
-/// An edit from before the delete, for a message that was never here.
+/// An edit and a reaction from before the delete, for a message that was never here.
 #[test]
 fn del_001_a_late_edit_for_a_deleted_chat_leaves_no_text() {
     let mut world = World::new();
@@ -292,16 +432,20 @@ fn del_001_a_late_edit_for_a_deleted_chat_leaves_no_text() {
     let now = world.now();
     let message = "ab".repeat(32);
     let tags: [&[&str]; 1] = [&["phantomchat-edit", &message]];
+    let reaction = serde_json::json!({"type": "reaction", "targetEventId": message,
+        "emoji": "👍", "removed": false});
     let come = |world: &mut World, n: u64| {
         world.deliver(by_hand("anna", "ben", "private", &tags, now + n - 10));
+        let event = by_hand("anna", "ben", &reaction.to_string(), &[], now + n - 10);
+        world.deliver(event);
         world.settle();
     };
     let kept = |world: &mut World| {
-        let all = "SELECT message FROM early";
+        let all = "SELECT message FROM early UNION ALL SELECT message FROM reaction";
         world.sql(ben, all, &[]).len()
     };
     come(&mut world, 0);
-    assert_eq!(kept(&mut world), 1);
+    assert_eq!(kept(&mut world), 2);
     delete_chat(&mut world, ben, "anna");
     assert_eq!(kept(&mut world), 0);
     come(&mut world, 1);
