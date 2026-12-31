@@ -65,18 +65,19 @@ It is in exactly one of these states. The part of the app that holds the keys ke
 | **Showing the code** | the first valid step 1 arrives: right version, right `c`. That `N` is now fixed for this code | the end time is reached, or you close the page |
 | **Exchanging** | a step 3 from that `N` fits the seal | the seal does not fit, 30 seconds pass, the end time is reached, or you close the page |
 | **Asking** | you press yes | you press no, two minutes pass, the end time is reached, or you close the page |
-| **Sent** | step 5 arrives | step 5 says "not mine" or "could not be saved"; or two minutes pass, or the app restarts: **not confirmed** |
+| **Sent** | step 5 says "added", or the matching note arrives (PAR-012), whichever is first | step 5 says "not mine" or "could not be saved"; or two minutes pass, or the app restarts: **not confirmed** |
 | **Not confirmed** | the matching note arrives (PAR-012) | you sign out |
 | **Added** | - | final |
 
 1. **One device per code.** After the first valid step 1, any other `N` gets "this code has already been used" and changes nothing.
 2. **Same message again:** the same answer again, and no change of state. **Different contents for a step that was already done, or a step out of order from the fixed `N`:** a step that comes too early is ignored; different contents stop the exchange. Starting again always needs a new code.
 3. **Your yes belongs to one `T` and comes before the end time.** The screen hands back the `T` it showed. In one go, the key part checks that the state is still "asking", that `T` is the same, that the two minutes are not over, and that the end time of the code has not been reached; then it moves to "sent". It reads the clock itself in that same check, and does not trust a timer that should have gone off. Exactly at the end time is too late. If stop or the end came first, the yes does nothing. If the yes was first, stop comes too late, and the app says so.
-4. **First the waiting record, then step 4.** After the yes, the old device stores `P`, the name it showed and the time, encrypted, on this device only. If that cannot be stored, nothing is sent and it says "not added". Only then it sends step 4. The record goes when the pairing is added, "not mine" or not saved. After a restart a waiting record means "not confirmed". The exchange itself is not taken up again and the account is not sent again.
+4. **First the waiting record, then step 4.** After the yes, the old device stores `P`, the name it showed and the time, encrypted, on this device only. If that cannot be stored, nothing is sent and it says "not added". Only then it sends step 4. The record goes when the pairing is added, by step 5 or by the note, "not mine" or not saved. After a restart a waiting record means "not confirmed". The exchange itself is not taken up again and the account is not sent again.
 5. **One owner.** All tabs and windows of the app share one key part and one code. A second tab that opens the page takes over and ends the first code.
 6. The old device's own clock decides, never the time in a message. It must also count the time the device sleeps. If the app cannot tell how long it slept, the code has ended. Setting the date back never gives extra time.
 7. A message that cannot be decrypted, or has a wrong signature, wrong `c` or an unknown step, is ignored and does not use up the code.
-8. "Not confirmed" can still become "added", but only through the matching note in PAR-012. It never becomes "refused".
+8. **The matching note in PAR-012 settles a waiting record in "sent" and in "not confirmed" alike.** From "not confirmed" it is the only way to "added", and that state never becomes "refused".
+9. "Added" is final, whichever came first. A step 5 or a time limit that comes after it changes nothing, and a note that comes after step 5 only shows its message (PAR-012). If the note came first, the exchange ends there and the temporary keys are wiped. The new device then gets no step 6; it stops repeating after its two minutes, and nothing is wrong.
 
 #### What the new device does
 
@@ -98,7 +99,7 @@ It is in exactly one of these states. The part of the app that holds the keys ke
 | The private halves of `O` and `N`, `c`, `rO`, `rN`, `T`, the digits and the messages of the exchange | never |
 | Step 4 on the new device, before "Open this account" | never, not even encrypted |
 | The key, the words and the relay list on the new device, after "Open this account" | only in the protected account store |
-| `P` | after the yes in the waiting record of the old device; after "Open this account" in the note |
+| `P` | after the yes in the waiting record of the old device; after "Open this account" in the note; on every device that got the note, in its list of notes already seen |
 
    None of these is ever in a web address, the browser history, a log, an error report or a count of use, before or after the yes.
 5. The name of a device is text from a stranger until you say yes: at most 40 characters, one line, no invisible or direction-changing characters.
@@ -216,12 +217,15 @@ It can do everything the old one can, including showing the 12 words as a backup
 ### PAR-012 Your other devices tell you
 All your devices show once that a device was added, with its name and the time. If it was not you, the message explains what you can do. The new device saves this note together with the account, and sends it through the normal sync until it has arrived.
 
-If the old device did not know whether it worked, this note tells it, but only if both are true: the note came through the normal sync, encrypted and signed with your account key, and its `P` is the same as in the waiting record on this device. The name and the time are only for you to read and never decide anything. A note with another `P` is shown as a device that was added, and leaves the waiting record as it is. Notes with a `P` already seen do nothing.
+If the old device did not know whether it worked, this note tells it, but only if both are true: the note came through the normal sync, encrypted and signed with your account key, and its `P` is the same as in the waiting record on this device. The name and the time are only for you to read and never decide anything. It does so whether the old device is still waiting for step 5 or has already given up. A note with another `P` is shown as a device that was added, and leaves the waiting record as it is.
+
+Three things are stored in one go, all or nothing: the `P` is marked as seen, the message is put ready to show, and a waiting record with that `P` becomes "added". Until that has succeeded the note counts as not received, and is handled again. So a note can never be marked as seen while its pairing keeps waiting. A `P` already seen does nothing more, also after a restart.
 
 The note shows that a device with your account key knows this `P`. It does not prove which machine that is: nothing in the app can, because all devices share one key.
 - Bug: none reported.
 - Test: add a third device. The first two both show it once, also one that was off at that moment, also when the note is sent five times or after a restart. Lose step 5: the old device goes from "we don't know" to "added" when the matching note arrives.
 - Test: with a pairing waiting, send a valid note of another pairing, a late note of an earlier one, one with the same name and time but another `P`, and one with the right `P` but a wrong signature or from a stranger: it stays "we don't know". Let two devices with the same name wait at once: each note confirms only its own. Send the matching one twice: one message, one change.
+- Test: the note before step 5. Let the matching note arrive while the old device is in "sent", and drop every step 5: it says "added" at once, and still does after the two minutes and after a restart. Then let step 5 arrive after the note, and the note after step 5: each time one message and one change. Let the note arrive just before, exactly at and just after the two minutes: always "added". Let storing it fail, or stop the app in the middle: after a restart the same note is handled again and the pairing becomes "added".
 - Test: restart the old device after the yes and before the note, and the new one after the save and before the note is sent, and then both: the matching note still confirms. Stop the old device between storing the record and sending step 4: it says "we don't know", never "added". Let storing the record fail: nothing is sent. After "not mine" there is no note, and signing out removes the waiting record.
 - Sources: NEW
 
