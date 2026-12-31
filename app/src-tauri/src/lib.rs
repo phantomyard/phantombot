@@ -284,13 +284,17 @@ fn updater_for(
     app: &AppHandle,
     feed: url::Url,
     auto: bool,
+    back_to_stable: bool,
 ) -> Result<tauri_plugin_updater::Updater, String> {
     use tauri_plugin_updater::UpdaterExt;
     let mut builder = app
         .updater_builder()
         .endpoints(vec![feed])
         .map_err(|e| e.to_string())?
-        .timeout(Duration::from_secs(30));
+        .timeout(Duration::from_secs(30))
+        .version_comparator(move |current, release| {
+            update::offers(&current, &release.version, back_to_stable)
+        });
     if !auto {
         // Notify-only: ask with a key the manifest has, we only want the version.
         if let Some(target) = update::probe_target(std::env::consts::OS, std::env::consts::ARCH) {
@@ -308,17 +312,22 @@ fn updater_for(
 /// background and reports "ready". Never holds the updater lock across I/O.
 async fn run_update_check(app: AppHandle) {
     let state = app.state::<AppState>();
-    let (generation, channel, auto) = {
+    let (generation, channel, auto, back_to_stable) = {
         let mut updater = state.updater.lock().unwrap();
         let Some(generation) = updater.begin_check() else {
             return;
         };
         publish_update(&app, updater.state());
-        (generation, updater.channel(), updater.is_auto())
+        (
+            generation,
+            updater.channel(),
+            updater.is_auto(),
+            updater.back_to_stable(),
+        )
     };
     let found = match resolve_feed(channel)
         .await
-        .and_then(|feed| updater_for(&app, feed, auto))
+        .and_then(|feed| updater_for(&app, feed, auto, back_to_stable))
     {
         Ok(checker) => checker.check().await.map_err(|e| e.to_string()),
         Err(err) => Err(err),

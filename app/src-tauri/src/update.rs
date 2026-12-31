@@ -14,6 +14,10 @@
 //!    githubReleases.ts). [`preview_feed_from_releases`] picks it; the URL
 //!    is built from the tag, never taken from the API.
 //!
+//! WAY BACK: choosing Stable on a Preview build offers the current stable
+//! version although its number is lower ([`offers`]). Nobody else is ever
+//! offered an older version.
+//!
 //! TRUST: the feed only says WHERE to download. tauri-plugin-updater checks
 //! every download against `pubkey` in tauri.conf.json (minisign) before it
 //! installs anything, so a wrong feed, a swapped asset or a hostile
@@ -136,6 +140,12 @@ pub fn preview_feed_from_releases(releases: &serde_json::Value) -> Option<url::U
     })
 }
 
+/// Whether a check offers `release` to an app on `current`. Newer always;
+/// older only on the way back from Preview to Stable.
+pub fn offers(current: &semver::Version, release: &semver::Version, back_to_stable: bool) -> bool {
+    release > current || (back_to_stable && release < current)
+}
+
 /// The release page for a version: the only page a notify-only install sends
 /// you to. Built from the version, never taken from the feed.
 pub fn release_page(version: &str) -> Option<String> {
@@ -223,12 +233,17 @@ pub fn probe_target(os: &str, arch: &str) -> Option<String> {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct UpdateSettings {
     pub channel: Channel,
     pub last_checked_at: Option<i64>,
     pub remind_later_until: Option<i64>,
+    /// The version that was running when the user left Preview for Stable.
+    /// Only that build may be offered an older version: any other one has
+    /// already made the way back, or was never on it.
+    #[serde(default)]
+    pub back_to_stable_from: Option<String>,
 }
 
 impl Default for UpdateSettings {
@@ -237,6 +252,7 @@ impl Default for UpdateSettings {
             channel: Channel::Stable,
             last_checked_at: None,
             remind_later_until: None,
+            back_to_stable_from: None,
         }
     }
 }
@@ -256,6 +272,10 @@ pub fn normalize(raw: Option<&serde_json::Value>) -> UpdateSettings {
             .unwrap_or(Channel::Stable),
         last_checked_at: positive(raw.and_then(|r| r.get("lastCheckedAt"))),
         remind_later_until: positive(raw.and_then(|r| r.get("remindLaterUntil"))),
+        back_to_stable_from: raw
+            .and_then(|r| r.get("backToStableFrom"))
+            .and_then(|v| v.as_str())
+            .map(str::to_string),
     }
 }
 
@@ -306,6 +326,8 @@ pub fn should_notify(
 
 /// The staged update vanished between "ready" and the install.
 pub const GONE: &str = "the downloaded update is gone; check again";
+const NOT_SAVED: &str =
+    "nothing was installed: the update settings could not be saved; check again";
 
 /// What `install` asks lib.rs to do.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -361,7 +383,16 @@ impl<P, B> Updater<P, B> {
     ) -> Self {
         let file = data_dir.join(SETTINGS_FILE);
         let raw: Option<serde_json::Value> = store::read_json(&file);
-        let settings = normalize(raw.as_ref());
+        let mut settings = normalize(raw.as_ref());
+        // Another build than the one that was switched: the way back is over,
+        // also if that version ever runs here again.
+        let way_back_over = settings
+            .back_to_stable_from
+            .as_ref()
+            .is_some_and(|from| *from != current_version);
+        if way_back_over {
+            settings.back_to_stable_from = None;
+        }
         let state = UpdateState {
             channel: settings.channel,
             capability: capability.0,
@@ -375,7 +406,7 @@ impl<P, B> Updater<P, B> {
             error: None,
             notify_pending: false,
         };
-        Self {
+        let updater = Self {
             file,
             settings,
             state,
@@ -384,7 +415,11 @@ impl<P, B> Updater<P, B> {
             staged: None,
             installing: false,
             in_place: false,
+        };
+        if way_back_over {
+            updater.save();
         }
+        updater
     }
 
     pub fn state(&self) -> &UpdateState {
@@ -395,6 +430,13 @@ impl<P, B> Updater<P, B> {
         self.settings.channel
     }
 
+    /// See [`offers`].
+    pub fn back_to_stable(&self) -> bool {
+        self.settings.channel == Channel::Stable
+            && self.settings.back_to_stable_from.as_deref()
+                == Some(self.state.current_version.as_str())
+    }
+
     pub fn is_auto(&self) -> bool {
         self.state.capability == "auto"
     }
@@ -403,9 +445,37 @@ impl<P, B> Updater<P, B> {
         is_check_due(self.settings.last_checked_at, now)
     }
 
+    /// While another version is being put in place, the file no longer holds
+    /// the way back: that version may be too old to know the setting, so it
+    /// would leave it for a later reinstall of this one. Memory keeps it, so a
+    /// failed install can be tried again.
     fn save(&self) {
-        if let Err(err) = store::write_json(&self.file, &self.settings) {
-            log::warn!("could not persist update settings: {err}");
+        // Logged in try_save; only an install has to know.
+        let _ = self.try_save();
+    }
+
+    fn try_save(&self) -> std::io::Result<()> {
+        let mut settings = self.settings.clone();
+        if self.installing || self.in_place {
+            settings.back_to_stable_from = None;
+        }
+        store::write_json(&self.file, &settings)
+            .inspect_err(|err| log::warn!("could not persist update settings: {err}"))
+    }
+
+    /// Whether a way back is in memory or still in the file. An earlier save
+    /// that failed can leave one in the file only. A file that is there but
+    /// cannot be read counts as holding one: it may be readable again later.
+    fn may_hold_way_back(&self) -> bool {
+        if self.settings.back_to_stable_from.is_some() {
+            return true;
+        }
+        match std::fs::read(&self.file) {
+            Ok(bytes) => {
+                let raw: Option<serde_json::Value> = serde_json::from_slice(&bytes).ok();
+                normalize(raw.as_ref()).back_to_stable_from.is_some()
+            }
+            Err(err) => err.kind() != std::io::ErrorKind::NotFound,
         }
     }
 
@@ -425,6 +495,8 @@ impl<P, B> Updater<P, B> {
             channel,
             last_checked_at: None,
             remind_later_until: None,
+            back_to_stable_from: (channel == Channel::Stable)
+                .then(|| self.state.current_version.clone()),
         };
         self.save();
         self.state = UpdateState {
@@ -453,7 +525,7 @@ impl<P, B> Updater<P, B> {
         Some(self.generation)
     }
 
-    /// A check finished: `Ok(Some((v, update)))` = v is newer on this ring,
+    /// A check finished: `Ok(Some((v, update)))` = v is on offer ([`offers`]),
     /// `Ok(None)` = up to date. Returns whether the result applied (same
     /// generation). A stale result changes NOTHING, the staged update included.
     pub fn finish_check(
@@ -469,6 +541,11 @@ impl<P, B> Updater<P, B> {
         match result {
             Ok(found) => {
                 self.settings.last_checked_at = Some(now);
+                // Nothing older or newer on offer: this IS the stable build,
+                // so the way back is done.
+                if found.is_none() {
+                    self.settings.back_to_stable_from = None;
+                }
                 self.save();
                 self.state.last_checked_at = Some(now);
                 self.state.error = None;
@@ -524,6 +601,7 @@ impl<P, B> Updater<P, B> {
         self.generation += 1;
         self.staged = None;
         self.in_place = true;
+        self.save();
         self.state.status = "ready";
         self.state.error = None;
         self.state.progress_percent = Some(100);
@@ -655,6 +733,18 @@ impl<P, B> Updater<P, B> {
             },
             _ => InstallAction::Nothing,
         };
+        if self.installing {
+            let saved = self.try_save();
+            // No hand-over while the file may keep the way back. A restart is
+            // not held up: `/update` has already put the other version in place.
+            if saved.is_err()
+                && matches!(action, InstallAction::InstallAndRestart(_))
+                && self.may_hold_way_back()
+            {
+                self.install_failed(NOT_SAVED.into());
+                return InstallAction::Nothing;
+            }
+        }
         if !matches!(action, InstallAction::Nothing) {
             self.dismiss();
         }
@@ -664,6 +754,7 @@ impl<P, B> Updater<P, B> {
     /// The install itself failed after "ready": surface it, start over.
     pub fn install_failed(&mut self, err: String) {
         self.installing = false;
+        self.save();
         self.generation += 1;
         self.staged = None;
         self.state.status = "error";
@@ -1043,6 +1134,184 @@ mod tests {
         );
         assert!(u.finish_check(g2, Ok(None), 3));
         assert_eq!(u.state().status, "up-to-date");
+    }
+
+    #[test]
+    fn only_the_way_back_to_stable_offers_an_older_version() {
+        let v = |s: &str| semver::Version::parse(s).unwrap();
+        for back in [false, true] {
+            assert!(offers(&v("1.1.9"), &v("1.1.10"), back));
+            assert!(!offers(&v("1.1.9"), &v("1.1.9"), back));
+        }
+        assert!(offers(&v("1.1.10"), &v("1.1.9"), true));
+        assert!(!offers(&v("1.1.10"), &v("1.1.9"), false));
+    }
+
+    #[test]
+    fn the_way_back_lasts_until_the_app_is_on_stable() {
+        let dir = tempfile::tempdir().unwrap();
+        // A Preview build put there by hand, on the default ring: left alone.
+        assert!(!updater(dir.path()).back_to_stable());
+
+        let mut u = updater(dir.path());
+        assert!(u.set_channel("preview"));
+        assert!(!u.back_to_stable());
+        assert!(u.set_channel("stable"));
+        assert!(u.back_to_stable());
+
+        // Offered, not installed yet, or the check failed: a restart keeps it.
+        let g = u.begin_check().unwrap();
+        assert!(u.finish_check(g, Ok(Some(("0.1.6".into(), ()))), 1));
+        assert_eq!(u.state().available_version.as_deref(), Some("0.1.6"));
+        let mut u = updater(dir.path());
+        assert!(u.back_to_stable());
+        let g = u.begin_check().unwrap();
+        assert!(u.finish_check(g, Err("offline".into()), 2));
+        assert!(updater(dir.path()).back_to_stable());
+
+        // On the stable build: done, also after a restart.
+        let g = u.begin_check().unwrap();
+        assert!(u.finish_check(g, Ok(None), 3));
+        assert!(!u.back_to_stable());
+        assert!(!updater(dir.path()).back_to_stable());
+
+        // Changing one's mind takes it back as well.
+        assert!(u.set_channel("preview"));
+        assert!(u.set_channel("stable"));
+        assert!(u.set_channel("preview"));
+        assert!(!updater(dir.path()).back_to_stable());
+    }
+
+    /// #1287 review (Kai): the permission belongs to the build that was
+    /// switched, so an installed way back cannot lead to a second one.
+    #[test]
+    fn the_way_back_ends_when_another_version_runs() {
+        let dir = tempfile::tempdir().unwrap();
+        let run = |v: &str| -> Updater { Updater::new(dir.path(), v.into(), AUTO) };
+        let mut u = run("1.1.577");
+        assert!(u.set_channel("preview"));
+        assert!(u.set_channel("stable"));
+        let g = u.begin_check().unwrap();
+        assert!(u.finish_check(g, Ok(Some(("1.1.575".into(), ()))), 1));
+
+        // Restarted before installing: still the switched build.
+        assert!(run("1.1.577").back_to_stable());
+        // Installed: over before the first check, wherever the feed points.
+        assert!(!run("1.1.575").back_to_stable());
+        // And over for good, also when that version comes back later.
+        assert!(!run("1.1.577").back_to_stable());
+
+        // A file that still names a build only counts on Stable.
+        let file = dir.path().join(SETTINGS_FILE);
+        let named =
+            |channel: &str| serde_json::json!({"channel": channel, "backToStableFrom": "1.1.577"});
+        store::write_json(&file, &named("preview")).unwrap();
+        assert!(!run("1.1.577").back_to_stable());
+        store::write_json(&file, &named("stable")).unwrap();
+        assert!(run("1.1.577").back_to_stable());
+    }
+
+    /// #1287 review (Kai): the Stable that gets installed may predate the
+    /// setting and quit without ever writing the file. Reinstalling the same
+    /// Preview must then not find the permission still there.
+    #[test]
+    fn installing_uses_up_the_way_back_unless_it_fails() {
+        let dir = tempfile::tempdir().unwrap();
+        let run = |v: &str| -> Updater { Updater::new(dir.path(), v.into(), AUTO) };
+        let ready = |u: &mut Updater| {
+            let g = u.begin_check().unwrap();
+            assert!(u.finish_check(g, Ok(Some(("1.1.574".into(), ()))), 1));
+            assert!(u.begin_download(g));
+            assert!(u.finish_download(g, Ok(()), 2));
+        };
+        let mut u = run("1.1.577");
+        assert!(u.set_channel("preview"));
+        assert!(u.set_channel("stable"));
+        ready(&mut u);
+        assert!(run("1.1.577").back_to_stable(), "downloaded, not installed");
+
+        // A failed install can be tried again, also after a restart.
+        assert_eq!(u.install(), InstallAction::InstallAndRestart(((), ())));
+        u.install_failed("no password given".into());
+        assert!(u.back_to_stable());
+        let mut u = run("1.1.577");
+        assert!(u.back_to_stable());
+
+        // Installed. No run of 1.1.574 here: it leaves the file as it is.
+        ready(&mut u);
+        assert_eq!(u.install(), InstallAction::InstallAndRestart(((), ())));
+        assert!(!run("1.1.577").back_to_stable());
+        u.remind_later(3);
+        assert!(!run("1.1.577").back_to_stable(), "a later save");
+
+        // The same when `/update` put the older version in place.
+        let mut u = run("1.1.577");
+        assert!(u.set_channel("preview"));
+        assert!(u.set_channel("stable"));
+        assert!(u.replaced("1.1.574", 4));
+        assert!(!run("1.1.577").back_to_stable());
+    }
+
+    /// The way back must be off the disk before the installer starts. When that
+    /// cannot be saved nothing is installed, and it can be tried again.
+    #[test]
+    fn no_install_while_the_way_back_cannot_be_cleared() {
+        let dir = tempfile::tempdir().unwrap();
+        let run = || -> Updater { Updater::new(dir.path(), "1.1.577".into(), AUTO) };
+        // A directory in the place of the temporary file: every save fails and
+        // the settings file stays as it was (also when run as root).
+        let block = dir.path().join(SETTINGS_FILE).with_extension("json.tmp");
+        let ready = |u: &mut Updater| {
+            let g = u.begin_check().unwrap();
+            assert!(u.finish_check(g, Ok(Some(("1.1.574".into(), ()))), 1));
+            assert!(u.begin_download(g));
+            assert!(u.finish_download(g, Ok(()), 2));
+        };
+        let mut u = run();
+        assert!(u.set_channel("preview"));
+        assert!(u.set_channel("stable"));
+        ready(&mut u);
+
+        std::fs::create_dir(&block).unwrap();
+        assert_eq!(u.install(), InstallAction::Nothing);
+        assert!(!u.is_installing());
+        assert_eq!(u.state().status, "error");
+        assert_eq!(u.state().error.as_deref(), Some(NOT_SAVED));
+        assert!(u.back_to_stable() && run().back_to_stable());
+
+        // Preview chosen, but not saved: only the file still has the way back.
+        let mut p = run();
+        assert!(p.set_channel("preview"));
+        ready(&mut p);
+        assert_eq!(p.install(), InstallAction::Nothing);
+
+        // The file cannot even be read (a directory in its place, for root's
+        // sake): it may still hold the way back, and here it does.
+        let file = dir.path().join(SETTINGS_FILE);
+        let aside = dir.path().join("aside");
+        std::fs::rename(&file, &aside).unwrap();
+        std::fs::create_dir(&file).unwrap();
+        ready(&mut p);
+        assert_eq!(p.install(), InstallAction::Nothing);
+        assert_eq!(p.state().error.as_deref(), Some(NOT_SAVED));
+        std::fs::remove_dir(&file).unwrap();
+        // No file at all holds nothing, so that install goes ahead.
+        ready(&mut p);
+        assert_eq!(p.install(), InstallAction::InstallAndRestart(((), ())));
+        std::fs::rename(&aside, &file).unwrap();
+        assert!(run().back_to_stable());
+
+        // Saving works again: the retry installs and uses it up.
+        std::fs::remove_dir(&block).unwrap();
+        ready(&mut u);
+        assert_eq!(u.install(), InstallAction::InstallAndRestart(((), ())));
+        assert!(!run().back_to_stable());
+
+        // Without a way back a failed save holds up nothing.
+        let mut u = run();
+        ready(&mut u);
+        std::fs::create_dir(&block).unwrap();
+        assert_eq!(u.install(), InstallAction::InstallAndRestart(((), ())));
     }
 
     /// #848 review (Kai): Stable check held, switch to Preview, Preview
