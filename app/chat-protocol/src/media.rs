@@ -4,7 +4,7 @@ use aes_gcm::{
     aead::{Aead, KeyInit},
     Aes256Gcm, Nonce,
 };
-use rand::RngCore;
+use rand::Rng;
 use sha2::{Digest, Sha256};
 
 use super::crypto::{Error, Result};
@@ -25,10 +25,8 @@ pub fn sha256_hex(bytes: &[u8]) -> String {
 }
 
 pub fn encrypt_file(plaintext: &[u8]) -> Result<EncryptedFile> {
-    let mut key = [0; 32];
-    let mut iv = [0; 12];
-    rand::rng().fill_bytes(&mut key);
-    rand::rng().fill_bytes(&mut iv);
+    let key: [u8; 32] = rand::rng().random();
+    let iv: [u8; 12] = rand::rng().random();
     let ciphertext = encrypt(plaintext, &key, &iv)?;
     let sha256_hex = sha256_hex(&ciphertext);
     Ok(EncryptedFile {
