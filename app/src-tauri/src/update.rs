@@ -464,11 +464,19 @@ impl<P, B> Updater<P, B> {
     }
 
     /// Whether a way back is in memory or still in the file. An earlier save
-    /// that failed can leave one in the file only.
-    fn holds_way_back(&self) -> bool {
-        let raw: Option<serde_json::Value> = store::read_json(&self.file);
-        self.settings.back_to_stable_from.is_some()
-            || normalize(raw.as_ref()).back_to_stable_from.is_some()
+    /// that failed can leave one in the file only. A file that is there but
+    /// cannot be read counts as holding one: it may be readable again later.
+    fn may_hold_way_back(&self) -> bool {
+        if self.settings.back_to_stable_from.is_some() {
+            return true;
+        }
+        match std::fs::read(&self.file) {
+            Ok(bytes) => {
+                let raw: Option<serde_json::Value> = serde_json::from_slice(&bytes).ok();
+                normalize(raw.as_ref()).back_to_stable_from.is_some()
+            }
+            Err(err) => err.kind() != std::io::ErrorKind::NotFound,
+        }
     }
 
     /// Switch ring. Unknown values and the current ring change nothing.
@@ -731,7 +739,7 @@ impl<P, B> Updater<P, B> {
             // not held up: `/update` has already put the other version in place.
             if saved.is_err()
                 && matches!(action, InstallAction::InstallAndRestart(_))
-                && self.holds_way_back()
+                && self.may_hold_way_back()
             {
                 self.install_failed(NOT_SAVED.into());
                 return InstallAction::Nothing;
@@ -1276,6 +1284,22 @@ mod tests {
         assert!(p.set_channel("preview"));
         ready(&mut p);
         assert_eq!(p.install(), InstallAction::Nothing);
+
+        // The file cannot even be read (a directory in its place, for root's
+        // sake): it may still hold the way back, and here it does.
+        let file = dir.path().join(SETTINGS_FILE);
+        let aside = dir.path().join("aside");
+        std::fs::rename(&file, &aside).unwrap();
+        std::fs::create_dir(&file).unwrap();
+        ready(&mut p);
+        assert_eq!(p.install(), InstallAction::Nothing);
+        assert_eq!(p.state().error.as_deref(), Some(NOT_SAVED));
+        std::fs::remove_dir(&file).unwrap();
+        // No file at all holds nothing, so that install goes ahead.
+        ready(&mut p);
+        assert_eq!(p.install(), InstallAction::InstallAndRestart(((), ())));
+        std::fs::rename(&aside, &file).unwrap();
+        assert!(run().back_to_stable());
 
         // Saving works again: the retry installs and uses it up.
         std::fs::remove_dir(&block).unwrap();
