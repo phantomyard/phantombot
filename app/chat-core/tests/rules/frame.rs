@@ -390,6 +390,26 @@ fn msg_030_a_yes_is_not_lost_when_it_cannot_be_saved() {
     }
 }
 
+/// The next attempt for an older message may be ten minutes away.
+#[test]
+fn msg_030_saving_a_yes_does_not_wait_for_another_message() {
+    let mut world = World::new();
+    world.relays[0].silent = true;
+    let anna = world.device("anna");
+    world.send(anna, "ben", "older");
+    world.wait(3_600_000);
+    let before = given(&world, anna, 0).len();
+    world.send(anna, "ben", "newer");
+    world.settle();
+    let newer = given(&world, anna, 0).split_off(before);
+    world.store_fails(anna, 2);
+    say_yes(&mut world, anna, 0, &newer);
+    world.wait(10_000);
+    let states = world.messages(anna, "ben").into_iter().map(|m| m.state);
+    let expected = [State::Sending, State::Sent].map(Some);
+    assert_eq!(states.collect::<Vec<_>>(), expected);
+}
+
 #[test]
 fn msg_030_a_store_that_keeps_failing_causes_no_rush() {
     let mut world = World::new();
