@@ -67,7 +67,7 @@ In a chat with a phantom, "/" at the start shows its commands with a short text,
 In a group or session "@" shows the members, without yourself. Choosing one puts "@" and the name in the text, so that everyone can read who is meant and a phantom sees that it is addressed.
 - Bug: none reported.
 - Test: type "@", choose a phantom, and send. The text that arrives has "@" and the name, and the phantom answers.
-- Old app: in a group made on 2026-12-31 the list did not appear at all: it stops on an error of its own (seen on the live app with two accounts). In the code, choosing a member puts in the name without "@".
+- Old app: typing "@" in a newly made group showed no list at all (seen on the live app with two accounts; not tried in an older group). In the code, choosing a member puts in the name without "@".
 - Sources: CODE
 
 ### CMP-012 Suggestions stay out of your way
