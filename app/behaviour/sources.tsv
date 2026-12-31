@@ -854,7 +854,7 @@ T:e2e/e2e-groups-ui-attribution
 T:e2e/e2e-hamburger-avatar-reload		
 T:e2e/e2e-local-relay-smoke		
 T:e2e/e2e-logout		
-T:e2e/e2e-message-requests		
+T:e2e/e2e-message-requests		removed feature: a stranger no longer opens a chat; MSG-046 is the rule now
 T:e2e/e2e-p2p-edit		
 T:e2e/e2e-p2p-full		
 T:e2e/e2e-p2p-messaging		
@@ -1101,7 +1101,7 @@ T:phantomchat/mesh-signaling
 T:phantomchat/message-identity-triple		
 T:phantomchat/message-loss-recovery		
 T:phantomchat/message-requests-cache		
-T:phantomchat/message-requests		
+T:phantomchat/message-requests		removed feature: requests from strangers; MSG-046 is the rule now
 T:phantomchat/message-router		
 T:phantomchat/message-store-cache		
 T:phantomchat/message-store-retention		
@@ -1154,7 +1154,7 @@ T:phantomchat/phantom-update-pill-release
 T:phantomchat/phantom-update-pill-stale		
 T:phantomchat/phantom-update-pill-touch		
 T:phantomchat/phantom-update		
-T:phantomchat/phantomchat-add-peer-dialog		
+T:phantomchat/phantomchat-add-peer-dialog		removed feature: an older kind of address that no screen uses any more
 T:phantomchat/phantomchat-bridge		
 T:phantomchat/phantomchat-cleanup-idb		
 T:phantomchat/phantomchat-cleanup		
@@ -1384,7 +1384,7 @@ R:bubble-rendering-1	Kind 0 profile must be PUBLISHED during onboarding (not jus
 R:bubble-rendering-2	P2P messages are populated in mirrors automatically via the bridge pipeline (Worker calls getHistory → saveMessages → mirror).	
 R:bubble-rendering-3	Calling appMessagesManager.getHistory({peerId, limit: 1}) from the main thread pollutes the Worker's history cache — it marks the slice as SliceEnd.Both fulfill	
 R:bubble-rendering-4	history_append is a one-shot event that only fires when the chat is open with an active bubbles.ts listener. For messages arriving while the chat is closed, use	
-R:bubble-rendering-5	When auto-adding an unknown sender as a contact from handleRelayMessage, also inject the User object into apiManagerProxy.mirrors.peers[peerId] + call reconcile	
+R:bubble-rendering-5	When auto-adding an unknown sender as a contact from handleRelayMessage, also inject the User object into apiManagerProxy.mirrors.peers[peerId] + call reconcile	outdated: strangers no longer become contacts; MSG-046 is the rule now
 R:bubble-rendering-6	For new dialogs from unknown senders, dialogs_multiupdate must be dispatched TWICE: first dispatch adds the dialog via sortedList.add() (returns early, skips se	
 D:ACCOUNT-CATALOG	whole document	
 D:GROUP-REQUESTS	whole document	

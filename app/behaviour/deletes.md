@@ -66,7 +66,7 @@ At start the list is compared with the stored chats. Missing chats are added. A 
 The contact disappears from every list. Everything they send is dropped: direct messages, group invites, messages in shared groups, requests to change a group, and calls to local tools. The person sees nothing of it.
 - Bug: a deleted phantom kept talking and its chat came back.
 - Test: delete a contact, then send each of those five kinds. Nothing is stored, shown or run.
-- Sources: P520, R:agents-17, T:phantomchat/delete-is-final
+- Sources: P520, R:agents-17, T:phantomchat/delete-is-final, T:phantomchat/stored-mapping-cache-eviction
 
 ### DEL-021 A phantom on the same computer gets no exception
 A local phantom is normally trusted, but a delete is stronger. It is also not added again automatically at the next start.
@@ -78,13 +78,13 @@ A local phantom is normally trusted, but a delete is stronger. It is also not ad
 The block ends when the person adds the contact again, on this device or another. Automatic changes never do that, however new their date is: profile updates, incoming messages, old sync data or an old app version.
 - Bug: every automatic profile update got a new date, which beat the older delete.
 - Test: after a delete, apply a profile update, a sync record with a later date, and an old message. Still deleted. Add by hand on a second device: it returns on both.
-- Sources: P185, P520, I180, R:agents-12, T:phantomchat/sync-crdt, T:phantomchat/contacts-sync-adapter, T:phantomchat/virtual-peers-tombstone
+- Sources: P185, P520, I180, R:agents-12, T:phantomchat/sync-crdt, T:phantomchat/contacts-sync-adapter, T:phantomchat/virtual-peers-tombstone, T:phantomchat/virtual-peers-db-deliberate-add
 
 ### DEL-023 Adding again is all or nothing
 The proof that the person added the contact on purpose is saved together with the contact, before the block is lifted. If saving fails, the person sees an error and the contact stays deleted.
 - Bug: the block was lifted first. When the next step failed, the contact disappeared again later without a word.
 - Test: make saving fail while adding a deleted contact. Error shown, still blocked.
-- Sources: P189, I186
+- Sources: P189, I186, T:phantomchat/add-p2p-contact-readd
 
 ### DEL-024 The block survives a cleanup that fails
 The block is written before anything else is cleaned up. A failed cleanup is retried at a later start.
@@ -102,7 +102,7 @@ Other devices that are online drop the contact without a restart. Devices that a
 Not only the contact but also the chat, the messages and any placeholder made when the contact was added.
 - Bug: a leftover placeholder message was enough to show the deleted contact again.
 - Test: sync a delete to a device that has the chat. Contact, chat and stored messages are all gone.
-- Sources: P199, I198, T:phantomchat/contacts-sync-adapter
+- Sources: P199, I198, T:phantomchat/contacts-sync-adapter, T:phantomchat/contacts-residue-wipe
 
 ### DEL-027 Deleting a Provider contact also deletes the phantom behind it
 Its keys, settings, memory and history are removed on the computer that runs it, also when the delete came from another device. For any other phantom or a human, only the contact goes. The question names what will be removed.
@@ -170,7 +170,7 @@ Sync runs at start, on return to the app, after a reconnect and at regular times
 Saving the same profile again does not make a contact look newer.
 - Bug: routine refreshes made an old copy win over the delete.
 - Test: save an identical profile twice. The contact's date stays the same.
-- Sources: P156, I155, R:agents-11
+- Sources: P156, I155, R:agents-11, T:phantomchat/virtual-peers-db-migration
 
 ### DEL-048 Never write over sync data that cannot be read
 If the relay is unreachable, or its data is damaged or from a newer app version, the device changes nothing there. One damaged item does not spoil the rest.

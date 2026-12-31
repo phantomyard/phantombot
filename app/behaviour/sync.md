@@ -73,7 +73,7 @@ Archive and unarchive are only changed by someone doing it. Another change to th
 If you typed a name, a new profile name of that contact does not replace it. If you did not, the shown name follows their profile. The list and the top of the chat change together, without opening the chat again.
 - Bug: your name was replaced by the start of the key after a restart, or a contact's new name never came through.
 - Test: contact 1 has your own name, contact 2 has not. Both change their profile name. Only contact 2 changes on screen, in the list and in the chat, also after a restart.
-- Sources: P60, Cd91b7b8, C7401e49, R:virtual-mtproto-middleware-rules-1, R:virtual-mtproto-middleware-rules-4, T:phantomchat/rename-p2p-contact, T:phantomchat/peer-profile-cache, T:phantomchat/virtual-peers-db
+- Sources: P60, Cd91b7b8, C7401e49, R:virtual-mtproto-middleware-rules-1, R:virtual-mtproto-middleware-rules-4, T:phantomchat/rename-p2p-contact, T:phantomchat/peer-profile-cache, T:phantomchat/virtual-peers-db, F:5329aa12
 
 ## Read state
 
