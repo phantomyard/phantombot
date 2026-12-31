@@ -1,20 +1,20 @@
 # Chat list and folders
 
 Status: first draft, needs a second reader. Not yet run against the old app.
-The text in a row, the unread number and moving up are in messages.md (MSG-080 to MSG-091). Pins, archive and unread marks of groups and sessions are in groups.md (GRP-060 to GRP-064). What follows you to other devices is in sync.md. Sizes and colours are in the part on the look of each screen.
+The text in a row, the unread number and moving up are in messages.md (MSG-080 to MSG-091). Pins, archive and unread marks of groups and tasks are in groups.md (GRP-060 to GRP-064). What follows you to other devices is in sync.md. Sizes and colours are in the part on the look of each screen.
 
 ## Folders
 
 ### LST-001 Four fixed folders, always in the same order
-Chats is first, then Groups, Sessions, and Archived last. Another order from an old version or another device is put right. The folder that opens at start does not change the order.
+Chats is first, then Groups, Tasks, and Archived last. Another order from an old version or another device is put right. The folder that opens at start does not change the order.
 - Bug: Sessions or an own folder stood before Chats.
 - Test: load an old account with a different order. Chats is first and Archived last, at the left and on top.
 - Sources: P390, Cc3da0bc, T:phantomchat/folders-default-order
 
 ### LST-002 Each chat is in one folder
-Chats has direct chats only. A group is in Groups, a session in Sessions, and anything archived only in Archived. This holds for the list, the number on the folder and "Mark all as read", at start and after every new message.
+Chats has direct chats only. A group is in Groups, a task in Tasks, and anything archived only in Archived. This holds for the list, the number on the folder and "Mark all as read", at start and after every new message.
 - Bug: groups came back into Chats with the first new message.
-- Test: receive in a group, a session and an archived group. None shows up in Chats, and the number on Chats stays the same. "Mark all as read" on Chats leaves Groups alone.
+- Test: receive in a group, a task and an archived group. None shows up in Chats, and the number on Chats stays the same. "Mark all as read" on Chats leaves Groups alone.
 - Sources: P282, I284, T:phantomchat/chats-folder-excludes-groups
 
 ### LST-003 The number on a folder counts chats with something new
@@ -27,13 +27,13 @@ Every folder counts all its unread chats. The number is grey when all of them ar
 ### LST-004 You choose which folder opens first
 The menu of a folder can make it the first one at start, on this device. You go there at once and get a short confirmation. "Use Chats as Default" undoes it. If that folder no longer exists, Chats opens. Archived cannot be chosen.
 - Bug: after a change or a reset the app kept opening at the wrong folder.
-- Test: choose Sessions and restart: Sessions opens. Reset it: Chats opens now and after a restart. There is no such choice on Archived.
+- Test: choose Tasks and restart: Tasks opens. Reset it: Chats opens now and after a restart. There is no such choice on Archived.
 - Sources: P275, P390, T:e2e/e2e-default-folder, T:phantomchat/folders-default-menu, T:phantomchat/archive-context-menu
 
 ### LST-005 Choosing a folder always shows that folder
 It does not matter how you choose it: a press, its menu, search or a swipe. What was open over the list closes, and the marked folder is the one you see.
 - Bug: a folder was marked while the list still showed another.
-- Test: open Archived, then use the menu of Sessions to make it the first folder. The list shows Sessions.
+- Test: open Archived, then use the menu of Tasks to make it the first folder. The list shows Tasks.
 - Old app: that test fails. Sessions is marked, but the list still shows Archived until you go back.
 - Sources: I392, I393
 
@@ -46,7 +46,7 @@ It is marked while you are in it, and the others are not. It has its own number,
 ### LST-007 A link to a chat goes before the first folder
 If you start the app from a notification or a link, that chat opens, whatever folder you chose for the start.
 - Bug: the choice of folder could take the chat away from under the link.
-- Test: with Sessions as first folder, press a notification of a direct chat while the app is closed. That chat is open.
+- Test: with Tasks as first folder, press a notification of a direct chat while the app is closed. That chat is open.
 - Sources: P275
 
 ### LST-008 A press on the folder you are in goes to the top
@@ -84,11 +84,11 @@ Sending, receiving, typing or a phantom at work does not take away a row and put
 ### LST-022 "Nothing here" only when that is true
 The message for an empty folder waits until loading is ready, and goes away with the first row. A failed load does not show it.
 - Bug: the empty picture flashed at every switch, or stayed over a list with a chat in it.
-- Test: slow down storage and switch between Sessions and Chats: no empty picture. Open a folder that is empty: the message. Receive a first chat: it is gone.
+- Test: slow down storage and switch between Tasks and Chats: no empty picture. Open a folder that is empty: the message. Receive a first chat: it is gone.
 - Sources: P489, Cc90f26c, T:phantomchat/empty-space-pane-teardown, T:e2e/e2e-empty-chats-flash
 
 ### LST-023 An empty folder tells what to do next
-It says which folder you are in and offers the next step: add a contact, make a group, or start a session.
+It says which folder you are in and offers the next step: add a contact, make a group, or start a task.
 - Bug: an empty screen looks like a fault.
 - Test: open every folder on a new account. Each has its own text and a button that works.
 - Old app: without contacts, the text in Chats tells you to sync your contacts with the PhantomChat app for Android or iOS, but its links open telegram.org. The other folders only say that they are empty.
@@ -155,7 +155,7 @@ Archived is not different: same height and same size of picture.
 ### LST-040 A press opens the chat, a second press shows its pane
 On a wide window, a press on the chat that is already open opens the pane to edit it, and the next press closes it. On a phone a press always goes to the chat. With Ctrl or Cmd you get a new tab.
 - Bug: the pane opened again in place of closing. On a phone you could not get back to the chat.
-- Test: press the same row three times on a wide window: chat, pane, no pane. Do it on a phone: always the chat. Do it for a contact, a group and a session, and from the top of the chat.
+- Test: press the same row three times on a wide window: chat, pane, no pane. Do it on a phone: always the chat. Do it for a contact, a group and a task, and from the top of the chat.
 - Sources: P442, P452, T:phantomchat/group-edit-sidebar, T:phantomchat/peer-editor-toggle, T:e2e/e2e-selected-row-click
 
 ### LST-041 The pane closes when you go on with something else
@@ -165,9 +165,9 @@ Another chat, a folder, the text box or a menu closes it. A choice or a question
 - Sources: P477, P479, T:phantomchat/peer-editor-dismiss
 
 ### LST-042 The menu of a row has only what works
-Edit, new tab, read or unread, pin, mute, archive for groups and sessions, and delete as the last one. For an admin of a group it says "Delete", for a member "Leave".
+Edit, new tab, read or unread, pin, mute, archive for groups and tasks, and delete as the last one. For an admin of a group it says "Delete", for a member "Leave".
 - Bug: things were offered that did nothing, such as leaving a group as its only admin.
-- Test: open the menu for a contact, a group as admin, a session as member and an archived one. Every entry does what it says.
+- Test: open the menu for a contact, a group as admin, a task as member and an archived one. Every entry does what it says.
 - Sources: P282, T:phantomchat/archive-context-menu
 
 ### LST-043 Every way to pin gives the same result

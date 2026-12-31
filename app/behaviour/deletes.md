@@ -224,9 +224,9 @@ A removal wins over any addition with the same or an earlier time, whatever orde
 - Sources: P507, I505, T:phantomchat/group-membership-authz-resurrection
 
 ### DEL-066 The admin sees Delete, members see Leave
-For sessions the words are Delete Session and Leave Session. If the role cannot be read, the app shows Leave.
+For tasks the words are Delete Task and Leave Task. If the role cannot be read, the app shows Leave.
 - Bug: admins saw "Leave Group" on a button that deleted the group.
-- Test: open the menu as admin, as member and with the group data unreadable, for a group and a session.
+- Test: open the menu as admin, as member and with the group data unreadable, for a group and a task.
 - Sources: P314, P368, T:phantomchat/delete-dialog-session-wording, T:phantomchat/chat-menu-controls
 
 ## Deleting messages

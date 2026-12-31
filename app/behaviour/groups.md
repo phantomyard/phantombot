@@ -1,9 +1,9 @@
-# Groups and sessions
+# Groups and tasks
 
 Status: checked by a second reader against the old code. Not run in the old app.
 Deleting, leaving and coming back are in deletes.md (DEL-060 to DEL-066). How names, archive and members reach your own devices is in sync.md. Folders, sorting and search are in the part on the chat list.
 
-A group is a chat with several members and one admin. A session is the same thing for work with a phantom: it starts with one contact, takes its name from the first message and has its own folder. Everything here holds for both, unless it says otherwise. There is no server that keeps the member list: every member has a copy, and the admin's changes are sent to each of them, encrypted.
+A group is a chat with several members and one admin. A task is the same thing for work with a phantom. Today's app calls it a session, so the Bug and Old app lines and the sources use that word. A task starts with one contact, takes its name from the first message and has its own folder. Everything here holds for both, unless it says otherwise. There is no server that keeps the member list: every member has a copy, and the admin's changes are sent to each of them, encrypted.
 
 ## Making a group
 
@@ -14,7 +14,7 @@ Choose the members, give a name, and the chat opens. It is in the list of every 
 - Sources: P12, C796df94, C2fc2068, Cfadd6ea, Cbf761be, T:phantomchat/group-inject-create-dialog, T:phantomchat/group-create-row-order, T:fuzz/postconditions/groups, F:e60cef56
 
 ### GRP-002 The plus button does what the folder is about
-In Groups it opens the list to choose members. In Sessions it starts a session (GRP-020). Everywhere else it opens the contacts.
+In Groups it opens the list to choose members. In Tasks it starts a task (GRP-020). Everywhere else it opens the contacts.
 - Bug: the old menu opened out of view, so the button looked dead.
 - Test: press plus in each folder, on a wide and a narrow window.
 - Sources: P282
@@ -34,7 +34,7 @@ Every new group has its own id, made from the admin's key and a random part (onl
 ### GRP-005 The marker for "group made" is not a message
 It gives an empty chat its place in the list. It is never sent, never shown as an empty bubble, and always comes before the first message, also when both have the same second.
 - Bug: a new session showed an empty bubble with ticks. The list kept saying "created the group" after the first message.
-- Test: open a new session: no bubble. Send a message right away and restart: the list shows that message, and there is one bubble.
+- Test: open a new task: no bubble. Send a message right away and restart: the list shows that message, and there is one bubble.
 - Sources: P387, I388, T:phantomchat/group-create-row-order, T:e2e/e2e-empty-session
 
 ## Messages in a group
@@ -59,7 +59,7 @@ Each message has its writer's name and picture, live and after a restart, in the
 - Sources: C499a1da, Cfca4cc1, I389, F:ee66f7ae, T:phantomchat/group-sender-attribution, T:e2e/e2e-groups-ui-attribution, F:3ce67f93, T:phantomchat/phantomchat-peer-mapper
 
 ### GRP-012 Someone you only know from a group is not a contact
-Members do not appear in your contacts or in the list for a new chat until you add them. A group or session is never a contact.
+Members do not appear in your contacts or in the list for a new chat until you add them. A group or task is never a contact.
 - Bug: group members and even whole groups showed up in the list of contacts.
 - Test: join a group with strangers. The contacts are unchanged. Add one: now that one is there, once.
 - Sources: P307, T:phantomchat/session-class-stability
@@ -91,9 +91,9 @@ Any member can react to any message, and all members and your own devices see it
 - Sources: C148cba4, C89d602a, T:phantomchat/group-reactions-apply, T:phantomchat/group-reactions-wiring
 
 ### GRP-016 "Is typing" shows in the group, with the name
-It appears in that group or session and not in the direct chat with that person. Several people are named together.
+It appears in that group or task and not in the direct chat with that person. Several people are named together.
 - Bug: it showed in the wrong chat, or not at all in a session.
-- Test: let two members type in a group, and a phantom work in a session. The names show there, and the direct chats show nothing.
+- Test: let two members type in a group, and a phantom work in a task. The names show there, and the direct chats show nothing.
 - Sources: T:phantomchat/typing-receive, T:phantomchat/typing-relay-dispatch
 
 ### GRP-017 Messages sent in the same second keep their order
@@ -115,24 +115,24 @@ Under the name you see how many members there are. It changes with every add, re
 - Test: add and remove members and compare on all devices. Open an old link to a group you left.
 - Sources: F:e8327b23, T:phantomchat/group-ui-integration
 
-## Sessions
+## Tasks
 
-### GRP-020 Plus starts a session in as few steps as possible
-With no contacts you go to "New contact", and that contact becomes the session. With one contact the session opens directly. With more you choose one. Choosing a contact always starts a session, also when the direct chat with that contact is open.
+### GRP-020 Plus starts a task in as few steps as possible
+With no contacts you go to "New contact", and that contact becomes the task. With one contact the task opens directly. With more you choose one. Choosing a contact always starts a task, also when the direct chat with that contact is open.
 - Bug: the first press opened a direct chat, and choosing the contact of the open chat opened the edit pane.
-- Test: do it with zero, one and three contacts, and with the direct chat open. Each gives one new session.
+- Test: do it with zero, one and three contacts, and with the direct chat open. Each gives one new task.
 - Sources: P292, P460, T:phantomchat/session-plus, T:phantomchat/session-pick-hook, T:e2e/e2e-sessions-plus
 
-### GRP-021 Phantoms in your sessions can be chosen too
-If you have sessions but no direct chats, plus offers the phantoms from those sessions.
+### GRP-021 Phantoms in your tasks can be chosen too
+If you have tasks but no direct chats, plus offers the phantoms from those tasks.
 - Bug: still open in the old app. It asks for a new contact, although you are already working with several phantoms.
-- Test: use an account with two sessions and no direct chat. Press plus: both phantoms can be chosen.
+- Test: use an account with two tasks and no direct chat. Press plus: both phantoms can be chosen.
 - Sources: I531
 
-### GRP-022 A session takes its name from the first words you send
-It starts as "New session". The first text, or the caption of a first file, becomes the name: the first 128 characters on one line, without dots at the end. A file without a caption changes nothing; the next text does. This happens once, and never for a group.
+### GRP-022 A task takes its name from the first words you send
+It starts as "New task". That is only how it is shown: the automatic name that is sent and synced stays "New session", because today's app recognises an unnamed one by it. One made in today's app shows as "New task" too. The first text, or the caption of a first file, becomes the name: the first 128 characters on one line, without dots at the end. A file without a caption changes nothing; the next text does. This happens once, and never for a group.
 - Bug: a session that began with a file was called "New session" for ever.
-- Test: start with a text, a long text with line breaks, a file with a caption and a file without one followed by a text. Send a second text: the name stays.
+- Test: start with a text, a long text with line breaks, a file with a caption and a file without one followed by a text. Send a second text: the name stays. Start one here and open it in today's app before the first text: it is called "New session" there, and the first text names it on both.
 - Sources: P359, P384, P474, T:phantomchat/session-peer-class, T:phantomchat/group-chat-api
 
 ### GRP-023 A name a person chose always wins
@@ -141,22 +141,22 @@ An automatic name never replaces it, also when both happen at the same moment or
 - Test: send the first text and rename within two seconds. Restart, and sign in on a second device. Your name stays.
 - Sources: P360, I365, T:phantomchat/group-name-revert-replay, T:phantomchat/group-request-title-race
 
-### GRP-024 Start a session from selected text
-Select text in a chat and choose "Open New Session". You choose the contact, and the text is in the new session's message box with its line breaks. It is not sent. On a phone the list comes forward first. The chat you came from stays open behind it if you stop.
+### GRP-024 Start a task from selected text
+Select text in a chat and choose "Open New Task". You choose the contact, and the text is in the new task's message box with its line breaks. It is not sent. On a phone the list comes forward first. The chat you came from stays open behind it if you stop.
 - Bug: the text was lost while the chat opened, or the menu seemed to do nothing on a phone.
 - Test: do it on a wide window and a phone, choose a contact, and restart before sending: the text is still there. Do it again and cancel.
 - Sources: P400, T:phantomchat/session-from-selection, T:phantomchat/session-column-reveal
 
-### GRP-025 A session is always a session
-It is in Sessions on every device and never in Groups or Chats, whatever version made or synced it. If a device has it in the wrong place, it moves by itself and keeps its history, unread number, pin and archive.
+### GRP-025 A task is always a task
+It is in Tasks on every device and never in Groups or Chats, whatever version made or synced it. What is sent and synced keeps marking it as a session, so today's app and the phantoms still know it. If a device has it in the wrong place, it moves by itself and keeps its history, unread number, pin and archive.
 - Bug: sessions jumped between the two folders, or disappeared until a reload.
-- Test: sync a session from an old version that did not mark it as one. It is in Sessions, with its history and pin. Make the move fail halfway: nothing is lost and it moves the next time.
+- Test: sync a task from an old version that did not mark it as one. It is in Tasks, with its history and pin. Make the move fail halfway: nothing is lost and it moves the next time.
 - Sources: P294, P307, I296, I297, I313, T:phantomchat/group-class-reconcile, T:phantomchat/group-relocate-carried-state, T:phantomchat/session-class-stability, T:phantomchat/session-dialog-moves, T:phantomchat/session-peer-class
 
 ### GRP-026 The words say what it is
-In a session every menu, question and button says "session", and in a group "group". The edit pane itself just says "Name", "Members" and "Add Members".
+In a task every menu, question and button says "task", and in a group "group". The word "session" is not shown anywhere, except in a name someone typed; such a name is never changed. The edit pane itself just says "Name", "Members" and "Add Members".
 - Bug: sessions asked whether you wanted to delete the group.
-- Test: go through edit, leave, delete, make admin and remove member in both, in each language and after an update from an older version.
+- Test: go through edit, leave, delete, make admin and remove member in both, in each language and after an update from an older version. Name a task "Session notes" in today's app: here it has the same name.
 - Sources: P462, T:phantomchat/session-wording-langpack, T:e2e/e2e-session-wording
 
 ## The edit pane
@@ -164,7 +164,7 @@ In a session every menu, question and button says "session", and in a group "gro
 ### GRP-030 One pane for name and members
 It opens from the menu, from the picture at the top, and by clicking the chat that is already open. The same click closes it. On a narrow window, where the list and the chat are not side by side, that click opens the chat. A click with Ctrl, Cmd or Shift, and a click on a search result, do what they always do.
 - Bug: a second, almost empty pane from the old design opened for some groups.
-- Test: open and close it in each way for a group and a session, and switch between two groups: the pane always shows the right one.
+- Test: open and close it in each way for a group and a task, and switch between two groups: the pane always shows the right one.
 - Sources: P137, P138, P302, P438, T:phantomchat/group-edit-sidebar
 
 ### GRP-031 The check button is always there and means "done"
@@ -266,7 +266,7 @@ A change with a date more than a minute in the future is ignored, so it cannot b
 ### GRP-060 Archive takes it away and makes it read-only
 It moves at once to the one archive that all chats share, on all your devices. New messages do not bring it back. You cannot write or send a file there, also not by dropping a file or trying again. Unarchive puts it back in its own folder.
 - Bug: it stayed in the list until you left the folder, and every new message put it back.
-- Test: archive a group and a session. They go at once. Let someone write: they stay in the archive. Drop a file on the chat: refused. Unarchive.
+- Test: archive a group and a task. They go at once. Let someone write: they stay in the archive. Drop a file on the chat: refused. Unarchive.
 - Sources: P292, P307, P318, T:phantomchat/archive-live-refresh, T:phantomchat/group-chat-api
 
 ### GRP-061 Pin and "mark as unread" stay
@@ -282,15 +282,15 @@ The chat goes to where its last message puts it, not to the top. That is also ri
 - Sources: P321, P335, I316, I332, T:phantomchat/group-pin-space-move, T:phantomchat/group-dialog-flags
 
 ### GRP-064 Folders count what is really unread
-A new message lights the number on Sessions or Groups. It counts chats and not messages. Your own message, an open chat and older messages for a new member do not count. Reading clears both the chat and the folder.
+A new message lights the number on Tasks or Groups. It counts chats and not messages. Your own message, an open chat and older messages for a new member do not count. Reading clears both the chat and the folder.
 - Bug: a session showed unread while its folder did not.
-- Test: receive five messages in one session: the folder says 1. Read it: gone, also when messages come in at that moment.
+- Test: receive five messages in one task: the folder says 1. Read it: gone, also when messages come in at that moment.
 - Sources: P381, T:phantomchat/session-folder-unread, T:phantomchat/group-207-honest-dialog
 
 ## Phantoms that ask for a change
 
 ### GRP-070 A phantom can ask, your app decides
-A phantom in a group or session can ask to add a phantom, remove one (also itself) or change the name. Your app checks it and makes the change as admin, so other members see a normal change. The question and the answer never show as a message.
+A phantom in a group or task can ask to add a phantom, remove one (also itself) or change the name. Your app checks it and makes the change as admin, so other members see a normal change. The question and the answer never show as a message.
 - Bug: a phantom had no way to bring in help, and people had to do it by hand.
 - Test: let a phantom ask for each. It is done within seconds, the phantom hears the result, and no chat shows the request.
 - Sources: P509, P513, I483, D:GROUP-REQUESTS, T:phantomchat/group-requests
@@ -302,9 +302,9 @@ The one asking must be a member and a Phantom or Provider contact of yours. You 
 - Sources: P509, P540, D:GROUP-REQUESTS, T:phantomchat/group-requests
 
 ### GRP-072 A phantom does not take away the name you chose
-On its own it can only rename a session that still has an automatic name, never a group. If you ask the phantom to rename, it may change any name, and that then counts as your choice. If you rename it while the request is on its way, yours stays.
+On its own it can only rename a task that still has an automatic name, never a group. If you ask the phantom to rename, it may change any name, and that then counts as your choice. If you rename it while the request is on its way, yours stays.
 - Bug: a phantom's name could replace one a person had just typed.
-- Test: rename a session yourself and let the phantom try: refused. Ask it to: done. Then let it try again on its own: refused.
+- Test: rename a task yourself and let the phantom try: refused. Ask it to: done. Then let it try again on its own: refused.
 - Sources: P509, P511, D:GROUP-REQUESTS, T:phantomchat/group-requests, T:phantomchat/group-request-title-race
 
 ### GRP-073 A phantom can name another one by its name

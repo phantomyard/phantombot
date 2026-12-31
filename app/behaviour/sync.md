@@ -8,7 +8,7 @@ What a delete does on other devices is in deletes.md (DEL-025, DEL-026, DEL-040 
 ## What is the same on every device
 
 ### SYN-001 These things follow you
-Contacts with the names you gave them and their type (Phantom, Human or Provider), groups and sessions with their name and members, archive, pin, mute and "marked as unread" for every chat, how far you have read, folders with their chats and order, and your own profile. You do not have to press anything.
+Contacts with the names you gave them and their type (Phantom, Human or Provider), groups and tasks with their name and members, archive, pin, mute and "marked as unread" for every chat, how far you have read, folders with their chats and order, and your own profile. You do not have to press anything.
 - Bug: a new device came up without contacts, or showed other folders and archived chats than the first.
 - Test: with two devices, change each of these on A. B shows it without a restart. Then sign in on a third, empty device: it shows the same. Do pin, mute and "mark as unread" for a direct chat too.
 - Old app: for a direct chat, pin and "marked as unread" stay on one device, and a mute always does. The type of a contact must be chosen again on each device.
@@ -61,7 +61,7 @@ What you change while a device is fetching or applying data is kept and sent aft
 ### SYN-014 A new name does not go back to the old one
 The name of a group counts from when it was really changed. Another change to that group, a new device that builds it up again, or an old rename that arrives late never brings back an older name.
 - Bug: sessions were called "New session" again on every device after signing in on a new one.
-- Test: rename a session, sign in on a new device, and let the original "created" message arrive last. The new name stays on all devices. Repeat with a member change on an old device.
+- Test: rename a task, sign in on a new device, and let the original "created" message arrive last. The new name stays on all devices. Repeat with a member change on an old device.
 - Sources: P441, I364, T:phantomchat/groups-sync-name-merge, T:phantomchat/groups-sync-info-watermark
 
 ### SYN-015 Archive follows the last real press
@@ -114,7 +114,7 @@ No answer, or an early empty answer, leads to another try. Nothing is deleted or
 - Sources: Cac96414, P307
 
 ### SYN-033 Your devices fill each other's gaps
-When two of your devices are both on, the open chat is compared, whether it is a direct chat, a group or a session, and a device that misses recent messages (the last 500) gets them from the other, also when the relays no longer have them. This only adds messages. It never brings back a deleted one (DEL-001, DEL-080).
+When two of your devices are both on, the open chat is compared, whether it is a direct chat, a group or a task, and a device that misses recent messages (the last 500) gets them from the other, also when the relays no longer have them. This only adds messages. It never brings back a deleted one (DEL-001, DEL-080).
 - Bug: a message that a relay had dropped was missing on one device for ever.
 - Test: remove ten messages from A's store and from the relay, open the chat on A and B. A has them back, at the right place. Delete one on A first: that one does not come back. Repeat in a group.
 - Old app: this works for direct chats only.
@@ -137,7 +137,7 @@ Each try has a time limit, and the wait between tries grows to at most a minute.
 ### SYN-041 A failed sync does not lock your chats
 You can keep reading and writing in all chats when the list of groups cannot be fetched. Only a chat of which the device knows that something changed, and does not know what, waits, and your text stays in the box.
 - Bug: one failed request blocked sending in every group.
-- Test: make the group list unreadable for good. Sending works in a direct chat, a group and a session. Tell the device that one group has changed: only that one waits, and the draft stays.
+- Test: make the group list unreadable for good. Sending works in a direct chat, a group and a task. Tell the device that one group has changed: only that one waits, and the draft stays.
 - Sources: P494, T:phantomchat/session-sync-state, T:phantomchat/session-sync-selected, T:e2e/e2e-session-sync
 
 ### SYN-042 The chat you are looking at goes first
@@ -197,7 +197,7 @@ Folders that were changed offline before the update win from the older copy on t
 - Sources: D:ACCOUNT-CATALOG, T:phantomchat/account-catalog, T:phantomchat/folders-sync-merge, T:phantomchat/folders-sync-state
 
 ### SYN-052 The fixed folders are always there
-Chats, Groups, Sessions and Archived cannot be deleted by a person or by sync. A name you gave one is kept on all devices, and a standard name is not treated as your choice.
+Chats, Groups, Tasks and Archived cannot be deleted by a person or by sync. A name you gave one is kept on all devices, and a standard name is not treated as your choice. That includes "Sessions", the standard name in today's app: here that folder says Tasks.
 - Bug: data from a device without a fixed folder removed it here.
 - Test: sync from a device whose data lacks Groups. Groups is still there. Rename it: the name is the same on B.
 - Sources: C698b7c6, T:phantomchat/folders-protection, T:phantomchat/folders-sync-snapshot, T:phantomchat/filters-seed, T:e2e/e2e-default-folders-sync

@@ -52,7 +52,7 @@ A link is sent as you pasted it. The app does not fetch the page, so no website 
 ### CMP-008 There is only a button for what works
 The paper clip has "Photo or video" and "Document". Nothing leads to polls, checklists, gifts or a paid subscription.
 - Bug: a poll showed on your own screen and never reached anyone. A checklist asked you to buy a subscription.
-- Test: open the paper clip in a direct chat, a group and a session.
+- Test: open the paper clip in a direct chat, a group and a task.
 - Sources: P157
 
 ## Suggestions while typing
@@ -64,7 +64,7 @@ In a chat with a phantom, "/" at the start shows its commands with a short text,
 - Sources: P27
 
 ### CMP-011 At-sign helps you address someone in a group
-In a group or session "@" shows the members, without yourself. Choosing one puts "@" and the name in the text, so that everyone can read who is meant and a phantom sees that it is addressed.
+In a group or task "@" shows the members, without yourself. Choosing one puts "@" and the name in the text, so that everyone can read who is meant and a phantom sees that it is addressed.
 - Bug: none reported.
 - Test: type "@", choose a phantom, and send. The text that arrives has "@" and the name, and the phantom answers.
 - Old app: typing "@" in a newly made group showed no list at all (seen on the live app with two accounts; not tried in an older group). In the code, choosing a member puts in the name without "@".
@@ -141,7 +141,7 @@ Choose one in the menu of a message or by pointing at it, and it is under the me
 - Sources: P121, F:1526f892, F:191385d3, F:bbf8efa8, T:phantomchat/reactions-local, T:phantomchat/phantomchat-reactions-store, T:fuzz/invariants/reactions, T:fuzz/actions/reactions, D:VERIFICATION_2B1
 
 ### CMP-041 You can react to every message
-To theirs and to your own, in a direct chat, a group and a session. The other side always gets it.
+To theirs and to your own, in a direct chat, a group and a task. The other side always gets it.
 - Bug: a reaction to your own message never reached the other side. Relays refused some, because they named the message in a wrong way.
 - Test: A reacts to A's message and to B's. B sees both.
 - Sources: C6c7adfd, C241cd05, C3814fe6, T:phantomchat/phantomchat-reactions-publish, T:phantomchat/reactions-vmt-bridge, T:phantomchat/reactions-nip25
@@ -198,7 +198,7 @@ On a computer: Reply, Change, Copy, Forward, Select messages and Delete, with th
 - Sources: C66350b0, F:6a2e9f8e, T:e2e/e2e-context-menu, CODE
 
 ### CMP-051 Selected words have their own menu
-With words selected it has Quote, Reply, Copy selected text, Open new session, Forward, Select messages and Delete. Copying takes just those words. Words from two messages cannot be quoted.
+With words selected it has Quote, Reply, Copy selected text, Open new task, Forward, Select messages and Delete. Copying takes just those words. Words from two messages cannot be quoted.
 - Bug: "Search selected text" replaced the chat by a search screen. The principal had it removed.
 - Test: in a real browser, wide and narrow, select words and compare the menu with this list. Copy gives those words, and nothing starts a search.
 - Sources: P403, I404, T:phantomchat/selection-menu-entries
