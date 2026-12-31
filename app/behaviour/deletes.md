@@ -1,6 +1,6 @@
 # Deletes: chats, contacts, groups and messages
 
-Status: first draft, needs a second reader. Not yet run against the old app.
+Status: checked by a second reader against the old code. Not run in the old app.
 
 "Delete record" below means a permanent note that something was deleted, and when.
 
@@ -59,6 +59,13 @@ At start the list is compared with the stored chats. Missing chats are added. A 
 - Bug: chats vanished from the list while their messages were still stored, and deleted ones came back at the next start.
 - Test: remove a chat from the saved list only: it returns. Make the store read fail or return nothing: no chat disappears. Delete a contact and restart: its chat stays gone.
 - Sources: P542, P199, T:phantomchat/phantomchat-launch-dialogs
+
+### DEL-010 A deleted chat is gone on all your devices
+Deleting a chat and keeping the contact removes that chat on your other devices too, also on one that is offline and comes back later.
+- Bug: none reported.
+- Test: with two devices, delete a chat on A and keep the contact. The chat goes from B, and the contact stays on both. Repeat with B offline during the delete.
+- Old app: it goes on one device only.
+- Sources: CODE
 
 ## Deleting a contact
 
@@ -225,9 +232,10 @@ For sessions the words are Delete Session and Leave Session. If the role cannot 
 ## Deleting messages
 
 ### DEL-080 A deleted message disappears at once and stays gone
-It leaves the open chat, the chat list preview and the store, and is still gone after a reload.
+It leaves the open chat, the chat list preview and the store, and is still gone after a reload. The app remembers which message was deleted, so a relay that sends it again does not bring it back.
 - Bug: the bubble stayed on screen, or came back the next time the chat was opened.
-- Test: delete a message, reopen the chat, reload. Gone each time.
+- Test: delete a message, reopen the chat, reload, and let a relay send it again. Gone each time.
+- Old app: it keeps no lasting record of a single deleted message, so after a restart a relay can bring it back.
 - Sources: P544, Cdc00df2, T:phantomchat/delete-messages-p2p, T:e2e/e2e-deletion-and-extras, F:0ed3a22c, F:676d365a, Cb1b3c44
 
 ### DEL-081 "Also delete for" really deletes on the other side
@@ -237,9 +245,10 @@ In a direct chat the box is shown for a phantom and for a person. For a phantom 
 - Sources: P544, C529f1c5, T:phantomchat/delete-for-phantom, T:e2e/e2e-phantom-delete-and-secret
 
 ### DEL-082 Deleting a group message only removes your own copy
-There is no "delete for everyone" in groups yet, so the question must not offer it.
-- Bug: still open in the old app, see question 2.
-- Test: delete a group message. It is gone for you and still there for others, and the question offers nothing else.
+There is no "delete for everyone" in groups yet, so the app must not offer it (question 1).
+- Bug: none reported.
+- Test: delete a group message. It is gone for you and still there for others, and nothing else is offered.
+- Old app: it can offer "Delete for all members", and then removes only your own copy.
 - Sources: P544
 
 ## Log out, reset and delete account
@@ -252,8 +261,9 @@ Log out, Reset Local Data and Delete Account close every open connection to the 
 
 ### DEL-101 Log out and Delete Account leave nothing behind
 Messages, contacts, groups, reactions, files, cached profiles, settings and the account key are all gone, from memory too. Afterwards the app shows the sign-in screen.
-- Bug: still open in the old app, see question 3.
+- Bug: none reported.
 - Test: use every feature, log out, then list everything stored. Nothing is left. The test fails when a new store is not wiped.
+- Old app: four things stay behind: unsent messages, voice notes waiting to be uploaded, contact settings, and the encrypted messages it kept to pass on to others.
 - Sources: C954d5bc, Cd7bbbc9, R:logout-data-cleanup-1, R:logout-data-cleanup-5, R:logout-data-cleanup-6, T:phantomchat/phantomchat-cleanup, T:e2e/e2e-logout
 
 ### DEL-102 Reset Local Data keeps you signed in
@@ -282,9 +292,4 @@ Phantoms keep running after the account is deleted. The next account that signs 
 
 ## Questions for the principal
 
-Found by reading today's code. Not yet proven with a running app.
-
-1. **Delete chat while keeping the contact works on one device only.** On your other devices the chat stays. Proposal: delete it on all devices. (P520)
-2. **In a group, the delete question can offer "Delete for all members", but only your own copy goes.** Proposal: build a real delete for everyone in the new app: your own messages, and any message for the admin. (P544)
-3. **Log out and Delete Account leave four stores behind:** unsent messages, voice notes waiting to be uploaded, contact settings, and the store of the built-in small relay (encrypted messages it kept or still had to pass on). Proposal: wipe them in the new app, and fix this in the old one now.
-4. **A single deleted message has no lasting record.** If a relay sends it again after a restart, it may come back. Proposal: keep a record per deleted message in the new app.
+1. **Do you want "Delete for everyone" in groups?** The old app can offer it, but only your own copy goes. Proposal: build it for real in the new app. You can delete your own messages for everyone, and the admin can delete any message. (DEL-082)

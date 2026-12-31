@@ -1,6 +1,6 @@
 # Sync: keeping your own devices equal
 
-Status: first draft, needs a second reader. Not yet run against the old app.
+Status: checked by a second reader against the old code. Not run in the old app.
 What a delete does on other devices is in deletes.md (DEL-025, DEL-026, DEL-040 to DEL-048). How groups work is in groups.md. How the folders look and which one opens first is in the part on the chat list.
 
 "Your devices" are all apps signed in with the same key. There is no server that knows the truth and no main device: every device keeps its own copy, and they exchange encrypted data over the relays.
@@ -8,15 +8,16 @@ What a delete does on other devices is in deletes.md (DEL-025, DEL-026, DEL-040 
 ## What is the same on every device
 
 ### SYN-001 These things follow you
-Contacts and the names you gave them, groups and sessions with their name, picture, members, archive, pin and "marked as unread", how far you have read, folders with their chats and order, and your own profile. You do not have to press anything.
+Contacts with the names you gave them and their type (Phantom, Human or Provider), groups and sessions with their name and members, archive, pin and "marked as unread" for every chat, how far you have read, folders with their chats and order, and your own profile. You do not have to press anything.
 - Bug: a new device came up without contacts, or showed other folders and archived chats than the first.
-- Test: with two devices, change each of these on A. B shows it without a restart. Then sign in on a third, empty device: it shows the same.
+- Test: with two devices, change each of these on A. B shows it without a restart. Then sign in on a third, empty device: it shows the same. Do pin and "mark as unread" for a direct chat too.
+- Old app: for a direct chat, pin and "marked as unread" stay on one device. The type of a contact must be chosen again on each device.
 - Sources: P494, C9a2318d, D:ACCOUNT-CATALOG, T:e2e/e2e-session-sync, T:e2e/e2e-account-catalog, T:phantomchat/folders-sync
 
 ### SYN-002 These things stay on one device
-The folder that opens first, whether folders are at the left or on top, drafts, and the permission for tools on this computer. A contact's type (Phantom, Human or Provider) also stays on one device today, see question 5.
+The folder that opens first, whether folders are at the left or on top, drafts, and the permission for tools on this computer.
 - Bug: tool access to one computer must never be switched on by another device.
-- Test: change each on A. Nothing changes on B. In particular, "Local tools" on A never gives access on B.
+- Test: change each on A. Nothing changes on B. In particular, access to tools on A never gives access on B, also when the contact and its type arrive there by sync.
 - Sources: I267, T:phantomchat/folders-default, T:phantomchat/contact-kind
 
 ### SYN-003 A change is there within seconds
@@ -58,7 +59,7 @@ What you change while a device is fetching or applying data is kept and sent aft
 - Sources: T:phantomchat/account-catalog
 
 ### SYN-014 A new name does not go back to the old one
-The name, description and picture of a group each count from when they were really changed. Another change to that group, a new device that builds it up again, or an old rename that arrives late never brings back an older name.
+The name of a group counts from when it was really changed. Another change to that group, a new device that builds it up again, or an old rename that arrives late never brings back an older name.
 - Bug: sessions were called "New session" again on every device after signing in on a new one.
 - Test: rename a session, sign in on a new device, and let the original "created" message arrive last. The new name stays on all devices. Repeat with a member change on an old device.
 - Sources: P441, I364, T:phantomchat/groups-sync-name-merge, T:phantomchat/groups-sync-info-watermark
@@ -70,9 +71,10 @@ Archive and unarchive are only changed by someone doing it. Another change to th
 - Sources: P494, T:phantomchat/groups-sync-name-merge, T:phantomchat/account-catalog
 
 ### SYN-016 The name you gave a contact wins from their own
-If you typed a name, a new profile name of that contact does not replace it. If you did not, the shown name follows their profile. The list and the top of the chat change together, without opening the chat again.
+If you typed a name, a new profile name of that contact does not replace it. If you did not, the shown name follows their profile. The list and the top of the chat change together, without opening the chat again. Your own name also stays when another of your devices, which does not know it yet, fetches the contact's profile again.
 - Bug: your name was replaced by the start of the key after a restart, or a contact's new name never came through.
-- Test: contact 1 has your own name, contact 2 has not. Both change their profile name. Only contact 2 changes on screen, in the list and in the chat, also after a restart.
+- Test: contact 1 has your own name, contact 2 has not. Both change their profile name. Only contact 2 changes on screen, in the list and in the chat, also after a restart. Rename a contact on A while B is offline, let B fetch a new profile of it first and then sync: A's name is on both.
+- Old app: in that last case B's old name wins, on all devices. Phantoms change their profile at every update, so this really happens.
 - Sources: P60, Cd91b7b8, C7401e49, R:virtual-mtproto-middleware-rules-1, R:virtual-mtproto-middleware-rules-4, T:phantomchat/rename-p2p-contact, T:phantomchat/peer-profile-cache, T:phantomchat/virtual-peers-db, F:5329aa12
 
 ## Read state
@@ -87,6 +89,7 @@ The furthest place you have read counts for every device, whoever reports last. 
 The size of the account never stops sync. Data that is too big for one packet is divided, and all parts together are read as one.
 - Bug: with a few hundred chats the packet became too big, and read state silently stopped syncing.
 - Test: use an account with 2,000 chats, 1,000 contacts and 1,000 groups. A change to each still reaches B. An unreadable part does not lead to overwriting it. Delete a contact and a group, then let B receive an old part again: neither comes back.
+- Old app: contacts go in one packet. At roughly 190 contacts, or fewer with deleted ones, their sync silently stops in both directions.
 - Sources: P515, I514, T:phantomchat/crdt-sync-shard
 
 ### SYN-022 Read state costs almost nothing
@@ -101,6 +104,7 @@ Reading through a chat sends one update after a pause, not one per message, and 
 It walks back through all history, newest first, and goes on where it stopped after a restart or lost connection. It only says it is finished if a relay really answered that there is nothing older.
 - Bug: a new device showed only today's messages and claimed to be up to date.
 - Test: sign in on an empty device with six months of messages on the relay, and restart halfway. In the end every message is there. Repeat with many messages that have exactly the same time.
+- Old app: it fetches everything and then drops direct messages of more than three days old (MSG-045).
 - Sources: P159, P115, I154, I80
 
 ### SYN-032 Slow relays at start-up are not "nothing there"
@@ -110,9 +114,10 @@ No answer, or an early empty answer, leads to another try. Nothing is deleted or
 - Sources: Cac96414, P307
 
 ### SYN-033 Your devices fill each other's gaps
-When two of your devices are both on, the open direct chat is compared, and a device that misses recent messages (the last 500) gets them from the other, also when the relays no longer have them. This only adds messages. It never brings back a deleted one (DEL-001, DEL-080).
+When two of your devices are both on, the open chat is compared, whether it is a direct chat, a group or a session, and a device that misses recent messages (the last 500) gets them from the other, also when the relays no longer have them. This only adds messages. It never brings back a deleted one (DEL-001, DEL-080).
 - Bug: a message that a relay had dropped was missing on one device for ever.
-- Test: remove ten messages from A's store and from the relay, open the chat on A and B. A has them back, at the right place. Delete one on A first: that one does not come back.
+- Test: remove ten messages from A's store and from the relay, open the chat on A and B. A has them back, at the right place. Delete one on A first: that one does not come back. Repeat in a group.
+- Old app: this works for direct chats only.
 - Sources: T:phantomchat/device-sync-pull, T:phantomchat/device-sync-receive
 
 ### SYN-034 That comparison is quiet
@@ -180,7 +185,7 @@ Work that is still running for the old account does not touch the next one, and 
 ## Folders and updates
 
 ### SYN-050 Folders survive a restart and an update
-Your own folders, with chats, order and icon, are still there after a restart and after every update of the app, also from a very old version.
+Your own folders, with chats, order and icon, are still there after a restart and after every update of the app, also from a very old version. The app has no screen to make new ones.
 - Bug: four fixes in a row. Each start wiped the folders, because old start-up code thought it was the first start.
 - Test: make two folders in an old version, update to the new app, restart three times. Both are there.
 - Sources: P39, P40, P41, T:phantomchat/filters-custom-folder-survival, T:phantomchat/state-migration-folder-survival, T:phantomchat/multiaccount-migration-folder-survival, T:phantomchat/folders-sync-new-folder
@@ -219,13 +224,4 @@ A profile with a wrong signature or from another key is ignored. The same person
 
 ## Questions for the principal
 
-Found by reading today's code. Not yet proven with a running app.
-
-1. **Contacts and groups can still outgrow one packet.** Only read state, folders and the newer group list are divided. The contact list goes in one packet of at most 64 KB, which is roughly 190 contacts. Deleted ones are kept for ever and take about half the space each. After that it silently stops. The older group channel is not divided either, and it fills up sooner because each group carries its whole member list: about 30 groups of 30 members come close to the limit. The newer group list also carries the groups and is divided, so this mainly hurts devices that only know the older channel. Proposal: divide everything, as in SYN-021.
-2. **A new name for a contact can be undone by another device.** If B refreshes that contact's profile before it has seen the new name from A, B's old name counts as newer. Phantoms change their profile at every update, so this can really happen. Proposal: give the name its own date, as groups already have (SYN-014).
-3. **Pinned and "marked as unread" only sync for groups and sessions.** For a direct chat they stay on one device. Proposal: sync them for all chats.
-4. **Muted chats stay on one device.** Proposal: mute on all devices, because that is what most people expect. The other choice is to keep it per device, for example sound on the phone only.
-5. **The type of a contact does not sync.** Phantom, Human or Provider is chosen again on each device. Proposal: sync the type, but never the permission for tools.
-6. **Your own folders can no longer be made or changed.** Old ones still work and still sync, but the screens for it were removed on purpose in #282. Proposal: keep existing folders working, and leave making new ones out.
-7. **A new device may get only three days of direct messages.** It fetches everything, but messages older than three days are then dropped (question 3 in messages.md). What is older only comes from another of your devices, for an open chat, up to 500 messages. Proposal: SYN-030 without that limit.
-8. **Gaps in groups are not filled by your other devices.** That only works for direct chats. Proposal: do the same for groups and sessions.
+1. **Must "mute" count for all your devices?** The old app mutes on one device only. Proposal: yes, on all, because most people expect that. The other choice is per device, for example sound on the phone only.

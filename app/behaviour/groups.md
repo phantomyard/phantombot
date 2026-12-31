@@ -1,6 +1,6 @@
 # Groups and sessions
 
-Status: first draft, needs a second reader. Not yet run against the old app.
+Status: checked by a second reader against the old code. Not run in the old app.
 Deleting, leaving and coming back are in deletes.md (DEL-060 to DEL-066). How names, archive and members reach your own devices is in sync.md. Folders, sorting and search are in the part on the chat list.
 
 A group is a chat with several members and one admin. A session is the same thing for work with a phantom: it starts with one contact, takes its name from the first message and has its own folder. Everything here holds for both, unless it says otherwise. There is no server that keeps the member list: every member has a copy, and the admin's changes are sent to each of them, encrypted.
@@ -70,9 +70,10 @@ It appears with its picture or player in the open chat, with the right sender an
 - Sources: P383, P401, P408, I382, I397, I402, I421, T:phantomchat/group-incoming-media-projection, T:e2e/e2e-group-voice-live, T:e2e/e2e-group-voice-refresh
 
 ### GRP-015 Everyone sees a reaction
-Any member can react to any message, and all members and your own devices see it. The same reaction arriving again counts once.
+Any member can react to any message, and all members and your own devices see it. The same reaction arriving again counts once. You can take it back, and then it goes for everyone.
 - Bug: only the writer of the message was told, and not even that one could find it.
-- Test: with three members, B reacts to a message from A. C sees it too, live and after a restart. Send it twice: it counts once.
+- Test: with three members, B reacts to a message from A. C sees it too, live and after a restart. Send it twice: it counts once. B takes it back: it is gone for all three. A reaction from someone who is not a member shows nowhere.
+- Old app: a reaction cannot be taken back, and one from someone who is not a member is accepted.
 - Sources: C148cba4, C89d602a, T:phantomchat/group-reactions-apply, T:phantomchat/group-reactions-wiring
 
 ### GRP-016 "Is typing" shows in the group, with the name
@@ -86,6 +87,13 @@ All members see them in the order in which they were sent by one person.
 - Bug: messages sent quickly after each other showed in a different order. In the old app this was seen for groups and not looked into.
 - Test: send ten messages within a second. The order is right on every device, also after a restart.
 - Sources: I402
+
+### GRP-019 What you do in a group while offline is not lost
+Messages, a new name and changes of members wait on your device, just like direct messages (MSG-020), and go out when a relay is back, also after a restart. Until then a message shows the clock.
+- Bug: none reported.
+- Test: go offline, write in a group, rename it and add someone. Restart, wait five minutes and go online. All of it reaches every member, once.
+- Old app: it waits at most 30 seconds and does not try again. Your own app shows it as sent.
+- Sources: CODE
 
 ### GRP-018 The number of members is right
 Under the name you see how many members there are. It changes with every add, removal and leave. A group you are no longer in says so.
@@ -207,10 +215,18 @@ What counts is when each was sent and not when it arrived. If they have the same
 - Test: remove and invite again while that person is offline, then deliver in every order. They are in the group.
 - Sources: I369, T:phantomchat/group-reinvite-ordering
 
+### GRP-050 Someone you remove is told
+The group goes away for that person, with a short message that they were removed (DEL-060). This also reaches someone who was offline.
+- Bug: none reported.
+- Test: remove a member who is online and one who is offline. Both see the message and the group is gone from their list. Invite one again: the group works as before.
+- Old app: only the members who stay are told. The removed person can go on writing, and nobody sees it.
+- Sources: CODE
+
 ### GRP-046 The admin can hand over
 "Make Admin" asks first, then the other person is admin on every device. The new admin can do everything the old one could, and the old one cannot any more.
 - Bug: the button's message was understood by everyone but never sent.
-- Test: hand over, then let the new admin rename, add, remove and delete, and let the old one try. In the old app adding fails, see question 2.
+- Test: hand over, then let the new admin rename, add, remove and delete, and let the old one try. Someone the new admin adds really gets the group.
+- Old app: a new member accepts an invitation only from the person who made the group. After a hand-over the others see a new member who never got it.
 - Sources: P138, T:phantomchat/group-chat-api
 
 ### GRP-047 A group always has an admin who is in it
@@ -220,8 +236,8 @@ If an admin leaves in another way, every member's app chooses the same new one w
 - Sources: Cc2ba660, T:fuzz/invariants/groups
 
 ### GRP-048 A new name is the same everywhere
-It shows at once in the list, at the top and in the pane, for all members. An old name that arrives later is ignored. A name and a picture changed at about the same time are both kept.
-- Bug: other members kept seeing the old name, or a rename removed the new picture.
+It shows at once in the list, at the top and in the pane, for all members. An old name that arrives later is ignored.
+- Bug: other members kept seeing the old name.
 - Test: rename twice within a minute and deliver in reverse order. Everyone has the last name, also after a restart.
 - Sources: P360, Ce3c1e89, I365, F:3f07bfd3, T:phantomchat/group-name-revert-replay, T:phantomchat/vmt-edit-chat-title
 
@@ -294,7 +310,7 @@ One older than two minutes is ignored. The same request is done once per device,
 ### GRP-080 An old group becomes a new one by itself, once
 Groups from before the admin's key was part of the id get a new id when the admin's app starts. Members keep the group, its history, name and members, and see one line saying that it was upgraded. Late messages for the old id arrive in the new group.
 - Bug: a group stood twice in the list, on every start.
-- Test: open an account with such a group on two devices of the admin at once. Everyone ends with one group and the full history. See question 7.
+- Test: open an account with such a group on two devices of the admin at once. Everyone ends with one group and the full history. See question 2.
 - Sources: P195, P196, P197, T:phantomchat/group-chat-api
 
 ### GRP-081 An upgrade cannot be used to steal a group or bring one back
@@ -317,12 +333,5 @@ All its messages, its unread number and its last-read point belong together unde
 
 ## Questions for the principal
 
-Found by reading today's code. Not yet proven with a running app.
-
-1. **Someone you remove from a group is not told.** The removal is only sent to the members who stay. The removed person keeps the group in the list and can go on writing, but nobody sees it. The app does understand such a message; it is just never sent to that person. Proposal: tell them, and the group goes away on their side.
-2. **After "Make Admin" the new admin probably cannot add anyone.** A new member's app only accepts an invitation from the person who made the group. The list then shows a member who never got the group. Proposal: include proof of the hand-over in the invitation.
-3. **What you do in a group while offline is lost after 30 seconds.** Messages, new names and member changes wait only that long for a connection, and there is no second try. Your own app shows them as sent. Direct messages do have a waiting list. Proposal: one waiting list for everything (MSG-020).
-4. **Ticks in a group mean nothing.** Members send no receipts for groups. After a restart your message can show two ticks although nobody read it. Proposal: one tick for "sent" and two when everyone has it, or no second tick at all in groups.
-5. **A reaction in a group cannot be taken back.** The old app has no message for it, so the others keep seeing it. A reaction from someone who is not a member is also accepted. Proposal: make both the same as in direct chats, members only.
-6. **A group has no picture of its own, and no description.** The pane for it was taken out on purpose, though both can still arrive from older versions. Proposal: leave them out of the new app.
-7. **Do we still need the upgrade of old groups (GRP-080 and GRP-081)?** It came in October and runs by itself when the admin opens the app, so most groups have had it. Proposal: leave it out of the new app, after checking that none of our own accounts still has an old group.
+1. **What do two ticks mean in a group?** In the old app they mean nothing: members send no confirmations for groups, and after a restart your message can show two ticks although nobody read it. Proposal: one tick for "sent" and two when every member's device has it. No read ticks in groups.
+2. **Do we still need the upgrade of old groups (GRP-080 and GRP-081)?** It came in October and runs by itself when the admin opens the app, so most groups have had it. Proposal: leave it out of the new app, after checking that none of our own accounts still has an old group.

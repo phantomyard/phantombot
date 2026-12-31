@@ -1,6 +1,6 @@
 # Messages: sending, receiving, ticks, unread and history
 
-Status: first draft, needs a second reader. Not yet run against the old app.
+Status: checked by a second reader against the old code. Not run in the old app.
 Files, voice notes, cards and the composer have their own parts. Group rules are in groups.md, and keeping your own devices equal is in sync.md.
 
 "Message id" below means the id that both sides agree on. "Envelope" means the outer encrypted packet a relay stores: the same message can travel in many envelopes.
@@ -33,8 +33,9 @@ The copy shown at once, the stored copy, the copy that comes back from a relay a
 
 ### MSG-005 A text goes out as plain text
 A text message carries only its text, in the standard private-message form, so that other Nostr apps can read it. It is shown exactly as typed, also when the text happens to be computer code.
-- Bug: text used to be wrapped in our own format, which other apps showed as code. A pasted piece of JSON still shows only a part of itself in the old app, see question 6.
+- Bug: text used to be wrapped in our own format, which other apps showed as code.
 - Test: send a text to a second Nostr app and back. Send `{"content":"x"}` as text: the other side sees all of it.
+- Old app: the other side sees only the field called "content" and the rest is lost.
 - Sources: P15, D:NIP17-ALIGNMENT
 
 ### MSG-006 Long texts are split, never cut
@@ -64,9 +65,10 @@ You can write to anyone whose chat is in the list, also if you only ever receive
 ## Delivery
 
 ### MSG-020 Offline messages wait and go out later
-Without a connection, or when every relay refuses, the message waits on disk and is sent when a relay is back, also after a restart.
-- Bug: still incomplete in the old app, see question 1.
-- Test: go offline, write to three contacts, restart, go online and touch nothing. All three messages arrive.
+Without a connection, or when every relay refuses, the message waits on disk and is sent by itself when a relay is back, also after a restart. If it finally cannot be sent, it is marked as failed with "Try again".
+- Bug: none reported.
+- Test: go offline, write to three contacts, restart, go online and touch nothing. All three messages arrive. Let a message fail for good: it says so, and "Try again" sends it once.
+- Old app: waiting messages go out only for the contact you last wrote to, and only when the connection changes. After a restart that is nobody. After 20 attempts it stops without telling you.
 - Sources: T:phantomchat/offline-queue, T:phantomchat/chat-api, T:fuzz/invariants/queue
 
 ### MSG-021 Sending again never makes a second message
@@ -103,8 +105,9 @@ A refusal of the direct copy makes the app stop waiting quickly and rely on the 
 
 ### MSG-030 What the ticks mean
 A clock is "being sent". One tick is "a relay has it". Two ticks are "it is on the other device". Two coloured ticks are "read". The state only moves forward.
-- Bug: a late "sent" turned two ticks back into one. A waiting message shows one tick in the old app before it has left, see question 2.
-- Test: play all four events in every order. The bubble always shows the furthest state.
+- Bug: a late "sent" turned two ticks back into one.
+- Test: play all four events in every order. The bubble always shows the furthest state. Send without a connection: it shows the clock until a relay has it.
+- Old app: a message that is still waiting on your device already shows one tick.
 - Sources: Cb952e7f, Cab7cd81, F:9fa52e43, T:phantomchat/delivery-tracker, T:phantomchat/delivery-ui-bubble-state, T:e2e/e2e-persistence-status, I149
 
 ### MSG-031 Ticks stay
@@ -126,9 +129,10 @@ A confirmation never causes another confirmation, and never shows as a message.
 - Sources: T:phantomchat/delivery-tracker
 
 ### MSG-034 Read receipts can be switched off, both ways
-Opening a direct chat tells the other person what you have read. With the setting off, you send none and see none. "Working" and "recording" signs follow the same switch. Delivery ticks keep working. Read receipts are on to start with. Groups have none.
+Opening a direct chat tells the other person what you have read, and so does a message that arrives while you are looking at it. With the setting off, you send none and see none. "Working" and "recording" signs follow the same switch. Delivery ticks keep working. Read receipts are on to start with. Groups have none.
 - Bug: the switch in the settings once did nothing at all.
-- Test: for both settings, on both sides, check read ticks and the "working" sign. The change works without a restart.
+- Test: for both settings, on both sides, check read ticks and the "working" sign. The change works without a restart. Keep a chat open and let a message come in: the sender sees "read" at once.
+- Old app: a message that arrives in the open chat is reported as read only when you open that chat again.
 - Sources: P45, I43, R:delivery-tracker-receipts-3, T:phantomchat/phantomchat-read-receipts, T:phantomchat/typing-receive, T:e2e/e2e-read-receipts
 
 ## Receiving
@@ -164,9 +168,10 @@ The signature, the sender named inside and the message id must all agree. Otherw
 - Sources: T:phantomchat/security-fixes, T:phantomchat/v2-crypto
 
 ### MSG-045 A date in the future cannot keep a chat on top
-A message dated more than three days ahead is dropped.
-- Bug: a sender could pin a chat to the top for years. The old app also drops messages more than three days old, see question 3.
-- Test: send with a date a year ahead: dropped. Two days ahead: accepted.
+A message dated more than three days ahead is dropped. A message from the past is always accepted, however old it is.
+- Bug: a sender could pin a chat to the top for years.
+- Test: send with a date a year ahead: dropped. Two days ahead: accepted. Stay offline for a month and come back: everything the relays still have comes in.
+- Old app: it also drops everything more than three days old, so after a longer time offline messages are lost.
 - Sources: T:phantomchat/security-fixes
 
 ### MSG-046 Strangers cannot write to you
@@ -307,6 +312,12 @@ A message that you have already read elsewhere gives no number and no notificati
 - Test: read ten messages on A, then start B. B shows no number and no notification.
 - Sources: P218, P227, I221, I222, T:phantomchat/read-cursor-boot, T:phantomchat/phantomchat-message-handler
 
+### MSG-086 A slow clock does not hide a message
+Whether a message is new depends on what you have seen, not on the date the sender's clock gave it.
+- Bug: a new message from someone whose clock was behind counted as read, without a number or a notification.
+- Test: read a chat, then receive a message dated an hour earlier that was never here before. It gives a number and a notification. Receive one again that you had read: nothing.
+- Sources: I221
+
 ### MSG-085 "Mark as read" really does it
 It stays read after new repaints and a restart, and the folder's number changes at once. In a topic, only that topic is marked.
 - Bug: the number came back a moment later.
@@ -331,8 +342,9 @@ Sending or receiving puts the chat on top, below pinned chats. An older message 
 
 ### MSG-100 You can change your own text
 Within 48 hours, everyone in the chat sees the new text, marked as edited, at the same place. Only the author can do it. An edit works offline as well and is sent later. If two edits come in the wrong order, the newest wins. An edit that arrives before its message is kept and used when the message comes.
-- Bug: in the old app an edit of a direct message probably only changes your own copy, see question 4.
+- Bug: none reported.
 - Test: edit a text in a direct chat and in a group, online and offline, and swap the order of two edits. All devices end with the newest text. An edit from someone else is ignored.
+- Old app: an edit of a direct message changes only the copy on that device. It does not reach the other person or your other devices, an edit made offline is never sent, and an older edit can replace a newer one.
 - Sources: Cd61c9fe, Cb931de4, C840dd45, F:fcfcdec0, R:virtual-mtproto-middleware-rules-11, R:virtual-mtproto-middleware-rules-12, T:phantomchat/edit-message, T:e2e/e2e-p2p-edit
 
 ### MSG-101 An answer shows what it answers
@@ -355,12 +367,4 @@ If it stops after some messages, the person sees how many were sent. It does not
 
 ## Questions for the principal
 
-Found by reading today's code. Not yet proven with a running app.
-
-1. **A message written offline may never go out.** Waiting messages are only sent for the contact you last wrote to, and only at the moment the connection to the relays changes. After a restart that contact is nobody, until you write to someone again; writing alone does not send what was waiting. After 20 failed attempts it stops without telling you. Proposal: send all waiting messages by itself, and show one that failed with "Try again".
-2. **A waiting message shows one tick.** The tick means "a relay has it", but it has not left your device. Proposal: keep the clock until a relay has it.
-3. **After more than three days offline, messages are lost.** Anything older than three days is dropped, also when a relay still has it. A new device can miss history in the same way. Proposal: only limit dates in the future.
-4. **Editing a direct message probably only changes your own copy.** The edit refers to an id that plain texts no longer carry, and it is not sent to your other devices. An older edit can also replace a newer one, and an offline edit is never sent. Proposal: build it as in MSG-100.
-5. **Read ticks only follow when a chat is opened.** A message that arrives while you are already looking at the chat is not reported as read until you open the chat again. Proposal: report it at once.
-6. **A pasted piece of JSON can lose text.** If it has a field called "content", the other side sees only that field. Proposal: always show the text as typed.
-7. **Slow clocks.** A new message from someone whose clock is behind can count as read, and then gives no number and no notification. Proposal: base unread on arrival, not on the sender's clock. (I221)
+None. The faults found are written down as "Old app" lines.

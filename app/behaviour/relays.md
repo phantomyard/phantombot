@@ -42,7 +42,7 @@ All parts of the app share it, and also share how long to wait after a failure. 
 What you send in the first seconds goes out as soon as the connection is there. "Is working" signs are the exception: an old one has no value and is dropped.
 - Bug: the first message after opening the app was gone, or gave an error.
 - Test: send during the first second after a start and right after waking up. The message arrives once, and a later reader finds it on the relay.
-- Old app: it waits at most 30 seconds. Direct messages have a waiting list behind that, groups do not (question 3 in groups.md).
+- Old app: it waits at most 30 seconds. Direct messages have a waiting list behind that, groups do not (GRP-019).
 - Sources: Cf951694, T:phantomchat/nostr-relay, T:e2e/e2e-relay-publish
 
 ### REL-013 A relay that asks who you are gets an answer
