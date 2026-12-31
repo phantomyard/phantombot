@@ -14,6 +14,10 @@
 //!    githubReleases.ts). [`preview_feed_from_releases`] picks it; the URL
 //!    is built from the tag, never taken from the API.
 //!
+//! WAY BACK: choosing Stable on a Preview build offers the current stable
+//! version although its number is lower ([`offers`]). Nobody else is ever
+//! offered an older version.
+//!
 //! TRUST: the feed only says WHERE to download. tauri-plugin-updater checks
 //! every download against `pubkey` in tauri.conf.json (minisign) before it
 //! installs anything, so a wrong feed, a swapped asset or a hostile
@@ -136,6 +140,12 @@ pub fn preview_feed_from_releases(releases: &serde_json::Value) -> Option<url::U
     })
 }
 
+/// Whether a check offers `release` to an app on `current`. Newer always;
+/// older only on the way back from Preview to Stable.
+pub fn offers(current: &semver::Version, release: &semver::Version, back_to_stable: bool) -> bool {
+    release > current || (back_to_stable && release < current)
+}
+
 /// The release page for a version: the only page a notify-only install sends
 /// you to. Built from the version, never taken from the feed.
 pub fn release_page(version: &str) -> Option<String> {
@@ -229,6 +239,10 @@ pub struct UpdateSettings {
     pub channel: Channel,
     pub last_checked_at: Option<i64>,
     pub remind_later_until: Option<i64>,
+    /// The user left Preview for Stable while on a build Stable has not
+    /// reached: only then may an older version be offered.
+    #[serde(default)]
+    pub back_to_stable: bool,
 }
 
 impl Default for UpdateSettings {
@@ -237,6 +251,7 @@ impl Default for UpdateSettings {
             channel: Channel::Stable,
             last_checked_at: None,
             remind_later_until: None,
+            back_to_stable: false,
         }
     }
 }
@@ -256,6 +271,10 @@ pub fn normalize(raw: Option<&serde_json::Value>) -> UpdateSettings {
             .unwrap_or(Channel::Stable),
         last_checked_at: positive(raw.and_then(|r| r.get("lastCheckedAt"))),
         remind_later_until: positive(raw.and_then(|r| r.get("remindLaterUntil"))),
+        back_to_stable: raw
+            .and_then(|r| r.get("backToStable"))
+            .and_then(|b| b.as_bool())
+            .unwrap_or(false),
     }
 }
 
@@ -395,6 +414,11 @@ impl<P, B> Updater<P, B> {
         self.settings.channel
     }
 
+    /// See [`offers`].
+    pub fn back_to_stable(&self) -> bool {
+        self.settings.back_to_stable
+    }
+
     pub fn is_auto(&self) -> bool {
         self.state.capability == "auto"
     }
@@ -425,6 +449,7 @@ impl<P, B> Updater<P, B> {
             channel,
             last_checked_at: None,
             remind_later_until: None,
+            back_to_stable: channel == Channel::Stable,
         };
         self.save();
         self.state = UpdateState {
@@ -453,7 +478,7 @@ impl<P, B> Updater<P, B> {
         Some(self.generation)
     }
 
-    /// A check finished: `Ok(Some((v, update)))` = v is newer on this ring,
+    /// A check finished: `Ok(Some((v, update)))` = v is on offer ([`offers`]),
     /// `Ok(None)` = up to date. Returns whether the result applied (same
     /// generation). A stale result changes NOTHING, the staged update included.
     pub fn finish_check(
@@ -469,6 +494,11 @@ impl<P, B> Updater<P, B> {
         match result {
             Ok(found) => {
                 self.settings.last_checked_at = Some(now);
+                // Nothing older or newer on offer: this IS the stable build,
+                // so the way back is done.
+                if found.is_none() {
+                    self.settings.back_to_stable = false;
+                }
                 self.save();
                 self.state.last_checked_at = Some(now);
                 self.state.error = None;
@@ -1043,6 +1073,52 @@ mod tests {
         );
         assert!(u.finish_check(g2, Ok(None), 3));
         assert_eq!(u.state().status, "up-to-date");
+    }
+
+    #[test]
+    fn only_the_way_back_to_stable_offers_an_older_version() {
+        let v = |s: &str| semver::Version::parse(s).unwrap();
+        for back in [false, true] {
+            assert!(offers(&v("1.1.9"), &v("1.1.10"), back));
+            assert!(!offers(&v("1.1.9"), &v("1.1.9"), back));
+        }
+        assert!(offers(&v("1.1.10"), &v("1.1.9"), true));
+        assert!(!offers(&v("1.1.10"), &v("1.1.9"), false));
+    }
+
+    #[test]
+    fn the_way_back_lasts_until_the_app_is_on_stable() {
+        let dir = tempfile::tempdir().unwrap();
+        // A Preview build put there by hand, on the default ring: left alone.
+        assert!(!updater(dir.path()).back_to_stable());
+
+        let mut u = updater(dir.path());
+        assert!(u.set_channel("preview"));
+        assert!(!u.back_to_stable());
+        assert!(u.set_channel("stable"));
+        assert!(u.back_to_stable());
+
+        // Offered, not installed yet, or the check failed: a restart keeps it.
+        let g = u.begin_check().unwrap();
+        assert!(u.finish_check(g, Ok(Some(("0.1.6".into(), ()))), 1));
+        assert_eq!(u.state().available_version.as_deref(), Some("0.1.6"));
+        let mut u = updater(dir.path());
+        assert!(u.back_to_stable());
+        let g = u.begin_check().unwrap();
+        assert!(u.finish_check(g, Err("offline".into()), 2));
+        assert!(updater(dir.path()).back_to_stable());
+
+        // On the stable build: done, also after a restart.
+        let g = u.begin_check().unwrap();
+        assert!(u.finish_check(g, Ok(None), 3));
+        assert!(!u.back_to_stable());
+        assert!(!updater(dir.path()).back_to_stable());
+
+        // Changing one's mind takes it back as well.
+        assert!(u.set_channel("preview"));
+        assert!(u.set_channel("stable"));
+        assert!(u.set_channel("preview"));
+        assert!(!updater(dir.path()).back_to_stable());
     }
 
     /// #848 review (Kai): Stable check held, switch to Preview, Preview

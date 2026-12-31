@@ -28,5 +28,11 @@ that soaked on preview. To roll a preview host back, switch it to stable and run
 `phantombot update`; version comparison is based on equality, so installing a
 lower stable version is supported.
 
+The desktop app has its own switch in Settings > Updates. Changing it from
+Preview to Stable offers the current stable version, also when its number is
+lower, until the app runs it. An app that was never switched back is only ever
+offered a newer version, so a Preview build installed by hand stays. As with any
+update, nothing is installed before you press the button.
+
 Documentation-only merges do not build binaries or create releases. See the
 workflow comments for the conservative path classification.

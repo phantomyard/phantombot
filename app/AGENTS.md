@@ -23,6 +23,8 @@ Read the repo-root AGENTS.md first; these rules add to it for `app/`.
    `app-v*` tags or feed releases, and none may be added. The in-app rings
    are phantombot's: stable = `releases/latest/download/phantomyard-update.json`,
    preview = the newest release carrying it (invariant 94, `update.rs`).
+   Only a switch from Preview back to Stable may offer an older version
+   (`update::offers`).
 7. Pin versions: Rust deps via `Cargo.lock`, the Tauri CLI exactly, and every
    external action in `release.yml` / `promote.yml` to a full commit sha.
 8. **Prompts are in-app; the native dialog is only a fallback.** Permission
