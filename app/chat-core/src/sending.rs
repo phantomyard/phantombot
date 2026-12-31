@@ -122,6 +122,7 @@ impl Core {
             return;
         }
         let (mut batch, mut packets, mut ids) = (Vec::new(), Vec::new(), Vec::new());
+        let mut sent_at = None;
         let mut rest = &*text;
         while !rest.is_empty() {
             let end = rest.char_indices().nth(LONGEST).map_or(rest.len(), |c| c.0);
@@ -141,7 +142,7 @@ impl Core {
             };
             let rumor = self.rumor(&reader, content, tags, now);
             let message = Message::new(&rumor, &chat, part.into(), Some(State::Sending));
-            batch.extend(message.save(&rumor));
+            batch.extend(message.save(&rumor, *sent_at.get_or_insert(message.written_at)));
             self.changes.push(Change::Message(message));
             ids.push(rumor.id.clone());
             packets.extend(self.packets(rumor, reader));
@@ -201,7 +202,7 @@ impl Core {
             return self.failed("this secret is too long to send");
         }
         let message = Message::new(&rumor, &chat, text.clone(), Some(State::Sending));
-        let mut batch = message.save(&rumor).to_vec();
+        let mut batch = message.save(&rumor, message.written_at).to_vec();
         batch.extend(views(&[&rumor.id], &rumor.id));
         self.changes.push(Change::Message(message));
         let after = After::Sent {

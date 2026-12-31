@@ -169,7 +169,7 @@ impl Core {
         // Also for one that was here already: the sender may have missed the first.
         let receipt = self.reader(&message.chat).filter(|_| !own);
         let receipt = receipt.map(|to| self.receipt(&to, &message.id, "delivery", out));
-        let batch = message.save(rumor).to_vec();
+        let batch = message.save(rumor, message.written_at).to_vec();
         let packets = receipt.into_iter().collect();
         self.done(envelope, Some(batch), &message.id, packets, out);
     }

@@ -237,8 +237,10 @@ impl Message {
 
     /// Saves it unless it is there already or was deleted, in one step with that
     /// check. The first statement returns a row only when it was new; the others
-    /// put the chat in the list and use what came before the message.
-    pub(crate) fn save(&self, rumor: &Rumor) -> [Statement; 5] {
+    /// put the chat in the list and use what came before the message. `sent_at` is
+    /// the time a delete of the chat is compared with: for a part of a long text
+    /// that of the first part, so that all parts are saved or none.
+    pub(crate) fn save(&self, rumor: &Rumor, sent_at: i64) -> [Statement; 5] {
         let state = self.state.map_or(Value::Null, |s| Value::Integer(s as i64));
         let id = || Vec::from([(&*self.id).into()]);
         let insert = Statement::new(
@@ -247,7 +249,7 @@ impl Message {
              SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?6 IS NULL AND ?7 > coalesce(
                  (SELECT elsewhere FROM read_position WHERE chat = ?2), 0)
              WHERE NOT EXISTS (SELECT 1 FROM deleted WHERE what = 'message' AND id = ?1)
-               AND NOT EXISTS (SELECT 1 FROM deleted WHERE what = 'chat' AND id = ?2 AND at >= ?4)
+               AND NOT EXISTS (SELECT 1 FROM deleted WHERE what = 'chat' AND id = ?2 AND at >= ?10)
              ON CONFLICT DO NOTHING RETURNING 1",
             [
                 (&*self.id).into(),
@@ -259,6 +261,7 @@ impl Message {
                 position(rumor).into(),
                 folded(&self.text),
                 optional(self.reply_to.as_deref()),
+                sent_at.into(),
             ],
         );
         let list = Statement::new(

@@ -43,6 +43,43 @@ fn msg_006_a_long_text_arrives_whole_in_several_messages() {
     assert_eq!(world.shown(ben, "anna").len(), 5 * 3 + 1);
 }
 
+/// The delete covers the time of the first part, but not that of the next one.
+#[test]
+fn msg_006_del_001_a_long_text_is_refused_whole_and_can_be_sent_again() {
+    let mut world = World::new();
+    let [anna, ben] = ["anna", "ben"].map(|name| world.device(name));
+    world.settle();
+    let deleted = "INSERT INTO deleted SELECT 'chat', ?1, CAST(?2 AS INTEGER)";
+    let now = world.now().to_string();
+    world.sql(anna, deleted, &[&id("ben"), &now]);
+    world.changes(anna);
+    let text = "a".repeat(10_000);
+    world.send(anna, "ben", &text);
+    world.settle();
+    let (mut sent, mut refused) = (Vec::new(), Vec::new());
+    for change in world.changes(anna) {
+        match change {
+            Change::Message(message) => sent.push(message.id),
+            Change::NotSent { id } => refused.push(id),
+            other => panic!("{other:?}"),
+        }
+    }
+    assert_eq!(sent.len(), 3);
+    assert_eq!(refused, sent);
+    for table in ["message", "chat", "outgoing"] {
+        let left = format!("SELECT 1 FROM {table}").leak();
+        assert!(world.sql(anna, left, &[]).is_empty(), "{table}");
+    }
+    world.restart(anna);
+    world.wait(60_000);
+    assert!(world.shown(ben, "anna").is_empty());
+    assert!(world.relays[0].events.is_empty());
+    // It is still in the box. The next press is later than the delete.
+    world.send(anna, "ben", &text);
+    world.settle();
+    assert_eq!(world.shown(ben, "anna").concat(), text);
+}
+
 #[test]
 fn msg_007_a_long_text_is_saved_whole_or_not_at_all() {
     let mut world = World::new();
