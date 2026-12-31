@@ -40,7 +40,7 @@ The order of steps is that of "numeric comparison" in Bluetooth, and the encrypt
 
 **The code.** For every code the old device makes a new random key pair `O` and a random 256-bit secret `c`. The QR code holds a version number, the public half of `O`, `c`, and at most three relay addresses. It holds no account, name, words or account key. Relays see the public half of `O`, because messages are addressed to it. They never see `c`.
 
-The new device makes its own new key pair `N` and a random 256-bit value `rN`. The old device makes a random 256-bit value `rO`.
+The new device makes its own new key pair `N` and a random 256-bit value `rN`. The old device makes a random 256-bit value `rO`, and a random 256-bit pairing number `P` that is not worked out from any of the others. `P` is not a key: it only says which pairing a later note belongs to.
 
 | Step | From, to | What is inside |
 |---|---|---|
@@ -48,7 +48,7 @@ The new device makes its own new key pair `N` and a random 256-bit value `rN`. T
 | 2 | old to new | `rO` and the hash of step 1 |
 | 3 | new to old | `rN`, the name of the device, and the hash of steps 1 and 2 |
 | - | both | work out `T`, the hash of everything in steps 1 to 3 with `O` and `N`, and from `T` the six digits. Show them |
-| 4 | old to new, only after yes | `T`, a random number for this pairing, the account key, the 12 words if there are any, the relay list |
+| 4 | old to new, only after yes | `T`, `P`, the account key, the 12 words if there are any, the relay list |
 | 5 | new to old | `T` and the result: added, not mine, or could not be saved. "Added" also has a signature made with the account key over `T` |
 | 6 | old to new | `T`: result received |
 
@@ -56,38 +56,51 @@ Every step is encrypted from one temporary key to the other. The signature in st
 
 #### What the old device does
 
+**One end time.** When the old device makes the code, it fixes the end: five minutes later. That one end time holds for the code, the exchange and your yes. No step moves it or starts it again. The shorter times below can only end things sooner.
+
 It is in exactly one of these states. The part of the app that holds the keys keeps the state, not the screen.
 
 | State | Goes on when | Ends when |
 |---|---|---|
-| **Showing the code** | the first valid step 1 arrives: right version, right `c`. That `N` is now fixed for this code | five minutes are over, or you close the page |
-| **Exchanging** | a step 3 from that `N` fits the seal | the seal does not fit, 30 seconds pass, or you close the page |
-| **Asking** | you press yes | you press no, two minutes pass, or you close the page |
-| **Sent** | step 5 arrives | step 5 says "not mine" or "could not be saved"; or two minutes pass: **not confirmed** |
+| **Showing the code** | the first valid step 1 arrives: right version, right `c`. That `N` is now fixed for this code | the end time is reached, or you close the page |
+| **Exchanging** | a step 3 from that `N` fits the seal | the seal does not fit, 30 seconds pass, the end time is reached, or you close the page |
+| **Asking** | you press yes | you press no, two minutes pass, the end time is reached, or you close the page |
+| **Sent** | step 5 arrives | step 5 says "not mine" or "could not be saved"; or two minutes pass, or the app restarts: **not confirmed** |
+| **Not confirmed** | the matching note arrives (PAR-012) | you sign out |
 | **Added** | - | final |
 
 1. **One device per code.** After the first valid step 1, any other `N` gets "this code has already been used" and changes nothing.
 2. **Same message again:** the same answer again, and no change of state. **Different contents for a step that was already done, or a step out of order from the fixed `N`:** a step that comes too early is ignored; different contents stop the exchange. Starting again always needs a new code.
-3. **Your yes belongs to one `T`.** The screen hands back the `T` it showed. In one go, the key part checks that the state is still "asking", that `T` is the same, and that the time is not over; then it moves to "sent" and only then sends step 4. If stop or the end of the time was handled first, the yes does nothing. If the yes was first, stop comes too late, and the app says so.
-4. **One owner.** All tabs and windows of the app share one key part and one code. A second tab that opens the page takes over and ends the first code.
-5. The old device's own running clock decides, not the time in a message or the date setting.
-6. A message that cannot be decrypted, or has a wrong signature, wrong `c` or an unknown step, is ignored and does not use up the code.
-7. "Not confirmed" can still become "added", see PAR-012. It never becomes "refused".
+3. **Your yes belongs to one `T` and comes before the end time.** The screen hands back the `T` it showed. In one go, the key part checks that the state is still "asking", that `T` is the same, that the two minutes are not over, and that the end time of the code has not been reached; then it moves to "sent". It reads the clock itself in that same check, and does not trust a timer that should have gone off. Exactly at the end time is too late. If stop or the end came first, the yes does nothing. If the yes was first, stop comes too late, and the app says so.
+4. **First the waiting record, then step 4.** After the yes, the old device stores `P`, the name it showed and the time, encrypted, on this device only. If that cannot be stored, nothing is sent and it says "not added". Only then it sends step 4. The record goes when the pairing is added, "not mine" or not saved. After a restart a waiting record means "not confirmed". The exchange itself is not taken up again and the account is not sent again.
+5. **One owner.** All tabs and windows of the app share one key part and one code. A second tab that opens the page takes over and ends the first code.
+6. The old device's own clock decides, never the time in a message. It must also count the time the device sleeps. If the app cannot tell how long it slept, the code has ended. Setting the date back never gives extra time.
+7. A message that cannot be decrypted, or has a wrong signature, wrong `c` or an unknown step, is ignored and does not use up the code.
+8. "Not confirmed" can still become "added", but only through the matching note in PAR-012. It never becomes "refused".
 
 #### What the new device does
 
 1. It only listens to the `O` from the QR code, in every step.
-2. The account from step 4 stays in memory while it asks "Is this you?". It first checks that the key, the words and the shown address belong together. No answer in five minutes is "not mine".
-3. **After your "Open this account" it saves everything in one go:** key, words, relay list and the note for your other devices (PAR-012). All of it is stored, or nothing.
+2. Everything from step 4 stays in memory only, in the part that holds keys, while it asks "Is this you?". It first checks that the key, the words and the shown address belong together. No answer in five minutes is "not mine".
+3. **After your "Open this account" it saves everything in one go:** key, words, relay list and the note with `P` for your other devices (PAR-012). It goes into the protected account store (SEC-001) and nowhere else. All of it is stored, or nothing.
 4. **Only after that has succeeded** it sends "added", and repeats it until step 6 arrives or two minutes have passed. Doing any of this twice has no further effect.
-5. "Not mine", a failed save, or a restart before the save leaves nothing behind. After a restart following the save, the device is signed in and the note does the confirming.
+5. "Not mine", a failed save, or a restart before the save leaves nothing behind. This includes temporary files, drafts of the store and waiting lists. After a restart following the save, the device is signed in and the note does the confirming.
 
 #### For both
 
 1. **The order is the protection.** Without the seal, someone can keep trying until both sides show the same six digits. In five trials that took between 94,000 and 3 million guesses, less than four seconds each. With the seal there is one try per code, with one chance in a million, and it still needs your yes.
 2. Every hash has its own label and the version number, and lengths are included, so nothing can be read as something else. The signature in step 5 has its own label, so it can never pass for a message or an event.
 3. The private halves of `O` and `N`, and `c`, `rO` and `rN`, live in memory only, in the part of the app that holds keys (SEC-002). They are wiped at the end, at a stop and at a restart. Browsers cannot promise that wiped memory is empty at once; see the last row of the first table. Only the picture of the QR code reaches the screen, and it is removed when the code ends.
-4. None of these values, nor the contents of step 4, is ever in storage, a web address, the browser history, a log, an error report or a count of use.
+4. **What may be stored, and when:**
+
+| What | Stored |
+|---|---|
+| The private halves of `O` and `N`, `c`, `rO`, `rN`, `T`, the digits and the messages of the exchange | never |
+| Step 4 on the new device, before "Open this account" | never, not even encrypted |
+| The key, the words and the relay list on the new device, after "Open this account" | only in the protected account store |
+| `P` | after the yes in the waiting record of the old device; after "Open this account" in the note |
+
+   None of these is ever in a web address, the browser history, a log, an error report or a count of use, before or after the yes.
 5. The name of a device is text from a stranger until you say yes: at most 40 characters, one line, no invisible or direction-changing characters.
 
 #### What the QR code looks like
@@ -141,9 +154,9 @@ The QR code does not contain your words, key, address or name. Two codes made af
 - Sources: P72, NEW
 
 ### PAR-002 A code works once, and for five minutes
-You see how long it still works. After that, after a use, or when you leave the page, it is dead, also after a restart. A new one is one press away. There is never more than one code at a time.
+You see how long it still works, also while the digits and the question are shown. A device that scans it late gets only the time that is left. After that, after a use, or when you leave the page, it is dead, also after a restart. A new one is one press away. There is never more than one code at a time.
 - Bug: none reported.
-- Test: on the state table, with a clock the test controls: two valid devices at the same moment, in both orders; the same message twice; steps in the wrong order; a second tab; a time that runs out just before and just after each step. Always exactly one device is fixed, and an ended code never comes back. Changing the date of either device makes no difference.
+- Test: on the state table, with a clock the test controls: two valid devices at the same moment, in both orders; the same message twice; steps in the wrong order; a second tab; a time that runs out just before and just after each step. Always exactly one device is fixed, and an ended code never comes back. Then the end time itself: a valid step 1 one second before it and a yes one second after it: the account is given out zero times. The same with a yes exactly at the end time, and with the timer held up so that only the check at the yes can stop it. A yes one second before it works. Let the old device sleep past the end time and press yes: nothing is sent. Set the date of either device back: the code does not live longer.
 - Sources: NEW
 
 ### PAR-003 With a PIN, the app asks for it before it shows a code
@@ -191,7 +204,7 @@ The new device saves first and confirms after that. A lost connection goes on by
 ### PAR-010 The new device says whose account it is
 Before anything is saved it shows the name and picture, with "Open this account" and "This is not mine". After "not mine" nothing is kept, and the old device says that it was not added.
 - Bug: none reported.
-- Test: choose "not mine", close the app at the question, and wait until the time is over. Storage is the same as before each time, and "added" was never sent. Without a network for the picture, the address is shown and the choice still works.
+- Test: choose "not mine", close the app at the question, and wait until the time is over. Storage is the same as before each time, looked at while the question is open too, with every file, database and waiting list searched for the key, the words, the relay list and `P`, also in encrypted form by counting what was written. After "Open this account" they are in the protected account store only. In all cases they are in no log, error report, web address or count of use. And "added" was never sent. Without a network for the picture, the address is shown and the choice still works.
 - Sources: NEW
 
 ### PAR-011 The new device is complete
@@ -201,9 +214,15 @@ It can do everything the old one can, including showing the 12 words as a backup
 - Sources: P14, P34, NEW
 
 ### PAR-012 Your other devices tell you
-All your devices show once that a device was added, with its name and the time. If it was not you, the message explains what you can do. The new device saves this note together with the account, and sends it through the normal sync until it has arrived. If the old device did not know whether it worked, this note tells it.
+All your devices show once that a device was added, with its name and the time. If it was not you, the message explains what you can do. The new device saves this note together with the account, and sends it through the normal sync until it has arrived.
+
+If the old device did not know whether it worked, this note tells it, but only if both are true: the note came through the normal sync, encrypted and signed with your account key, and its `P` is the same as in the waiting record on this device. The name and the time are only for you to read and never decide anything. A note with another `P` is shown as a device that was added, and leaves the waiting record as it is. Notes with a `P` already seen do nothing.
+
+The note shows that a device with your account key knows this `P`. It does not prove which machine that is: nothing in the app can, because all devices share one key.
 - Bug: none reported.
-- Test: add a third device. The first two both show it once, also one that was off at that moment, also when the note is sent five times or after a restart. Lose step 5: the old device goes from "we don't know" to "added" when the note arrives. After "not mine" there is no note.
+- Test: add a third device. The first two both show it once, also one that was off at that moment, also when the note is sent five times or after a restart. Lose step 5: the old device goes from "we don't know" to "added" when the matching note arrives.
+- Test: with a pairing waiting, send a valid note of another pairing, a late note of an earlier one, one with the same name and time but another `P`, and one with the right `P` but a wrong signature or from a stranger: it stays "we don't know". Let two devices with the same name wait at once: each note confirms only its own. Send the matching one twice: one message, one change.
+- Test: restart the old device after the yes and before the note, and the new one after the save and before the note is sent, and then both: the matching note still confirms. Stop the old device between storing the record and sending step 4: it says "we don't know", never "added". Let storing the record fail: nothing is sent. After "not mine" there is no note, and signing out removes the waiting record.
 - Sources: NEW
 
 ### PAR-013 Without a camera you are not stuck
