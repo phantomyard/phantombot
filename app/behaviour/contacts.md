@@ -192,7 +192,7 @@ The chat opens, also if it has no messages yet. On a wide window the contact's p
 - Sources: P442, T:phantomchat/topbar-routing, T:e2e/e2e-contact-click-narrow, T:e2e/e2e-edit-pane-toggle
 
 ### CNT-062 A choice for one screen stays in that screen
-If you open the list to choose someone for a session, a press only chooses. Opened normally, a press opens the chat, also right after you used it to choose.
+If you open the list to choose someone for a task, a press only chooses. Opened normally, a press opens the chat, also right after you used it to choose.
 - Bug: choosing for a session opened a direct chat. Later, normal presses made sessions.
 - Test: switch between the two uses several times without closing the list.
 - Sources: P292, P478

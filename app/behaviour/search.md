@@ -6,22 +6,22 @@ Search only looks at what is on this device. No relay or other server ever sees 
 ## The search box above the list
 
 ### SRC-001 One box finds everything
-Results come in groups: chats, contacts, groups and sessions, folders, settings and messages. A group without a result is not shown. Someone you already have a chat with is only listed under chats.
+Results come in groups: chats, contacts, groups and tasks, folders, settings and messages. A group without a result is not shown. Someone you already have a chat with is only listed under chats.
 - Bug: every word gave the whole list of chats, whatever you typed.
-- Test: search for part of a contact's name, a session's name, a setting and a word from a message. Each shows in its own group, and nothing else does.
+- Test: search for part of a contact's name, a task's name, a setting and a word from a message. Each shows in its own group, and nothing else does.
 - Sources: P100, P101, P486, T:phantomchat/sidebar-search-folder, T:phantomchat/ui-cleanup
 
 ### SRC-002 Archived chats and fixed folders are found too
-It does not matter in which folder you are or where a chat is.
+It does not matter in which folder you are or where a chat is. The Tasks folder is also found with its old name, "Sessions".
 - Bug: from Chats you could not find a group, because Chats does not list groups.
-- Test: from every folder, search for a contact, a group, a session, an archived session and the word "Sessions". All are found.
+- Test: from every folder, search for a contact, a group, a task, an archived task and the words "Tasks" and "sessions". All are found.
 - Old app: archived chats are not found by name, and the fixed folders are skipped.
 - Sources: CODE, I323
 
 ### SRC-003 Messages are found in every chat
-Direct chats, groups and sessions, newest first, with the word marked. A press opens the chat at that message.
+Direct chats, groups and tasks, newest first, with the word marked. A press opens the chat at that message.
 - Bug: messages in groups and sessions were never searched.
-- Test: put the same word in a direct chat, a group and a session. Three results, and each opens at the right message.
+- Test: put the same word in a direct chat, a group and a task. Three results, and each opens at the right message.
 - Sources: P485, P486, I484, T:e2e/e2e-sidebar-message-search
 
 ### SRC-004 The number of results is the real number
@@ -72,7 +72,7 @@ Press the date between the messages and choose a day in the calendar. The chat g
 - Sources: CODE
 
 ### SRC-020 Search in a chat only finds messages of that chat
-You see the number, a list, and arrows to go from one to the next. It works for direct chats, groups and sessions.
+You see the number, a list, and arrows to go from one to the next. It works for direct chats, groups and tasks.
 - Bug: results came from other chats, and in a session there were none.
 - Test: the same word in two chats. Search in one: only its own results. Go through them with the arrows.
 - Sources: P485, I484
@@ -93,9 +93,9 @@ Each kind has its own list, newest first, also without a word. A kind it does no
 ## Choosing a chat
 
 ### SRC-030 The list to choose from is complete and quick
-Forwarding, and adding someone, offers direct chats, groups, sessions and contacts, and you can search in it. The first rows are there at once, and the rest is added while you look.
+Forwarding, and adding someone, offers direct chats, groups, tasks and contacts, and you can search in it. The first rows are there at once, and the rest is added while you look.
 - Bug: groups were missing. With many groups the window seemed frozen before it opened.
-- Test: with 200 groups, press Forward: rows within half a second. A group and a session can be found and chosen.
+- Test: with 200 groups, press Forward: rows within half a second. A group and a task can be found and chosen.
 - Sources: P488, T:phantomchat/select-peers-first-render, T:phantomchat/select-peers-groups-stage, T:e2e/e2e-forward-picker-stalled-dialog, P487, I283
 
 ### SRC-031 You are not in that list yourself

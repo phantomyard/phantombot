@@ -7,9 +7,9 @@ what counts as read is in `messages.md` and `sync.md`.
 ## When you get one
 
 ### NTF-001 A new message gives a notification when you are not looking at it
-If its chat is open and you are using the app, there is no banner. If another chat is open, or the app is in the background, there is one. This is the same for a direct chat, a group and a session.
+If its chat is open and you are using the app, there is no banner. If another chat is open, or the app is in the background, there is one. This is the same for a direct chat, a group and a task.
 - Bug: new messages gave no notification at all.
-- Test: let a contact write with that chat open, with another chat open and with the window hidden, in a direct chat, a group and a session. Only the first gives none.
+- Test: let a contact write with that chat open, with another chat open and with the window hidden, in a direct chat, a group and a task. Only the first gives none.
 - Sources: Cd0944a7, CODE
 
 ### NTF-002 A muted chat stays quiet
@@ -42,7 +42,7 @@ On this device as soon as you open the chat, and on your other devices as soon a
 ## What it says
 
 ### NTF-010 It names the chat, the sender and what came
-A direct chat shows the contact's name as you know it, and the text. A group or session shows its name and who wrote. A photo, video, voice note or other file is named as such, with the text that came with it.
+A direct chat shows the contact's name as you know it, and the text. A group or task shows its name and who wrote. A photo, video, voice note or other file is named as such, with the text that came with it.
 - Bug: with the app closed you saw part of an address and not the name.
 - Test: with a renamed contact, receive a text, a photo with text, a voice note and a file in a direct chat and in a group.
 - Old app: in a group you do not see who wrote, and the text with a photo is left out.

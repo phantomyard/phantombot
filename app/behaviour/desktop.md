@@ -104,7 +104,7 @@ A phantom you add in the desktop app gets its tools for this computer at once, w
 - Sources: P518, P519, D:LOCAL-TOOLS, T:phantomchat/local-access-chip, I276
 
 ### DSK-032 Only that phantom, for you
-A request to use the computer counts only when it really comes from a contact with access, in your own chat with it or in a session with it. Requests from any other group and from strangers get no answer at all.
+A request to use the computer counts only when it really comes from a contact with access, in your own chat with it or in a task with it. Requests from any other group and from strangers get no answer at all.
 - Bug: a request that did not say from which group it came was not checked.
 - Test: send requests as a stranger, as a contact without access, from another group, and without naming the group from a group. Nothing runs and nothing is answered.
 - Old app: a request that names no group is still accepted. The phantom must name it, and the app must refuse if it does not.

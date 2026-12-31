@@ -7,7 +7,7 @@ Phantoms write Markdown. A card is a block in a message in a small language of i
 ## Formatted text
 
 ### CRD-001 Markdown looks like text, not like code
-Bold, italic, struck out, hidden text, links, headings, lists, lists inside lists, numbered lists, quotes and horizontal lines are drawn, without the signs. It works the same for what you write and what a phantom writes, and in direct chats, groups and sessions.
+Bold, italic, struck out, hidden text, links, headings, lists, lists inside lists, numbered lists, quotes and horizontal lines are drawn, without the signs. It works the same for what you write and what a phantom writes, and in direct chats, groups and tasks.
 - Bug: headings, list signs and quote signs showed as they were typed.
 - Test: send a message with each of these. No sign is left over, and copying keeps the text whole.
 - Old app: a horizontal line stays three dashes.
