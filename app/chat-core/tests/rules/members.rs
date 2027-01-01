@@ -4383,3 +4383,210 @@ fn grp_046_047_what_an_admin_with_todays_app_changed_is_not_told_again() {
         }
     }
 }
+
+/// Ben was the admin. Anna is it now, takes him out and adds him again, and only then hears what
+/// he changed before. He wrote that himself, but his device began anew with her invitation.
+#[test]
+fn grp_046_048_who_is_added_again_hears_what_they_changed_before() {
+    let (group, now) = (own_id("ben"), World::new().now());
+    let all = ["anna", "ben", "carl", "dora"];
+    let by_ben = |to: &str, what: Value, at: u64| names("ben", to, &group, what, &all, now + at);
+    for late in some_orders(&[
+        ("name", named("Pier"), 2_000),
+        ("out", removed("carl"), 3_000),
+    ]) {
+        let mut world = World::new();
+        world.sleep(60_000);
+        let (anna, ben) = (world.device("anna"), world.device("ben"));
+        for (device, other) in [(anna, "ben"), (ben, "anna")] {
+            world.knows(device, other, None);
+        }
+        for to in ["anna", "ben"] {
+            world.deliver(by_ben(to, create("Harbour", &all), 0));
+            world.deliver(by_ben(
+                to,
+                handed("ben", "anna", &group, now + 5_000),
+                5_000,
+            ));
+        }
+        world.wait(5_000);
+        world.command(anna, remove(&group, "ben"));
+        world.wait(5_000);
+        assert!(face(&world, ben, &group).is_none());
+        world.command(anna, add(&group, &["ben"]));
+        world.wait(5_000);
+        for (_, what, at) in late {
+            world.deliver(by_ben("anna", what, at));
+            world.wait(5_000);
+        }
+        let expected = faced("Pier", "anna", &["anna", "ben", "dora"]);
+        for device in [anna, ben] {
+            assert_eq!(face(&world, device, &group), expected);
+            world.restart(device);
+        }
+        let sent = sent_to(&world, "ben");
+        world.wait(60_000);
+        assert_eq!(sent_to(&world, "ben"), sent);
+    }
+}
+
+/// Two changes of one millisecond, by two people and by one, and another member misses each of
+/// them. Who changed it is gone, so Anna tells them as the new admin: each the one they missed.
+#[test]
+fn grp_046_what_changed_in_one_moment_is_told_to_who_missed_it() {
+    let (group, now) = (own_id("kai"), World::new().now());
+    let all = ["anna", "ben", "carl", "dora", "gus", "kai"];
+    let leaves = || json!({"type": "group_leave"});
+    let cases = [
+        // (the two changes, what Dora has to hear, what Gus has to hear)
+        (
+            [("ben", leaves()), ("carl", leaves())],
+            [removed("ben"), removed("carl")],
+        ),
+        (
+            [("kai", named("Pier")), ("kai", removed("carl"))],
+            [named("Pier"), removed("carl")],
+        ),
+    ];
+    for (changes, hears_of) in cases {
+        for restarts in [false, true] {
+            for turned in [false, true] {
+                let mut world = World::new();
+                world.sleep(60_000);
+                let to_anna = |by: &str, what: Value, without: &str, at: u64| {
+                    let others = all.iter().copied().filter(|who| *who != without);
+                    names(
+                        by,
+                        "anna",
+                        &group,
+                        what,
+                        &others.collect::<Vec<_>>(),
+                        now + at,
+                    )
+                };
+                let anna = world.device("anna");
+                world.knows(anna, "kai", None);
+                world.deliver(to_anna("kai", create("Harbour", &all), "", 0));
+                world.settle();
+                let [one, other] = changes.clone();
+                let mut news = vec![
+                    to_anna(one.0, one.1, "dora", 2_000),
+                    to_anna(other.0, other.1, "gus", 2_000),
+                ];
+                if turned {
+                    news.reverse();
+                }
+                let hand_over = handed("kai", "anna", &group, now + 5_000);
+                let after = left_after(&hand_over, "kai", "anna", &group, now + 6_000);
+                news.push(to_anna("kai", hand_over, "", 5_000));
+                news.push(to_anna("kai", after, "", 6_000));
+                for event in news {
+                    world.deliver(event);
+                    world.wait(2_000);
+                    if restarts {
+                        world.restart(anna);
+                    }
+                }
+                world.wait(30_000);
+                for (to, what) in ["dora", "gus"].into_iter().zip(&hears_of) {
+                    let events = world.relays.iter().flat_map(|relay| &relay.events);
+                    let opened = events.filter_map(|event| unwrap_nip17(event, &keys(to)).ok());
+                    let mut heard: BTreeMap<String, Value> = BTreeMap::new();
+                    for rumor in opened {
+                        heard.insert(rumor.id, serde_json::from_str(&rumor.content).unwrap());
+                    }
+                    let heard: Vec<&Value> = heard.values().collect();
+                    assert_eq!(heard.len(), 1, "{to}: {heard:?}");
+                    for (field, value) in what.as_object().unwrap() {
+                        assert_eq!(heard[0][field], *value, "{to}");
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Anna goes and signs a hand-over for later than that. Nobody can tell whether she took the
+/// group with her, or takes a hand-over back with an old date (../../README.md). So each
+/// member keeps the one they heard of first, also after a restart.
+#[test]
+fn grp_041_046_of_a_going_and_a_later_hand_over_the_first_one_heard_stays() {
+    let (group, now) = (own_id("anna"), World::new().now());
+    let all = ["anna", "ben", "carl", "dora"];
+    for goes in [
+        json!({"type": "group_leave"}),
+        left("anna", "ben", &group, now + 4_000),
+        removed("anna"),
+    ] {
+        let to = |what: Value, at: u64| control("anna", "dora", &group, what, now + at);
+        let goes = to(goes, 4_000);
+        let hands_over = to(handed("anna", "carl", &group, now + 6_000), 6_000);
+        for (first, second, expected) in [
+            (&goes, &hands_over, faced("Harbour", "ben", &all[1..])),
+            (&hands_over, &goes, faced("Harbour", "carl", &all)),
+        ] {
+            let mut world = World::new();
+            world.sleep(20_000);
+            let news = [&to(create("Harbour", &all), 1_000), first, second];
+            let dora = hears_between_restarts(&mut world, "dora", &news.map(Clone::clone));
+            assert_eq!(face(&world, dora, &group), expected);
+        }
+    }
+}
+
+/// Who hands over first and goes after that does both, in every order.
+#[test]
+fn grp_041_046_who_hands_over_and_then_goes_does_both_in_every_order() {
+    let (group, now) = (own_id("anna"), World::new().now());
+    let all = ["anna", "ben", "carl", "dora"];
+    let hand_over = handed("anna", "carl", &group, now + 4_000);
+    for goes in [
+        json!({"type": "group_leave"}),
+        left_after(&hand_over, "anna", "ben", &group, now + 6_000),
+        removed("anna"),
+    ] {
+        for reader in ["ben", "carl", "dora"] {
+            let to = |by: &str, what: Value, at: u64| control(by, reader, &group, what, now + at);
+            let news = [
+                to("anna", hand_over.clone(), 4_000),
+                to("anna", goes.clone(), 6_000),
+                to("carl", named("Pier"), 9_000),
+            ];
+            for order in orders(&news) {
+                let mut world = World::new();
+                world.sleep(20_000);
+                let start = vec![to("anna", create("Harbour", &all), 1_000)];
+                let events = [start, order].concat();
+                let device = hears_between_restarts(&mut world, reader, &events);
+                let expected = faced("Pier", "carl", &all[1..]);
+                assert_eq!(face(&world, device, &group), expected);
+            }
+        }
+    }
+}
+
+/// Anna hears that Ben left after she added Carl again. She tells Carl, and that may come before
+/// he hears that he was out. It is from after his return, so it does not go with the earlier stay.
+#[test]
+fn grp_045_046_who_is_added_again_keeps_what_is_from_after_it() {
+    let (group, now) = (own_id("anna"), World::new().now());
+    let all = ["anna", "ben", "carl", "dora"];
+    let signed = left("ben", "anna", &group, now + 2_000);
+    let mut passed = removed("ben");
+    passed["proof"] = signed["proof"].clone();
+    let to = |by: &str, what: Value, at: u64| control(by, "carl", &group, what, now + at);
+    let news = [
+        to("ben", signed, 2_000),
+        to("anna", removed("carl"), 4_000),
+        to("anna", create("Harbour", &all), 6_000),
+        to("anna", as_of(passed, 2_000), 6_000),
+    ];
+    for order in orders(&news) {
+        let mut world = World::new();
+        world.sleep(20_000);
+        let start = vec![to("anna", create("Harbour", &all), 0)];
+        let carl = hears_between_restarts(&mut world, "carl", &[start, order].concat());
+        let expected = faced("Harbour", "anna", &["anna", "carl", "dora"]);
+        assert_eq!(face(&world, carl, &group), expected);
+    }
+}

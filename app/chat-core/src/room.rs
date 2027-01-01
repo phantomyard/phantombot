@@ -161,8 +161,8 @@ pub(crate) struct Facts {
     /// The dates of changes by earlier admins that counted for nothing, and after which we
     /// invited whoever they took out once more.
     pub(crate) answered: Vec<u64>,
-    /// Members who may not know what was changed at this time.
-    pub(crate) missed: BTreeMap<u64, Vec<String>>,
+    /// Members who may not know of a change, by its key.
+    pub(crate) missed: BTreeMap<String, Vec<String>>,
 }
 
 /// The sum of the facts.
@@ -664,7 +664,8 @@ impl Facts {
                 with_it.add(fact.clone());
                 let chain = with_it.until(u64::MAX).proofs;
                 // Who had gone by then, as we know already, hands over nothing. If we hear of their
-                // going later, they take the hand-over back: see [`Self::is_denied`].
+                // going later, the hand-over stays: nobody who was admin takes it back with an
+                // old date (../README.md).
                 state.has(&fact.by)
                     && !proofs::is_taken(&now.proofs, proof)
                     && chain.contains(proof)
@@ -673,14 +674,15 @@ impl Facts {
         }
     }
 
-    /// Notes who knows now what `by` changed at this time.
-    pub(crate) fn tell(&mut self, (at, by): (u64, &str), who: &[PublicKey]) {
+    /// Notes who knows of this change now.
+    pub(crate) fn tell(&mut self, fact: &Fact, who: &[PublicKey]) {
+        let key = fact.key();
         let who: Vec<String> = who.iter().map(PublicKey::to_hex).collect();
-        if let Some(missed) = self.missed.get_mut(&at) {
+        if let Some(missed) = self.missed.get_mut(&key) {
             missed.retain(|one| !who.contains(one));
         }
         let mut facts = self.list.iter_mut();
-        let fact = facts.find(|fact| fact.at == at && fact.by == by);
+        let fact = facts.find(|fact| fact.key() == key);
         if let Some((_, told)) = fact.and_then(Fact::told) {
             told.extend(who);
         }
@@ -715,6 +717,15 @@ impl Fact {
     fn order(&self) -> (u64, bool, String) {
         let is_start = matches!(self.what, What::Start { .. });
         (self.at, !is_start, json(&self.what))
+    }
+
+    /// What tells it from every other change, also of the same moment.
+    pub(crate) fn key(&self) -> String {
+        let mut fact = self.clone();
+        if let What::Leave { told, .. } | What::Admin { told, .. } = &mut fact.what {
+            told.clear();
+        }
+        json(&fact)
     }
 
     /// Leaves out of a change from somebody else what is not proven about this group.

@@ -318,8 +318,10 @@ A message that has failed is not in memory any more; only "try again" brings it 
 - Somebody who was admin can still send a name, an addition or a removal with a date from that time. It looks the same as real news that is late. The admin of now can put it right.
   If they left with today's app, without a signature, that also goes for a hand-over and for a removal of the next admin.
 - Somebody who leaves with today's app, and is made admin by one who has not heard of it: who hears of the leaving only from that one still has them as admin. The hand-over is signed, and the leaving is not.
-- Two devices of one admin that hand over to different people without knowing of each other: each member keeps the one they heard of first. Any rule that chooses one could be used by somebody who was admin to take the
-  group back.
+  The same if they have another device that goes on as the admin before it hears that they left.
+- Somebody who was admin can sign two things that do not go together: two hand-overs to different people, or that they left and a hand-over dated after it. Two devices of theirs that do not know of each other can do that without
+  meaning to. Each member keeps the one they heard of first, so they may end up with different admins for good. Nobody can tell which one is true: the signatures and the dates are all by the same person. Any rule that
+  chooses one could be used by somebody who was admin to take the group back or to give it away.
 - With today's app nobody signs a leaving. So if somebody leaves with it and does not know the newest admin, and those who were admin before have left too or never hear of it, the newest admin and whom they invite
   still have them as a member until they remove them. And if they were added again before the admin heard of the leaving, who was not told of it by themselves may still see what they wrote in between: today's app
   would take a word of the admin about it as a new removal.
