@@ -241,10 +241,14 @@ the right side of the send button. New messages: the unread number over the midd
 **Text box.** `raised`, no edge, corners `bubble`. From left to right: `smile` 24, the text, `paperclip` 22, both icons in `control`; 14 at the sides, 12 between.
 What you press around an icon is 40, 44 on touch. The text is `field` in `text`; empty it says "Message" in `muted`.
 
-- It grows with the text, up to 8 lines, and then scrolls inside. The icons and the round button stay at the bottom.
-- Answering or changing a message: on top, inside the box, 8 from its edges, the same block as in "Reply and quote" in `fill`, one line, with `reply` or
-  `pencil` 20 in `accent-text` before it and `x` 20 in `control` at the right (CMP-022).
-- **Chosen files** (FIL-001): a list inside the box, one row for each file, in the order they will go. From top to bottom: the answer block, the files, the text; 8 between them.
+- The row with the text is as high as the box alone: 54, on a phone 46, with everything in the middle. It grows with the text, up to 8 lines, and then
+  scrolls inside. The icons and the round button stay at the bottom. An answer or files stand above this row, and the row follows right below them.
+- Answering or changing a message: a block on top, inside the box, 8 from its top and sides (CMP-022). 40 high, 44 on touch, `fill`, corners 4, everything in the middle.
+  From left to right, all inside the block: the bar of 3 in `accent-text`, over the full height; 8; `reply` or `pencil` 20 in `accent-text`; 8; one line in `second-line`;
+  8; `x` 20 in `control`, in a place of 40 by 40, 44 by 44 on touch, against the right edge.
+  The line is the name at 600 in `accent-text`, 4, then the words in `text`, ending in "…". Changing: "Change message" stands in the place of the name.
+  With a block the box is 102 high on a computer and 98 on a phone.
+- **Chosen files** (FIL-001): a list inside the box, one row for each file, in the order they will go. From top to bottom: the answer block, the files, the row with the text; 8 between the block and the files.
   They never share a row, so an answer and five files can stand there together.
   - A row is 48 high, 8 from the edges of the box, with no edge of its own. From left to right: a place of 40, corners `row`; 8; two lines; `x` 20 in `control`, in a place of 40, 44 on touch.
   - In the place of 40: the photo, or the first image of a video with `play` 16 in `on-accent` on a round of 24 in `accent`. Any other file: `fill` with `file` 20 in `control`.
@@ -256,7 +260,9 @@ What you press around an icon is 40, 44 on touch. The text is `field` in `text`;
     scrolls, from 2 lines, then the list, up and down, never sideways. At least one whole row, the answer block and one line of text stay in sight, also if that takes more than half.
     If the list scrolls, "3 files" stands above it in `second-line`, `muted`, so you know there are more.
 - **Round button beside it:** `accent`, icon 24 in `on-accent`. Empty box: `mic`. Text or a file in it, or recording: `send`. Changing a message: `check`.
-- **Recording:** in the box a dot of 8 in `danger`, the running time in `field`, and `trash-2` 22 in `control` at the right to throw it away. Around the round button
+- **Recording:** the row with the text shows only this; `smile`, the text and `paperclip` are gone until it ends. From left to right: 14; a dot of 8 in `danger`, in the middle
+  of the place of 24 where `smile` was; 12; the running time in `field`, `text`, as "0:07", with figures of equal width, so it starts where the text starts; free space; `trash-2` 22
+  in `control` where `paperclip` was, to throw it away; 14. The height stays 54, on a phone 46. An answer block stays above it. Around the round button
   a ring in `own-line` of 2 to 8 wide moves with your voice; with less movement it stays at 2.
 
 **New chat button.** Round, `accent`, `plus` 26 in `on-accent`, no shadow.
@@ -281,7 +287,13 @@ Ticks only on your own, in `muted`: waiting is a clock, one tick is sent, two is
   The eight usual ones and "More" (`plus`) (CMP-047). Computer: places of 32, emoji 20, one line. Touch: places of 44, emoji 24, on two lines
   if the screen is under 420 wide. Yours has `own` behind it.
 
-**Reply and quote.** A bar of 3 in `accent-text` at the left, `own-quote` or `fill` behind it, in `second-line`.
+**Reply and quote.** In a message, above its text, with 4 above and below. `own-quote` in your own bubble, `fill` in others, corners 4. A bar of 3 in `accent-text`
+at the left, inside the block and over its full height; then 8, the words, and 8 at the right; 3 above and below.
+
+- An answer: two lines in `second-line`, so 40 high. First the name at 600 in `accent-text`, then the words in `text`, each on one line ending in "…". No icon and no cross.
+  The whole block is what you press to go to the message; on touch that is 44 high, 2 more above and below (MSG-101).
+- The first message is not on this device yet: the same 40 high, with "Not here yet" in `text` for the words. So nothing jumps when it comes.
+- A quote written in the text itself: the same block without a name, with all its lines. It cannot be pressed.
 
 **Card.** A 1 wide edge in `line-strong`, corners 12. Head in `fill` with title and subtitle, then parts 8 apart
 with 12 at the sides. Main button `accent`; second button only an edge in `line-strong`. Fields are `fill` with a 1 wide edge in `control`. Buttons and fields 36 high, 44 on touch.
