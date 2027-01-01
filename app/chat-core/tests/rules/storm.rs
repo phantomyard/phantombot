@@ -16,6 +16,8 @@ use crate::world::{id, keys, World};
 
 const NAMES: [&str; 4] = ["anna", "ben", "carl", "dora"];
 const SEEDS: u64 = 120;
+/// It found a fault once.
+const FOUND: u64 = 1243;
 
 struct Sent {
     text: String,
@@ -113,7 +115,8 @@ fn members(world: &World, device: usize, group: &str) -> Vec<usize> {
 fn grp_010_013_040_048_del_060_all_members_agree_after_a_storm() {
     std::thread::scope(|scope| {
         for first in 0..6 {
-            scope.spawn(move || (first..SEEDS).step_by(6).for_each(storm));
+            let seeds = (0..SEEDS).chain([FOUND]);
+            scope.spawn(move || seeds.skip(first).step_by(6).for_each(storm));
         }
     });
 }

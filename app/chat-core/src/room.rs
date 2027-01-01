@@ -230,6 +230,17 @@ impl State {
         all
     }
 
+    /// As of when `me` can say that `by` left, if it is for us: for the last admin whom they
+    /// told. Later ones may not know it, and believe us for the time when we were admin.
+    /// This is the state at that time, and `at` its date.
+    pub(crate) fn tells(&self, me: &str, by: &str, told: &[String], at: u64) -> Option<u64> {
+        let mut reigns = self.reigns().into_iter().rev();
+        let knows = |who: &str| told.iter().any(|one| one == who) && self.has(who);
+        let last = reigns.find(|(who, ..)| *who == me || *who == by || knows(who));
+        let (_, _, until) = last.filter(|(who, ..)| *who == me)?;
+        Some(at.min(until.saturating_sub(1)))
+    }
+
     pub(crate) fn has(&self, who: &str) -> bool {
         let last = self.members.get(who).and_then(|times| times.last());
         last.is_some_and(|(_, here)| *here)

@@ -133,6 +133,8 @@ up with the same group, and a change from someone who was not admin at that mome
 - **Someone who changes a group may not know all its members yet** (GRP-046). The app of who was admin at that time tells the others.
   - `Core::pass_on`: a change that came in now. It goes to all whom its writer did not name, and to those we invited after it and so without it, also after we handed the group over.
     Any other change by another own device is that device's to tell.
+  - `State::tells`: who leaves may not know the newest admin. Then the last admin whom they told passes it on. The later admins believe that one only for the time
+    in which they were admin, so it is dated at the end of that time, and `asOf` has the real date. The sender's own devices do not get it: there it is known when they left.
   - `Core::catch_up`: what came in says that we were admin earlier than we knew, or that somebody was a member earlier. Then the changes after it that were ours to tell go to
     those who may have missed them, with their own date. `Leave.told` keeps whom the one who left has told.
   - Only news that was not here yet does this, so nothing is told again after a restart or at a later change.
@@ -288,6 +290,9 @@ A message that has failed is not in memory any more; only "try again" brings it 
   deletes it for everyone without knowing of the new member, it stays there too.
 - If an admin hears late of hand-overs from before their own time, one after the other, the group can have another admin for a moment. Whom they added is out of it then, and what was
   still waiting of the earlier conversation does not reach that person any more.
+- Somebody who leaves without knowing the newest admin, when those who were admin before have left too, or never hear of it: the newest admin and whom they invite still have them as a
+  member until they remove them. It is the same if the newest admin had just removed them and added them again.
+- Somebody who was admin, and leaves the group before they hear of a new member: what they changed without knowing that member may be missing there.
 - A message that is too large for any envelope is given up for the new member. If it is edited to a short one just then, before the store has noted that, it does not go either.
 - A task gets its name from its first text (GRP-022). That is the name of the group then: it is sent, and stays, also if the message is deleted.
 - A new member has to trust the admin for the earlier conversation (GRP-043, GRP-044). Who wrote a message did not sign the copy that

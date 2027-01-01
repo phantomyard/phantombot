@@ -6,7 +6,7 @@ use phantomyard_chat_protocol::envelope::{parse_envelope, Envelope};
 use phantomyard_chat_protocol::group_control::rumor_instant;
 use serde_json::Value as Json;
 
-use crate::groups::{content, After, How, AHEAD_MS};
+use crate::groups::{After, How, AHEAD_MS};
 use crate::messages::{tag, views_in};
 use crate::receiving::handled;
 use crate::records::{Entry, Group};
@@ -153,12 +153,10 @@ impl Core {
         room.facts.add(fact.clone());
         room.settle(&me, fact.at);
         let mut packets = Vec::new();
-        // Who leaves may not know who became admin: then whoever was it has to tell them.
-        let was_admin = before.facts.until(fact.at).admin == me;
         if room.is_live() && before.is_live() {
             packets = self.catch_up(&before, &room, fact.at);
             if room.face() != before.face() {
-                packets.extend(self.pass_on(&mut room, rumor, fact, was_admin, out));
+                packets.extend(self.pass_on(&mut room, rumor, fact, out));
             }
         }
         let (batch, went) = self.room_batch(&room, Some(&envelope), &packets);
@@ -181,32 +179,34 @@ impl Core {
         let me = self.me();
         let mut packets = Vec::new();
         for fact in room.facts.list.iter().filter(|fact| fact.at > since) {
-            let (then, seemed) = (room.facts.until(fact.at), before.facts.until(fact.at));
-            let (what, told, was_ours) = match &fact.what {
-                What::Leave { told } if then.admin == me => {
-                    let target_pubkey = fact.by.clone();
-                    let what = What::Remove {
-                        target_pubkey,
-                        as_of: None,
+            let (what, told, at, was_ours) = match &fact.what {
+                What::Leave { told } => {
+                    let tells = |room: &Room| {
+                        let then = room.facts.until(fact.at);
+                        then.tells(&me, &fact.by, told, fact.at)
                     };
-                    (what, &told[..], seemed.admin == me)
+                    let Some(at) = tells(room) else { continue };
+                    let what = What::Remove {
+                        target_pubkey: fact.by.clone(),
+                        as_of: Some(fact.at),
+                    };
+                    (what, &told[..], at, tells(before) == Some(at))
                 }
                 What::Add { .. } | What::Remove { .. } | What::Name { .. } | What::Admin { .. }
                     if fact.by == me =>
                 {
-                    (fact.what.clone(), &[][..], true)
+                    (fact.what.clone(), &[][..], fact.at, true)
                 }
                 _ => continue,
             };
+            let (then, seemed) = (room.facts.until(at), before.facts.until(at));
             let mut missed = self.others(room);
             missed.retain(|who| {
                 let who = who.to_hex();
                 then.has(&who) && !(was_ours && seemed.has(&who)) && !told.contains(&who)
             });
             if !missed.is_empty() {
-                let content = content(&what, &me, room);
-                let rumor = self.group_control(&room.entry.id, &missed, content, fact.at);
-                packets.extend(self.packets(rumor, &missed, ""));
+                packets.extend(self.say(room, &what, (&missed, &missed), at));
             }
         }
         packets
@@ -219,26 +219,30 @@ impl Core {
         room: &mut Room,
         rumor: &Rumor,
         fact: Fact,
-        was_admin: bool,
         out: &mut Outside,
     ) -> Vec<Packet> {
         let me = self.me();
+        let named = rumor
+            .tags
+            .iter()
+            .filter(|tag| tag.len() > 1 && tag[0] == "p");
+        let named: Vec<String> = named.map(|tag| tag[1].clone()).collect();
         let told = |who: &PublicKey| {
             let who = who.to_hex();
-            let named = |tag: &Vec<String>| tag.len() > 1 && tag[0] == "p" && tag[1] == who;
             // Who was invited after that got the members as they were known then.
-            let heard =
-                rumor.tags.iter().any(named) && room.state.came_after(&who, fact.at).is_none();
+            let heard = named.contains(&who) && room.state.came_after(&who, fact.at).is_none();
             who == rumor.pubkey || heard
         };
         let came = |who: &PublicKey| room.state.came_after(&who.to_hex(), fact.at);
         let invited_by_us = |at: &u64| room.facts.until(*at).admin == me;
         // What another own device changed is its own to tell. But whom we invited without
         // knowing it has to hear it from us.
-        let to_all = rumor.pubkey != me && (was_admin || room.admin() == me);
-        let mut missed = self.others(room);
-        missed
-            .retain(|who| !told(who) && (to_all || came(who).as_ref().is_some_and(invited_by_us)));
+        let then = room.facts.until(fact.at);
+        let tells = then.tells(&me, &rumor.pubkey, &named, fact.at);
+        let to_all = rumor.pubkey != me && (tells.is_some() || room.admin() == me);
+        let (mut know, mut missed): (Vec<_>, Vec<_>) =
+            self.others(room).into_iter().partition(told);
+        missed.retain(|who| to_all || came(who).as_ref().is_some_and(invited_by_us));
         let mut what = match fact.what {
             What::Leave { .. } => What::Remove {
                 target_pubkey: rumor.pubkey.clone(),
@@ -265,14 +269,25 @@ impl Core {
             Some(at) => at,
             None if room.admin() == me => self.next_time(out),
             // Who is not admin any more can only tell it as of then.
-            None => fact.at,
+            None => tells.unwrap_or(fact.at),
         };
         if let What::Add { as_of, .. } | What::Remove { as_of, .. } | What::Name { as_of, .. } =
             &mut what
         {
             as_of.get_or_insert(fact.at);
         }
-        self.tell(room, what, &missed, at)
+        know.extend(&missed);
+        let packets = self.say(room, &what, (&missed, &know), at);
+        // Here it is known when they left.
+        if at >= fact.at {
+            room.facts.add(Fact {
+                at,
+                by: me.clone(),
+                what,
+            });
+            room.settle(&me, at);
+        }
+        packets
     }
 
     /// Groups as another device of this account has them. All that belongs together
