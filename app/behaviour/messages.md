@@ -168,9 +168,9 @@ The signature, the sender named inside and the message id must all agree. Otherw
 - Sources: T:phantomchat/security-fixes, T:phantomchat/v2-crypto
 
 ### MSG-045 A date in the future cannot keep a chat on top
-A message dated more than three days ahead is dropped. A message from the past is always accepted, however old it is.
+A message dated more than three days ahead is not shown. The app keeps it for a while and tries it again at every start, because its own clock may be the wrong one. A message from the past is always accepted, however old it is.
 - Bug: a sender could pin a chat to the top for years.
-- Test: send with a date a year ahead: dropped. Two days ahead: accepted. Stay offline for a month and come back: everything the relays still have comes in.
+- Test: send with a date a year ahead: not shown. Two days ahead: accepted. Set the clock of the receiver four days back, send, put it right and start the app again: the message is there. Stay offline for a month and come back: everything the relays still have comes in.
 - Old app: it also drops everything more than three days old, so after a longer time offline messages are lost.
 - Sources: T:phantomchat/security-fixes
 

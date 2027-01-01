@@ -8,14 +8,10 @@ use serde_json::json;
 use crate::messages::{self, folded, views, Message, State};
 use crate::relays::Packet;
 use crate::store::{Answer, Statement, Value};
-use crate::{reactions, Change, Core, Outside, Write};
+use crate::{reactions, Change, Core, Outside, Then, Write};
 
 /// In characters. A longer text goes out as several messages (MSG-006).
 const LONGEST: usize = 4096;
-/// If the other device does not confirm, a message goes out again 8, 20 and 45
-/// seconds after the first relay had it (MSG-022).
-const REPEAT_AFTER_MS: u64 = 8_000;
-const THEN_AFTER_MS: &[u64] = &[12_000, 25_000];
 
 pub(crate) enum After {
     Sent {
@@ -206,7 +202,7 @@ impl Core {
         batch.extend(views(&[&rumor.id], &rumor.id));
         self.changes.push(Change::Message(message));
         let ids = vec![rumor.id.clone()];
-        let packet = Packet::new(rumor, reader).limited(out.clock.now_ms(), &[]);
+        let packet = Packet::new(rumor, reader).secret(self.now);
         let after = After::Sent {
             chat,
             text,
@@ -298,7 +294,7 @@ impl Core {
             ) if !rows[0].is_empty() => {
                 self.show(&rows, packets, out);
                 if let Some((secret, connection)) = secret {
-                    let left = self.relays.send_once(*secret, connection, &self.keys, out);
+                    let left = self.relays.send_once(*secret, connection, self.now, out);
                     if let Some(secret) = left {
                         self.gave_up(&secret, out);
                     }
@@ -315,7 +311,7 @@ impl Core {
                     return self.failed("this is not kept, so write it again");
                 }
                 if self.show(&rows, Vec::new(), out) {
-                    self.relays.read(&rows[1]);
+                    self.relays.read_packets(&rows[1], self.now);
                 }
             }
             (After::Found(id, act), answer) => self.found_to_act(id, act, answer, out),
@@ -342,14 +338,10 @@ impl Core {
         }
         batch.extend(views(&[id], id));
         let mut write = Write::new(format!("{id} {}", packet.reader), batch);
-        write.unconfirmed = Some(packet).filter(|packet| !packet.is_limited());
+        if packet.is_stored() {
+            write.then = Then::Repeat(packet);
+        }
         self.keep(write, out);
-    }
-
-    /// Now that a relay has it, the other device should confirm it.
-    pub(crate) fn repeat(&mut self, packet: &Packet, now: u64) {
-        let repeats = packet.limited(now + REPEAT_AFTER_MS, THEN_AFTER_MS);
-        self.relays.add(vec![repeats], now);
     }
 
     /// No relay took it. Of a repeat that means nothing.

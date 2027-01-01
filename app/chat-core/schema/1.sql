@@ -128,3 +128,37 @@ CREATE TABLE outgoing (
 
 -- Envelopes that need no second look.
 CREATE TABLE handled (event TEXT PRIMARY KEY) STRICT, WITHOUT ROWID;
+
+-- Whole envelopes that could not be read yet: from someone who is no contact, or of
+-- a kind that this version does not know. A relay may not have them any more later.
+-- `spare` ones go first when it is full: no key opens them, or they are dated ahead.
+CREATE TABLE unread (
+  number INTEGER PRIMARY KEY,
+  id TEXT NOT NULL UNIQUE,
+  spare INTEGER NOT NULL,
+  bytes INTEGER NOT NULL AS (length(CAST(event AS BLOB))) STORED,
+  event TEXT NOT NULL
+) STRICT;
+CREATE INDEX unread_size ON unread (spare, number, bytes);
+CREATE TRIGGER was_read AFTER INSERT ON handled BEGIN
+  DELETE FROM unread WHERE id = new.event;
+END;
+
+-- How far everything on a relay is in, in seconds, and how far back a look that
+-- was not finished has come.
+CREATE TABLE relay (
+  url TEXT PRIMARY KEY,
+  reached INTEGER, -- looks have come to here, past the seconds in `full`
+  full TEXT NOT NULL, -- a list: more envelopes than the relay gives at once
+  given_up INTEGER, -- the first that there was no room for in that list
+  complete INTEGER -- all that reached the relay before this moment
+    AS (min(reached, coalesce(json_extract(full, '$[0]'), reached), coalesce(given_up, reached))),
+  look_started INTEGER,
+  look_until INTEGER
+) STRICT;
+
+-- The last good list, and the one that came with the app at that time.
+CREATE TABLE relay_list (
+  shipped TEXT PRIMARY KEY,
+  relays TEXT NOT NULL
+) STRICT;

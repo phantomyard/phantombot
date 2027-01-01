@@ -5,6 +5,7 @@ mod direct;
 mod frame;
 mod history;
 mod model;
+mod relays;
 mod search;
 mod sending;
 mod ticks;

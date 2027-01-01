@@ -50,7 +50,7 @@ fn msg_100_everyone_sees_the_new_text() {
             world.restart(anna);
             world.relay_comes_back(0);
         }
-        world.settle();
+        world.wait(1_000);
         for (device, chat) in [(anna, "ben"), (laptop, "ben"), (ben, "anna")] {
             world.open(device, chat);
             world.settle();
@@ -382,7 +382,7 @@ fn cmp_046_reactions_work_offline_and_on_all_your_devices() {
     assert_eq!(reactions(&world, anna, "ben").len(), 1);
     world.restart(anna);
     world.relay_comes_back(0);
-    world.settle();
+    world.wait(1_000);
     for (device, chat) in [(laptop, "ben"), (ben, "anna")] {
         assert_eq!(reactions(&world, device, chat), [("👍".into(), id("anna"))]);
     }

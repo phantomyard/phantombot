@@ -171,6 +171,7 @@ fn msg_009_a_secret_never_waits() {
     let changes = world.changes(anna);
     assert!(matches!(&changes[..], [Change::Failed(_)]), "{changes:?}");
     world.relay_comes_back(0);
+    world.wait(1_000);
     // A relay that does not take it: the person hears of it, and it is not repeated.
     world.relays[0].refuses = true;
     world.send(anna, "kai", &text);
@@ -298,6 +299,8 @@ fn msg_009_a_late_sign_in_does_not_send_a_secret_again() {
         world.relay_goes_away(0);
         world.relays[0].asks_sign_in = true;
         world.relay_comes_back(0);
+        // Connected, and the relay's question has not arrived.
+        world.wait_for(&["> ", r#"["REQ""#]);
         world.store_is_stuck(anna, true);
         world.send(anna, "kai", &format!("/secret TOKEN {SECRET}"));
         world.step_store(anna);
@@ -337,6 +340,7 @@ fn msg_009_a_refused_sign_in_is_a_lost_connection() {
     world.relays[0].asks_sign_in = true;
     world.relays[0].refuses_sign_in = true;
     world.relay_comes_back(0);
+    world.wait_for(&["> ", r#"["REQ""#]);
     world.store_is_stuck(anna, true);
     world.send(anna, "kai", &format!("/secret TOKEN {SECRET}"));
     world.settle();
@@ -348,6 +352,148 @@ fn msg_009_a_refused_sign_in_is_a_lost_connection() {
     world.wait(60_000);
     assert_eq!(world.messages(anna, "kai")[0].state, Some(State::Failed));
     assert!(world.relays[0].events.is_empty());
+}
+
+/// While the store is busy, the last connection ends in every way there is, and the
+/// next one is a good one.
+#[test]
+fn msg_009_whatever_ends_the_connection_ends_the_secret() {
+    #[derive(Debug, Clone, Copy, PartialEq)]
+    enum End {
+        Nothing,
+        Silence,
+        Sleep,
+        Woke,
+        AnotherNetwork,
+        Background,
+        AnotherList,
+    }
+    use End::*;
+    for end in [
+        Nothing,
+        Silence,
+        Sleep,
+        Woke,
+        AnotherNetwork,
+        Background,
+        AnotherList,
+    ] {
+        let mut world = World::with_relays(2);
+        let list =
+            |relay: usize| Input::RelayList(format!(r#"{{"relays":["wss://relay{relay}.test"]}}"#));
+        let anna = world.device("anna");
+        world.knows(anna, "kai", "phantom");
+        world.give(anna, list(0));
+        world.wait(5_000);
+        let connections =
+            |world: &World| world.relays.iter().map(|r| r.attempts.len()).sum::<usize>();
+        let before = connections(&world);
+        match end {
+            Silence => {
+                // Two questions stay without an answer, and just before the end:
+                world.cut(0);
+                world.wait(35_000);
+            }
+            Background => {
+                world.give(anna, Input::Visible(false));
+                world.wait(58_000);
+            }
+            _ => {}
+        }
+        assert_eq!(connections(&world), before, "{end:?}");
+        world.store_is_stuck(anna, true);
+        world.send(anna, "kai", &format!("/secret TOKEN {SECRET}"));
+        match end {
+            Nothing | Silence => {}
+            Sleep => world.give(anna, Input::Sleep),
+            Woke => world.give(anna, Input::Woke),
+            AnotherNetwork => world.give(anna, Input::Network(true)),
+            Background => world.wait(3_000),
+            AnotherList => world.give(anna, list(1)),
+        }
+        world.give(anna, Input::Visible(true));
+        world.wait(if end == Silence { 9_500 } else { 1_000 });
+        assert_eq!(connections(&world) > before, end != Nothing, "{end:?}");
+        assert!((0..2).any(|relay| world.is_connected(anna, relay)));
+        world.store_is_stuck(anna, false);
+        world.wait(60_000);
+        let sent = world.log.iter().filter(|l| l.contains(r#" ["EVENT",{"#));
+        assert_eq!(sent.count(), usize::from(end == Nothing), "{end:?}");
+        let expected = if end == Nothing {
+            State::Sent
+        } else {
+            State::Failed
+        };
+        let state = world.messages(anna, "kai")[0].state;
+        assert_eq!(state, Some(expected), "{end:?}");
+    }
+}
+
+/// A connection may end before the app has had any reason to wake up. What counts is
+/// whether there was a moment without one.
+#[test]
+fn msg_009_a_loss_before_the_first_wake_up_ends_the_secret() {
+    #[derive(Debug, Clone, Copy, PartialEq)]
+    enum Other {
+        None,
+        Opening,
+        Open,
+    }
+    for other in [Other::None, Other::Opening, Other::Open] {
+        let mut world = World::with_relays(if other == Other::None { 1 } else { 2 });
+        if other == Other::Opening {
+            world.relays[1].slow_connect_ms = 1_000;
+        }
+        let anna = world.device("anna");
+        world.knows(anna, "kai", "phantom");
+        world.settle();
+        world.store_is_stuck(anna, true);
+        world.send(anna, "kai", &format!("/secret TOKEN {SECRET}"));
+        world.relay_goes_away(0);
+        let asks = r#"["REQ","look""#;
+        match other {
+            Other::None => {
+                world.relay_comes_back(0);
+                world.wait_for(&["> wss://relay0.test", asks]);
+            }
+            Other::Opening => world.wait_for(&["> wss://relay1.test", asks]),
+            Other::Open => assert!(world.is_connected(anna, 1)),
+        }
+        world.store_is_stuck(anna, false);
+        world.wait(60_000);
+        let sent = world.log.iter().filter(|l| l.contains(r#" ["EVENT",{"#));
+        // With the other one open there was a connection all the time.
+        let (number, state) = match other {
+            Other::Open => (1, State::Sent),
+            _ => (0, State::Failed),
+        };
+        assert_eq!(sent.count(), number, "{other:?}");
+        let now = world.messages(anna, "kai")[0].state;
+        assert_eq!(now, Some(state), "{other:?}");
+    }
+}
+
+/// REL-014: one that throws messages away gets no secret either.
+#[test]
+fn msg_009_a_secret_goes_only_to_relays_that_get_messages() {
+    let mut world = World::with_relays(4);
+    world.relays[1].forgets = true;
+    let anna = world.device("anna");
+    world.knows(anna, "kai", "phantom");
+    world.wait(5_000);
+    for _ in 0..5 {
+        world.send(anna, "ben", "Hello");
+        world.wait(5_000);
+    }
+    let before = world.log.len();
+    world.send(anna, "kai", &format!("/secret TOKEN {SECRET}"));
+    world.settle();
+    let kai = id("kai");
+    let sent = world.log[before..].iter();
+    let sent = sent.filter(|l| l.contains(r#" ["EVENT",{"#) && l.contains(&kai));
+    let sent: Vec<&String> = sent.collect();
+    assert_eq!(sent.len(), 3);
+    assert!(!sent.iter().any(|line| line.contains(&world.relays[1].url)));
 }
 
 #[test]
@@ -450,6 +596,96 @@ fn msg_020_being_offline_is_not_failing() {
 }
 
 const DAY: u64 = 24 * 3_600_000;
+
+/// One relay stays connected and refuses, the other cuts every wait short.
+#[test]
+fn msg_020_a_relay_that_comes_and_goes_beside_another_does_not_use_up_the_attempts() {
+    let mut world = World::with_relays(2);
+    let anna = world.device("anna");
+    world.wait(1_000);
+    world.relay_goes_away(0);
+    world.relay_goes_away(1);
+    world.send(anna, "ben", "Hello");
+    world.sleep(3 * DAY);
+    for relay in &mut world.relays {
+        relay.refuses = true;
+    }
+    world.relay_comes_back(0);
+    world.relay_comes_back(1);
+    for _ in 0..20 {
+        world.wait(40_000);
+        assert!(world.is_connected(anna, 0) && world.is_connected(anna, 1));
+        world.relay_goes_away(0);
+        world.relays[0].away = false;
+    }
+    let state = world.messages(anna, "ben")[0].state;
+    assert_eq!(state, Some(State::Sending));
+}
+
+/// Every sleep closes the connections, so no ten attempts with the whole wait come
+/// together.
+#[test]
+fn msg_020_the_time_in_the_background_is_no_attempt() {
+    let mut world = World::new();
+    let anna = world.device("anna");
+    world.wait(1_000);
+    world.relays[0].refuses = true;
+    world.send(anna, "ben", "Hello");
+    for _ in 0..52 {
+        world.wait(30 * 60_000);
+        world.give(anna, Input::Sleep);
+        world.wait(1_000);
+        world.give(anna, Input::Woke);
+        world.give(anna, Input::Visible(true));
+    }
+    let state = world.messages(anna, "ben")[0].state;
+    assert_eq!(state, Some(State::Sending));
+}
+
+/// A day is counted from the date of the message, by the clock that wrote it.
+#[test]
+fn msg_020_a_clock_that_is_set_back_lets_no_message_fail_early() {
+    let mut world = World::new();
+    let anna = world.device("anna");
+    world.wait(1_000);
+    world.relays[0].refuses = true;
+    world.send(anna, "ben", "Hello");
+    world.wait(3_600_000);
+    world.set_clock_back(20 * 3_600_000);
+    world.wait(30 * 3_600_000);
+    let state = |world: &World| world.messages(anna, "ben")[0].state;
+    assert_eq!(state(&world), Some(State::Sending));
+    world.wait(15 * 3_600_000);
+    assert_eq!(state(&world), Some(State::Failed));
+}
+
+#[test]
+fn msg_022_a_clock_that_is_set_back_does_not_hold_up_the_repeats() {
+    let mut world = World::new();
+    let anna = world.device("anna");
+    world.wait(1_000);
+    world.send(anna, "ben", "Hello");
+    world.settle();
+    world.set_clock_back(3_600_000);
+    world.wait(7_000);
+    assert_eq!(world.relays[0].events.len(), 2);
+    world.wait(40_000);
+    assert_eq!(world.relays[0].events.len(), 5);
+}
+
+/// A relay that has not answered yet is not a connection.
+#[test]
+fn msg_009_a_secret_does_not_wait_for_a_relay_that_is_connecting() {
+    let mut world = World::new();
+    world.relays[0].dark = true;
+    let anna = world.device("anna");
+    world.knows(anna, "kai", "phantom");
+    world.changes(anna);
+    world.send(anna, "kai", &format!("/secret TOKEN {SECRET}"));
+    world.settle();
+    let changes = world.changes(anna);
+    assert!(matches!(&changes[..], [Change::Failed(_)]), "{changes:?}");
+}
 
 /// Whatever came before: nothing, a restart, or two hours of refusals.
 #[test]

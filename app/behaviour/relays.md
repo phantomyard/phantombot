@@ -78,7 +78,7 @@ If the connection stays open but the relay ends the live feed, the app asks for 
 - Sources: P535, T:phantomchat/nostr-relay-auth
 
 ### REL-023 A network problem is not blamed on the relays
-If three or more relays drop or fail within ten seconds, your own network is the cause. None of them is put aside. When the network is back or the app is opened again, all start with a clean record.
+If three or more relays drop or fail within ten seconds, and no relay said anything for 20 seconds, your own network is the cause. None of them is put aside. When the network is back or the app is opened again, all start with a clean record.
 - Bug: one short dropout put every relay aside for minutes, while all of them were fine.
 - Test: switch between wifi and mobile data ten times. The app is connected again within seconds each time. Let one relay fail alone: only that one is put aside.
 - Sources: P93, P96, I92, I94, I95, T:phantomchat/relay-cooldown

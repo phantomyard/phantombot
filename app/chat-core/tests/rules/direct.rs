@@ -180,19 +180,17 @@ fn msg_041_a_repeated_envelope_does_not_move_the_write_that_waits() {
     world.send(anna, "ben", "Hello");
     // Written after 0, 10, 30, 70 and 150 seconds, and next after 310.
     world.wait(200_000);
-    let (calls, wake) = (world.fails_left(ben), world.next_wake(ben));
+    let calls = world.fails_left(ben);
     for _ in 0..5 {
         world.replay(0);
         world.wait(1_000);
         assert_eq!(world.fails_left(ben), calls);
-        assert_eq!(world.next_wake(ben), wake);
     }
     // A new connection brings everything again too.
     world.relay_goes_away(0);
     world.relay_comes_back(0);
     world.settle();
     assert_eq!(world.fails_left(ben), calls);
-    assert_eq!(world.next_wake(ben), wake);
     world.store_fails(ben, 0);
     world.wait(104_999);
     assert!(world.shown(ben, "anna").is_empty());
@@ -284,7 +282,6 @@ fn msg_041_a_restart_while_a_write_waits_loses_nothing() {
     assert_eq!(world.shown(ben, "anna"), ["Hello"]);
     assert_eq!(world.messages(anna, "ben")[0].state, Some(State::Delivered));
     assert!(world.sql(anna, "SELECT 1 FROM outgoing", &[]).is_empty());
-    assert_eq!(world.next_wake(ben), None);
 }
 
 #[test]

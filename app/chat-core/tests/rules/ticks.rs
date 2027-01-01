@@ -81,7 +81,7 @@ fn msg_032_a_confirmation_is_never_missed() {
         world.settle();
         world.restart(anna);
         world.relay_comes_back(0);
-        world.settle();
+        world.wait(1_000);
         assert_eq!(state(&world, anna), Some(State::Delivered));
     }
 }
@@ -109,6 +109,31 @@ fn msg_032_a_phantom_names_the_id_in_the_envelope() {
         world.settle();
         assert_eq!(state(&world, anna), Some(expected), "from {from}");
     }
+}
+
+/// The search for the message is the only thing that fails, and the relay does not say
+/// it again.
+#[test]
+fn msg_032_a_confirmation_whose_message_could_not_be_looked_up_is_not_lost() {
+    let mut world = World::new();
+    let anna = world.device("anna");
+    world.wait(1_000);
+    world.send(anna, "ben", "Hello");
+    world.settle();
+    let written_at = world.messages(anna, "ben")[0].written_at.to_string();
+    let tags: [&[&str]; 2] = [&["e", &written_at], &["receipt-type", "delivery"]];
+    world.store_is_stuck(anna, true);
+    world.deliver(by_hand("ben", "anna", "", &tags, world.now()));
+    world.settle();
+    world.relays[0].events.clear();
+    world.step_store(anna);
+    world.store_fails(anna, 1);
+    world.store_is_stuck(anna, false);
+    world.settle();
+    assert_eq!(world.fails_left(anna), 0);
+    assert_eq!(state(&world, anna), Some(State::Sent));
+    world.wait(11_000);
+    assert_eq!(state(&world, anna), Some(State::Delivered));
 }
 
 /// A relay gives the newest first, so on a second device the ticks come first.
@@ -304,6 +329,41 @@ fn msg_034_rel_075_nothing_tells_what_you_read_after_the_switch_is_off() {
     }
 }
 
+/// The switch goes off, but the store fails, so after a restart it is on again. The
+/// receipt waits for a relay, or is being saved at that moment.
+#[test]
+fn msg_034_rel_075_a_receipt_stays_withdrawn_when_the_switch_was_not_saved() {
+    for is_waiting in [true, false] {
+        let mut world = World::new();
+        let [anna, ben] = ["anna", "ben"].map(|name| world.device(name));
+        world.open(anna, "ben");
+        world.send(anna, "ben", "Hello");
+        world.wait(1_000);
+        world.relay_goes_away(0);
+        world.store_is_stuck(ben, true);
+        world.command(ben, Command::MarkRead { chat: id("anna") });
+        world.step_store(ben);
+        if is_waiting {
+            world.step_store(ben);
+        }
+        world.command(ben, Command::ShowActivity(false));
+        if !is_waiting {
+            world.step_store(ben);
+        }
+        world.store_fails(ben, if is_waiting { 2 } else { 1 });
+        world.store_is_stuck(ben, false);
+        world.settle();
+        assert_eq!(world.fails_left(ben), 0);
+        world.wait(11_000);
+        world.restart(ben);
+        world.relay_comes_back(0);
+        world.wait(60_000);
+        let on = world.sql(ben, "SELECT shows_activity FROM account", &[]);
+        assert_eq!(on[0].integer(0), Ok(1));
+        assert_eq!(state(&world, anna), Some(State::Delivered), "{is_waiting}");
+    }
+}
+
 /// Three things were sent before the sign-in was complete, and the relay wants them
 /// again after it. In between the switch goes off. With two relays the first one
 /// has taken all three by then.
@@ -328,11 +388,17 @@ fn rel_013_rel_075_a_sign_in_does_not_bring_back_a_read_receipt() {
         let last = relays - 1;
         world.relays[last].asks_sign_in = true;
         world.relays[last].delay_ms = 100;
+        if relays == 2 {
+            // Else it has everything before the other one is connected.
+            world.relays[0].slow_yes_ms = 400;
+        }
         for n in 0..relays {
             world.relay_comes_back(n);
         }
-        // Refused at 100 ms, signed in at 200.
-        world.wait(150);
+        // All of it is refused at one moment, and the sign-in takes 100 ms more.
+        let url = world.relays[last].url.clone();
+        world.wait_for(&[&format!("{ben} < {url}"), r#"false,"auth-required"#]);
+        world.settle();
         let from_ben = |world: &World, relay: usize| {
             let events = world.relays[relay].events.iter();
             let events = events.filter_map(|e| unwrap_nip17(e, &keys("anna")).ok());
