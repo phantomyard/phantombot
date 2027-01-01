@@ -6,7 +6,7 @@ use phantomyard_chat_protocol::envelope::{parse_envelope, Envelope};
 use phantomyard_chat_protocol::group_control::rumor_instant;
 use serde_json::Value as Json;
 
-use crate::groups::{After, How, AHEAD_MS};
+use crate::groups::{content, After, How, AHEAD_MS};
 use crate::messages::{named, tag, views_in};
 use crate::receiving::handled;
 use crate::records::{Entry, Group};
@@ -223,7 +223,20 @@ impl Core {
             room.facts.gone = room.facts.gone.min(fact.at.saturating_sub(1_000));
         }
         if room.is_over(fact.at) {
-            return self.ignore(envelope, out);
+            return match &fact.what {
+                // We deleted it and did not know them, so nobody told them.
+                What::Add { target_pubkey, .. } if room.facts.ended && known => {
+                    let to: Vec<_> = self.reader(target_pubkey).into_iter().collect();
+                    let packets = self.say(&room, &What::End, (&to, &to), room.facts.gone);
+                    let saves = packets.iter().map(|packet| packet.save(None));
+                    let batch = [handled(&envelope)].into_iter().chain(saves);
+                    let batch = batch.chain(views_in(&[], &group)).collect();
+                    let mut write = Write::new(envelope, batch);
+                    write.packets = packets;
+                    self.keep(write, out);
+                }
+                _ => self.ignore(envelope, out),
+            };
         }
         // Somebody else may say who knows of it too.
         let heard = room.facts.hears(&mut fact);
@@ -232,8 +245,11 @@ impl Core {
             // A better proof counts also if it is older. Then the rest from that time may too.
             let is_better = room.state.gives_way(&fact.what);
             also.take_if(|also| room.facts.list.contains(also));
-            let is_known =
-                room.facts.list.contains(&fact) || heard == Some(false) && also.is_none();
+            // For another device of ours that lost the group: see [`Self::invite_again`].
+            let is_ours = matches!(fact.what, What::Start { .. }) && by == me && room.admin() == me;
+            let is_known = room.facts.list.contains(&fact)
+                || is_ours
+                || heard == Some(false) && also.is_none();
             if is_known || is_older && !room.state.is_said && !is_better {
                 return self.ignore(envelope, out);
             }
@@ -278,6 +294,9 @@ impl Core {
                 } => Some((target_pubkey, as_of.unwrap_or(fact.at))),
                 _ => None,
             };
+            if room.admin() == me {
+                packets.extend(self.take_back(&room, &fact));
+            }
             let earlier = left.is_some_and(|(who, left)| {
                 before.state.had(who, left) && !room.state.had(who, left)
             });
@@ -302,7 +321,7 @@ impl Core {
     /// An earlier admin who does not know it yet, or does not want to, deleted the group or
     /// removed somebody. Whoever heard that before the hand-over has lost the group. So the
     /// admin invites them again (GRP-046), once for each such change and ten times at most:
-    /// anybody who was admin could go on with it.
+    /// anybody who was admin could go on with it. That may also be another device of the admin.
     fn invite_again(&mut self, room: &Room, fact: &Fact, out: &mut Outside) {
         let me = self.me();
         let mut lost = match &fact.what {
@@ -312,13 +331,41 @@ impl Core {
         };
         lost.retain(|who| {
             let is_in = room.state.has(who) && room.state.came_after(who, fact.at).is_none();
-            is_in && *who != me && *who != fact.by
+            is_in && *who != fact.by
         });
         let answered = &room.facts.answered;
         let is_ours = room.is_live() && room.admin() == me && room.state.was_admin(&fact.by);
-        if is_ours && !lost.is_empty() && answered.len() < 10 && !answered.contains(&fact.at) {
+        if is_ours && !lost.is_empty() && answered.len() < 10 && !answered.contains_key(&fact.at) {
             self.add_members(&room.entry.id, lost, How::Again(fact.at), out);
         }
+    }
+
+    /// We may have invited somebody again (see [`Self::invite_again`]) who had gone before that.
+    /// They are not in the group for anybody else, so they hear it with the date of that
+    /// invitation, and nothing later is undone. If it turns out that they were added again
+    /// before it too, they are invited once more.
+    fn take_back(&mut self, room: &Room, fact: &Fact) -> Vec<Packet> {
+        let (who, comes) = match &fact.what {
+            What::Leave { .. } => (&fact.by, false),
+            What::Remove { target_pubkey, .. } => (target_pubkey, false),
+            What::Add { target_pubkey, .. } => (target_pubkey, true),
+            _ => return Vec::new(),
+        };
+        let invited = room.facts.answered.iter();
+        let invited = invited.filter(|(_, all)| all.contains(who));
+        let invited = invited.map(|(at, _)| room.again_at(*at)).max();
+        let invited = invited.filter(|at| *at > fact.at && room.state.has(who) == comes);
+        let (Some(at), Some(reader)) = (invited, self.reader(who)) else {
+            return Vec::new();
+        };
+        let (what, at) = match comes {
+            false => (left(who, None), at),
+            true => (room.whole(), room.again_at(at)),
+        };
+        let content = content(&what, &self.me(), room);
+        // Not to our other devices: they know who is in it.
+        let only = self.group_control(&room.entry.id, &[reader], content, at);
+        vec![Packet::new(only, reader, "")]
     }
 
     /// What came in, dated `since`, may say that we were admin already, or that somebody was

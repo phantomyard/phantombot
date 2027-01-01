@@ -164,6 +164,9 @@ up with the same group, and a change from someone who was not admin at that mome
   - `Core::pass_missed`: a name, an addition or a removal is not signed. `Facts::missed` has who may not have heard of it. Its writer tells them, and if they are not in the group any more, the admin of now does.
   - `Core::invite_again`: an earlier admin who did not know it has removed somebody or deleted the group. It counts for nothing, but who heard it before the hand-over has lost the group. So the
     admin invites those again, once for each such change, and for ten of them at most: otherwise somebody who was admin could make others write for ever.
+    That may also be another device of the admin. The invitation has the date right after the removal that did not count, or the start of our time as admin if that is later, so it undoes nothing that was changed since.
+    `Facts::answered` keeps whom it was for. If it turns out that one of them had really gone before that, only they hear it (`Core::take_back`): nobody else has them in the group.
+  - **A group that we deleted for everyone** (`Facts::ended`): if an addition from before that comes in later, its admin did not know of the delete and we did not know whom they added. So we tell that person.
   - **A date of its own for what is passed on.** The admin of now cannot sign for the time before, so `pass_on` sends the news with a later date, and `asOf` says when it was changed.
     Every app compares by `asOf`. So it undoes nothing that was changed in between, also if that comes later. Today's app does not know `asOf` and goes by the later date.
   - **From when messages count** is `asOf` too, for a leaving and for an addition, whoever passes it on. A leaving ends the stay of that time and no later one (`State::left_before`): that begins

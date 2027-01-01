@@ -285,10 +285,10 @@ impl Core {
             if room.state.has(&who) != is_in {
                 continue;
             }
-            // In the same second as the removal it would not count.
-            let after = went.map_or(0, |at| (at / 1000 + 1) * 1000);
-            let at = self.next_time(out).max(after);
-            self.last_written = at;
+            let after = went.map_or(0, |at| room.again_at(at));
+            let now = self.next_time(out).max(after);
+            self.last_written = now;
+            let at = if is_in { after } else { now };
             let to = self.others(&room);
             if !is_in {
                 let what = What::Add {
@@ -307,7 +307,7 @@ impl Core {
             }
         }
         if let How::Again(at) = how {
-            room.facts.answered.push(at);
+            room.facts.answered.insert(at, members);
         }
         self.save_room(room, packets, how, out);
     }

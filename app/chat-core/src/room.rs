@@ -155,6 +155,8 @@ pub(crate) struct Facts {
     pub(crate) gone_by: Option<Vec<Json>>,
     /// Somebody took us out, and did not delete it.
     pub(crate) removed: bool,
+    /// We deleted it for everyone.
+    pub(crate) ended: bool,
     /// The same of a group that we knew only by the word of who invited us. It keeps such an
     /// invitation out and no other: the real group may have the same id.
     pub(crate) said_gone: u64,
@@ -162,7 +164,7 @@ pub(crate) struct Facts {
     pub(crate) list: Vec<Fact>,
     /// The dates of changes by earlier admins that counted for nothing, and after which we
     /// invited whoever they took out once more.
-    pub(crate) answered: Vec<u64>,
+    pub(crate) answered: BTreeMap<u64, Vec<String>>,
     /// Members who may not know of a change, by its key.
     pub(crate) missed: BTreeMap<String, Vec<String>>,
 }
@@ -901,6 +903,15 @@ impl Room {
         &self.state.admin
     }
 
+    /// The date with which the admin invites somebody who is out since `at`, if that is no
+    /// change of now: what was changed later counts.
+    pub(crate) fn again_at(&self, at: u64) -> u64 {
+        // In the same second as the removal it would not count.
+        let after = (at / 1000 + 1) * 1000;
+        let reign = self.state.admins.last();
+        reign.map_or(after, |(since, _)| after.max(*since))
+    }
+
     /// Nobody, once it is gone.
     pub(crate) fn members(&self) -> Vec<String> {
         self.state.members().collect()
@@ -1033,6 +1044,7 @@ impl Room {
             // only by word may turn out to be its admin.
             let is_said = self.state.is_said;
             self.facts.removed = !is_own && self.state.over.is_none();
+            self.facts.ended = is_own && self.state.over.is_some();
             self.facts.list.retain(|fact| {
                 let ended = matches!(fact.what, What::End | What::Remove { .. });
                 fact.at / 1000 > news / 1000 || is_said && ended && fact.at == news

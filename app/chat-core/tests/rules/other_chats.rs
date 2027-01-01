@@ -313,7 +313,7 @@ fn msg_030_grp_044_a_false_older_message_takes_no_tick() {
     let first = to_dora(create("Harbour", &["anna", "carl", "dora"]), 0);
     for order in orders(&events) {
         let mut world = World::new();
-        let order = [&[first.clone()], &order[..]].concat();
+        let order = [std::slice::from_ref(&first), &order[..]].concat();
         let dora = hears_between_restarts(&mut world, "dora", &order);
         let state = world.sql(
             dora,

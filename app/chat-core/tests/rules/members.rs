@@ -4018,7 +4018,7 @@ fn del_080_grp_047_a_deleted_message_stays_gone_when_the_group_is_proven() {
         for (ends, restarts) in [(false, false), (true, false), (false, true), (true, true)] {
             let mut world = World::new();
             world.sleep(20_000);
-            let gus = hears(&mut world, "gus", &[word.clone()]);
+            let gus = hears(&mut world, "gus", std::slice::from_ref(&word));
             let writer = if deletes == "gus for all" {
                 "gus"
             } else {
@@ -4725,6 +4725,180 @@ fn grp_043_what_comes_in_late_reaches_a_new_member() {
         world.wait(1_800_000);
         assert!(world.stored(other, &group).contains(&"late".into()));
         assert_eq!(sent_to(&world, "dora"), sent);
+    }
+}
+
+/// Anna handed over, and takes out Ben with a device that does not know it. Gus invites him
+/// again, and hears only then that he had left. So he tells him: nobody else has him in the group.
+#[test]
+fn grp_041_046_who_had_left_is_not_brought_back() {
+    let (group, now) = (own_id("anna"), World::new().now());
+    let all = ["anna", "ben", "carl", "gus"];
+    for (goes, restarts) in [
+        (json!({"type": "group_leave"}), false),
+        (left("ben", "anna", &group, now + 4_000), true),
+    ] {
+        let mut world = World::new();
+        world.sleep(60_000);
+        let (gus, ben) = (world.device("gus"), world.device("ben"));
+        world.knows(ben, "gus", None);
+        let to = |by: &str, to: &str, what: &Value, at: u64| {
+            names(by, to, &group, what.clone(), &all, now + at)
+        };
+        let hand_over = handed("anna", "gus", &group, now + 2_000);
+        for reader in ["gus", "ben"] {
+            world.deliver(to("anna", reader, &create("Harbour", &all), 0));
+            world.deliver(to("anna", reader, &hand_over, 2_000));
+        }
+        world.deliver(to("ben", "ben", &goes, 4_000));
+        world.settle();
+        world.deliver(to("anna", "gus", &removed("ben"), 5_000));
+        world.wait(5_000);
+        assert!(face(&world, ben, &group).is_some());
+        world.deliver(to("ben", "gus", &goes, 4_000));
+        world.wait(5_000);
+        if restarts {
+            world.restart(gus);
+            world.restart(ben);
+            world.wait(5_000);
+        }
+        assert!(face(&world, ben, &group).is_none());
+        let expected = faced("Harbour", "gus", &["anna", "carl", "gus"]);
+        assert_eq!(face(&world, gus, &group), expected);
+    }
+}
+
+/// Carl was added before the hand-over, and Ben hears that after he deleted the group. He did not
+/// know Carl when he told everybody, so he tells him now: once, and nobody who is a stranger can
+/// make him tell anybody.
+#[test]
+fn grp_046_del_060_who_was_added_before_the_group_was_deleted_hears_it() {
+    let (group, now) = (own_id("anna"), World::new().now());
+    for restarts in [false, true] {
+        let mut world = World::new();
+        world.sleep(60_000);
+        let (ben, carl) = (world.device("ben"), world.device("carl"));
+        world.knows(carl, "ben", None);
+        let to = |by: &str, to: &str, what: Value, at: u64| {
+            names(by, to, &group, what, &["ben", "carl"], now + at)
+        };
+        let hand_over = handed("anna", "ben", &group, now + 4_000);
+        world.deliver(to("anna", "ben", create("Harbour", &["anna", "ben"]), 0));
+        world.deliver(to("anna", "ben", hand_over.clone(), 4_000));
+        world.settle();
+        world.command(
+            ben,
+            Command::DeleteGroup {
+                group: group.clone(),
+            },
+        );
+        world.wait(5_000);
+        world.deliver(to(
+            "anna",
+            "carl",
+            create("Harbour", &["anna", "ben", "carl"]),
+            2_000,
+        ));
+        world.deliver(to("anna", "carl", hand_over, 4_000));
+        world.settle();
+        assert!(face(&world, carl, &group).is_some());
+        if restarts {
+            world.restart(ben);
+        }
+        world.deliver(to("gus", "ben", added("dora"), 2_000));
+        world.deliver(to("anna", "ben", added("carl"), 2_000));
+        world.wait(5_000);
+        assert!(face(&world, carl, &group).is_none());
+        assert_eq!(controls_to(&world, "carl", "group_delete"), 1);
+        assert_eq!(sent_to(&world, "dora"), 0);
+    }
+}
+
+/// An earlier admin takes out Ben, who is the admin now, or ends the group. One of his devices
+/// hears that before the hand-over, and the other one gives the group back to it.
+#[test]
+fn grp_046_another_device_of_the_admin_gets_the_group_back() {
+    let (group, now) = (own_id("anna"), World::new().now());
+    let all = ["anna", "ben", "carl"];
+    for what in [removed("ben"), json!({"type": "group_delete"})] {
+        let mut world = World::new();
+        world.sleep(60_000);
+        let first = world.device("ben");
+        let to_ben =
+            |what: &Value, at: u64| names("anna", "ben", &group, what.clone(), &all, now + at);
+        world.deliver(to_ben(&create("Harbour", &all), 0));
+        world.settle();
+        world.deliver(writes("carl", "ben", &group, "hello", &all, now + 1_000));
+        world.settle();
+        let hand_over = to_ben(&handed("anna", "ben", &group, now + 4_000), 4_000);
+        world.deliver(hand_over.clone());
+        world.settle();
+        // The other one does not get that yet.
+        world.relays[0]
+            .events
+            .retain(|event| event.id != hand_over.id);
+        let other = world.device("ben");
+        world.settle();
+        assert_eq!(face(&world, other, &group), faced("Harbour", "anna", &all));
+        world.deliver(to_ben(&what, 2_000));
+        world.wait(30_000);
+        world.deliver(hand_over);
+        world.wait(30_000);
+        let devices = [first, other];
+        for device in devices {
+            assert_eq!(face(&world, device, &group), faced("Harbour", "ben", &all));
+            assert_eq!(world.stored(device, &group), ["hello"]);
+        }
+    }
+}
+
+/// Gus is the admin and has two devices. He takes somebody out and adds them again on one, and
+/// the other hears the removal first. Once it had to invite Ben again, and that changes nothing.
+#[test]
+fn grp_045_046_two_devices_of_the_admin_take_nobody_out_who_is_back() {
+    let (group, now) = (own_id("anna"), World::new().now());
+    let all = ["anna", "ben", "carl", "gus"];
+    for (who, was, gap, restarts) in [
+        ("carl", false, 0, false),
+        ("carl", true, 0, false),
+        ("carl", true, 30_000, true),
+        ("ben", true, 30_000, false),
+        ("ben", true, 0, true),
+    ] {
+        let mut world = World::new();
+        world.sleep(60_000);
+        let (gus, them) = (world.device("gus"), world.device(who));
+        world.knows(them, "gus", None);
+        let to = |by: &str, to: &str, what: &Value, at: u64| {
+            names(by, to, &group, what.clone(), &all, now + at)
+        };
+        let hand_over = handed("anna", "gus", &group, now + 2_000);
+        for reader in ["gus", who] {
+            world.deliver(to("anna", reader, &create("Harbour", &all), 0));
+            world.deliver(to("anna", reader, &hand_over, 2_000));
+        }
+        world.settle();
+        if was {
+            world.deliver(to("anna", "gus", &removed("ben"), 5_000));
+            world.wait(5_000);
+        }
+        // Before and after the invitation of that time.
+        for at in [3_000, 20_000] {
+            world.deliver(to("gus", who, &removed(who), at));
+            world.deliver(to("gus", who, &create("Harbour", &all), at + 1_000));
+            world.wait(5_000);
+            world.deliver(to("gus", "gus", &removed(who), at));
+            world.wait(gap);
+            if restarts {
+                world.restart(gus);
+            }
+            world.deliver(to("gus", "gus", &added(who), at + 1_000));
+            world.wait(60_000);
+            for device in [gus, them] {
+                let expected = faced("Harbour", "gus", &all);
+                assert_eq!(face(&world, device, &group), expected, "{who} {was} {at}");
+            }
+        }
     }
 }
 
