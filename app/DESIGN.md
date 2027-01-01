@@ -250,15 +250,21 @@ What you press around an icon is 40, 44 on touch. The text is `field` in `text`;
   With a block the box is 8 + the block + the row with the text: 102 on a computer, 106 on a computer with touch, 98 on a phone.
 - **Chosen files** (FIL-001): a list inside the box, one row for each file, in the order they will go. From top to bottom: the answer block, the files, the row with the text; 8 between the block and the files.
   They never share a row, so an answer and five files can stand there together.
+  - Up and down: 8 above the first file, below the block or, without a block, below the top of the box. 4 between files. 0 between the last file and the row with the text.
+  - So n files make the list 52 × n − 4 high, and the box is 8 + the list + the row with the text. With one line of text that is 110 for one file and 318 for five;
+    on a phone 102 and 310. An answer block adds its own height and 8: 48, on touch 52.
   - A row is 48 high, 8 from the edges of the box, with no edge of its own. From left to right: a place of 40, corners `row`; 8; two lines; `x` 20 in `control`, in a place of 40, 44 on touch.
   - In the place of 40: the photo, or the first image of a video with `play` 16 in `on-accent` on a round of 24 in `accent`. Any other file: `fill` with `file` 20 in `control`.
   - First line: the name in `body-small`, `text`. Too long: the middle becomes "…", so the ending stays in sight. Second line: kind and size in `second-line`, `muted` ("PDF, 2.4 MB").
     A photo that goes out unchanged says "Sent as a file, with its place" there (FIL-004).
   - Not sent (FIL-023): the second line says "Not sent" in `danger`, with `circle-alert` 16 before it. The files after it keep their normal second line.
-  - Refused (FIL-002): it gets no row. Below the list one sentence for each, in `body-small`, `danger`, with the name and the reason. It goes at the next choice of files or when you send.
+  - Refused (FIL-002): it gets no row. Below the list one sentence for each, in `body-small`, `danger`, with the name and the reason,
+    8 from the edges of the box; a long one goes on to a next line. 4 above each, also below the last file; 8 above the first if there are no files. 0 between the last one and the row with the text.
+    Each adds 4 + 19 for every line to the height of the box. It goes at the next choice of files or when you send.
   - Little room, as on a phone with the keyboard open: the whole box takes at most half of the height between the bar above the chat and the keyboard. First the text
     scrolls, from 2 lines, then the list, up and down, never sideways. At least one whole row, the answer block and one line of text stay in sight, also if that takes more than half.
-    If the list scrolls, "3 files" stands above it in `second-line`, `muted`, so you know there are more.
+    If the list scrolls, "3 files" stands above it in `second-line`, `muted`, so you know there are more. It has a line of its own that does not scroll: 8 above it, 17 high, 4 below it,
+    then the first file. So it takes 21 of the height, and the list gets what is left.
 - **Round button beside it:** `accent`, icon 24 in `on-accent`. Empty box: `mic`. Text or a file in it, or recording: `send`. Changing a message: `check`.
 - **Recording:** the row with the text shows only this; `smile`, the text and `paperclip` are gone until it ends. From left to right: 14; a dot of 8 in `danger`, in the middle
   of the place of 24 where `smile` was; 12; the running time in `field`, `text`, as "0:07", with figures of equal width, so it starts where the text starts; free space; `trash-2` 22
