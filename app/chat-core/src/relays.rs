@@ -503,9 +503,9 @@ impl Relays {
         self.relays.values().any(Relay::is_open)
     }
 
-    /// Notices that the last connection has gone, whatever ended it. No new one can
-    /// have been made in between: that only happens just before this is asked.
-    fn count_losses(&mut self) {
+    /// Notices that the last connection has gone, whatever ended it. It has to look
+    /// after every input: one may end a connection, and the next may bring another.
+    pub(crate) fn count_losses(&mut self) {
         let connected = self.is_connected();
         if std::mem::replace(&mut self.was_connected, connected) && !connected {
             self.losses += 1;
@@ -658,7 +658,6 @@ impl Relays {
     /// Gives every packet that is due to the connected relays, in a new envelope:
     /// a relay does not pass on one that it has already delivered.
     fn publish(&mut self, now: u64, out: &mut Outside) -> Vec<Packet> {
-        self.count_losses();
         let date = out.clock.now_ms();
         let over = self.packets.iter().filter(|(_, p)| p.is_over(now, date));
         let over: Vec<u64> = over.map(|(number, _)| *number).collect();

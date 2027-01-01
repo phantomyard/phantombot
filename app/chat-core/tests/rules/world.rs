@@ -70,6 +70,10 @@ pub struct Relay {
     pub ends_feed: bool,
     /// The most stored events it gives for one question.
     pub page: Option<usize>,
+    /// Gives more than that when it is asked for more than 500.
+    pub more_on_request: bool,
+    /// Accepting a connection takes this long.
+    pub slow_connect_ms: u64,
     /// What it does when it is asked for more than 500: it says no, or nothing.
     pub no_more_than_500: Option<&'static str>,
     /// When a device tried to connect, and which.
@@ -130,6 +134,8 @@ impl Relay {
                 let filter = |f: &Value| serde_json::from_value(f.clone()).unwrap();
                 let filters: Vec<Filter> = message[2..].iter().map(filter).collect();
                 let limit = filters[0].limit.unwrap_or(usize::MAX);
+                let all = self.more_on_request && limit > 500;
+                let page = self.page.filter(|_| !all).unwrap_or(usize::MAX);
                 let only = Connection {
                     asked: [(id.clone(), filters)].into(),
                     ..Connection::default()
@@ -138,7 +144,7 @@ impl Relay {
                 let mut events: Vec<&Event> = self.events.iter().collect();
                 events.sort_by_key(|event| std::cmp::Reverse(event.created_at));
                 let found = events.iter().flat_map(|event| only.deliver(event));
-                for text in found.take(limit.min(self.page.unwrap_or(usize::MAX))) {
+                for text in found.take(limit.min(page)) {
                     out.push((from, serde_json::from_str(&text).unwrap()));
                     self.fetched += 1;
                 }
@@ -491,6 +497,9 @@ impl World {
         let mut at = self.now;
         if let What::Text(_) = what {
             at += it.delay_ms;
+        }
+        if let What::Connected = what {
+            at += it.slow_connect_ms;
         }
         if matches!(&what, What::Text(text) if text.starts_with("[\"OK\"")) {
             at += it.slow_yes_ms;

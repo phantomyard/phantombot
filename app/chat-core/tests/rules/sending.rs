@@ -429,6 +429,50 @@ fn msg_009_whatever_ends_the_connection_ends_the_secret() {
     }
 }
 
+/// A connection may end before the app has had any reason to wake up. What counts is
+/// whether there was a moment without one.
+#[test]
+fn msg_009_a_loss_before_the_first_wake_up_ends_the_secret() {
+    #[derive(Debug, Clone, Copy, PartialEq)]
+    enum Other {
+        None,
+        Opening,
+        Open,
+    }
+    for other in [Other::None, Other::Opening, Other::Open] {
+        let mut world = World::with_relays(if other == Other::None { 1 } else { 2 });
+        if other == Other::Opening {
+            world.relays[1].slow_connect_ms = 1_000;
+        }
+        let anna = world.device("anna");
+        world.knows(anna, "kai", "phantom");
+        world.settle();
+        world.store_is_stuck(anna, true);
+        world.send(anna, "kai", &format!("/secret TOKEN {SECRET}"));
+        world.relay_goes_away(0);
+        let asks = r#"["REQ","look""#;
+        match other {
+            Other::None => {
+                world.relay_comes_back(0);
+                world.wait_for(&["> wss://relay0.test", asks]);
+            }
+            Other::Opening => world.wait_for(&["> wss://relay1.test", asks]),
+            Other::Open => assert!(world.is_connected(anna, 1)),
+        }
+        world.store_is_stuck(anna, false);
+        world.wait(60_000);
+        let sent = world.log.iter().filter(|l| l.contains(r#" ["EVENT",{"#));
+        // With the other one open there was a connection all the time.
+        let (number, state) = match other {
+            Other::Open => (1, State::Sent),
+            _ => (0, State::Failed),
+        };
+        assert_eq!(sent.count(), number, "{other:?}");
+        let now = world.messages(anna, "kai")[0].state;
+        assert_eq!(now, Some(state), "{other:?}");
+    }
+}
+
 /// REL-014: one that throws messages away gets no secret either.
 #[test]
 fn msg_009_a_secret_goes_only_to_relays_that_get_messages() {
