@@ -43,21 +43,9 @@ envelope, and gets a new one at every attempt (MSG-021).
 - **Connections** (3): `src/relays.rs` has the conversation with each relay and the list of them,
   `src/connect.rs` when there is a connection, `src/catch_up.rs` what is fetched. The sockets, the loop and
   the keychain are in `../chat-native`. The section "Connections" says more.
-- **Contacts, groups, tasks, deletes** (4) and **own devices** (5): a file each, with its own `After`.
-  - Who may write is decided in `Core::is_admitted`, and only there (MSG-046).
-  - After every change to the contacts, run `receiving::people()` and hand the rows to `Core::read_people`: today's app writes
-    in envelopes that open only with the sender's key, and what a contact is decides what `/secret` does.
-    This also opens everything in `unread` again, so what a new contact wrote earlier comes in without a restart.
-  - Group and control messages wait in `unread` until part 4 can read them; then the next start brings them. When
-    something else than a contact makes more readable, such as an invitation to a group, set `Core::again` to `Some(0)`.
-  - What `is_admitted` refuses waits in `unread` too, as `spare`. Something that is refused for good belongs in `handled`.
-  - Anybody can also write an envelope that our key opens. When part 4 knows who may write, those of strangers
-    must be `spare` as well, or go into `handled`: now a flood of them can push out older group messages.
-  - Deleting is one row in `deleted`, plus removing the message itself. Triggers clear ticks, edits, reactions and what
-    still waits in `outgoing`. `Relays` has a copy of what waits, so a delete must take it out there too, with `Relays::withdraw`:
-    after that no relay gets it again, also not after a late sign-in.
-  - The time of a delete comes from `Core::next_time`. Then a text that is typed right after it is later, and is not refused.
-  - Part 5 fills `read_position.elsewhere`. New messages up to that position are not unread.
+- **Contacts, groups, tasks, deletes** (4): the section "People and groups". **Own devices** (5): a file of its own. It hands
+  the entries it got in with `Input::Learned`, and fills `read_position.elsewhere`: new messages up to that position are
+  not unread. To send, it finds every entry ready in `contact`, `group_chat` and `catalog`.
 - **To write and send in one step**: a batch whose first statement returns a row if it did anything, then a
   `Packet::save` for each packet, then `views`. `Core::show` reads the answer: it sends what was saved and tells
   the screen. A packet is saved only if the message it is about is there.
@@ -68,6 +56,51 @@ envelope, and gets a new one at every attempt (MSG-021).
 - **Two writes with one name** never run at once. The later one takes the place of one that waits, and keeps its waiting time.
   So a new kind of name is only right if the later write has everything the earlier one had; `Write::name` says why for each.
 - Tests: `tests/rules/`, one file per part. `world.rs` has the relays, the clock and the devices.
+
+## People and groups
+
+| File | |
+|---|---|
+| `people.rs` | contacts, what people say about themselves (profiles), what everyone is called |
+| `groups.rs` | what a person does with a group or task, and how it is saved with all that follows from it |
+| `group_news.rs` | what comes in about a group, and groups from another device of this account |
+| `room.rs` | what a group is, worked out from its changes |
+| `history.rs` | what a new member gets to see |
+| `requests.rs` | what a phantom may ask |
+| `marks.rs` | archive, pin, "marked as unread", mute |
+| `deletes.rs` | how chats and messages go |
+
+**One thing at a time.** While a contact or group is being saved, its id is in `Core::changing`, and everything else about it
+(a command, an envelope) waits in `Core::held` until the store has answered: `Core::free`. So what is in memory is always what the
+next change starts from, and a press sees what the press before it did. A change to one of them must put its id there and
+end in `free`, also when it fails.
+
+**Who may write** is decided in `Core::take_in`, and for groups in `Core::take_in_group` (MSG-046, GRP-013). Besides that, triggers
+in the schema let nothing into `message`, `reaction` and `early` for a chat that is no live contact or group: for a write that failed
+before a delete and is repeated after it, and for a second window.
+
+**A group is the sum of its changes.** `group_chat.facts` has every change that counted, by whom and when, in the form in which it is
+sent. `Facts` goes through them by date, whatever order they came in, and knows at each moment who was admin: so all members end
+up with the same group, and a change from someone who was not admin at that moment does not count. The entry is made from that.
+
+- A removal wins over an addition in the same second (DEL-065). So when this app invites someone again, it dates that a second later.
+- When we leave, are removed, or the group is deleted, the changes go and only their date stays, in `facts.gone`. What is not later
+  than that second is old. An invitation that is later brings the group back.
+- An admin who leaves in an older app: the member with the lowest key becomes admin (GRP-047).
+- **Handing over** (GRP-046): the key in the group's id proves who the first admin was. Each hand-over has an event, signed by the
+  admin of that time (kind 78, never sent by itself), and an invitation has all of them. So a new member can check the later admin.
+- Someone who changes a group may not know all its members yet. The app of the admin then tells the others: `Core::pass_on`.
+- Ticks (GRP-009): `unconfirmed` has the members who have not confirmed a message. Nothing is sent again because of it, and nobody
+  tells a group that they read.
+
+**A delete** writes its record first, in the same step as the data goes: `deletes::wipe` and `deletes::delete`. Triggers on `deleted`
+clear ticks, edits, reactions and what waits in `outgoing`. `Relays` has a copy of that, so a delete takes it out there with
+`Relays::withdraw`: after that no relay gets it again, also not after a late sign-in. The time of a delete comes from
+`Core::next_time`, so a text that is typed right after it is later and is not refused. Because it is one step, no cleanup can be
+left over (DEL-024, DEL-028).
+
+**Log out, reset, delete account**: `wipe` in `../chat-native`. It closes everything, with a time limit, removes the files and then the
+key. Call it once more at the next start if it says that something did not work.
 
 ## Connections
 
@@ -147,21 +180,25 @@ A poll has one more question for each that it passes.
 | What | What happens |
 |---|---|
 | no key fits: perhaps from someone who becomes a contact later | the whole envelope goes into `unread` |
-| a group or control message, or a form we do not know | the same |
+| for a group that we do not know, or a change that the sender may not make: what makes it right may still be on its way | the same |
+| a form we do not know | the same |
+| from someone who was deleted (DEL-020), or older than the end of a group (DEL-060) | into `handled` |
 | dated more than three days ahead (MSG-045): this clock may be wrong | the same. It is read at the first start after the date is less far away |
 | wrong signature, or damaged (MSG-043) | into `handled`: dropped for good |
 | the store fails, also while it looks for the message of a tick | not "unreadable": it is repeated until it works, and the look waits for it |
 
 `unread` holds up no look. It has the envelope and not only its id, so nothing has to be fetched
 again and the relay may have forgotten it. That takes about 2.5 KB each. It is opened again, ten at a time while
-nothing else is in hand, at every start and after every `Core::read_people`. What can be read then leaves the table by a trigger.
+nothing else is in hand, at every start and when there is a new contact; after a change to a group only what waits for that group
+(`unread.chat`). What can be read then leaves the table by a trigger.
 
-**The limit.** `unread` has at most 64 MB: about 25,000 group messages, or four months with 200 a day. What no key opens and
-what is dated ahead is `spare`, because anybody can send that. It has at most 8 MB of the 64, or 3,000 to 6,000 envelopes, because
+**The limit.** `unread` has at most 64 MB: about 25,000 messages. What no key opens, what is dated ahead, and what
+is from someone who is no contact and no member of that group is `spare`, because anybody can send that. It has at most 8 MB of the 64, or 3,000 to 6,000 envelopes, because
 opening one takes nearly a millisecond, at every start. Beyond a limit, room is made for a tenth: first all that is `spare`,
 the oldest first, and then the oldest of the rest. That is lost, unless a relay still has it and a look goes
-back that far. So lost are: the oldest messages of a new contact when a stranger sent a flood, and the oldest messages of a
-group if months of them came before there was a version that can read them.
+back that far. So lost are, when a stranger sent a flood: the oldest messages of a new contact,
+and of a member of a group who is no contact and of whom we did not know yet that they are a member. What contacts and known members
+write is not touched by a flood. Of changes to groups at most 100 wait from one sender (DEL-064).
 
 ### Two clocks
 
@@ -186,6 +223,9 @@ A message that has failed is not in memory any more; only "try again" brings it 
 ## Known limits
 
 - After a restart, a message that a relay took is not sent again when the other device never confirmed it (MSG-022).
+- A message that was written before its writer knew of a new member does not reach that member, unless it is in the part of the
+  conversation that the admin's app sends (GRP-043).
+- A direct chat cannot be archived: today's app has no place for it in the records.
 
 ## Search
 
@@ -202,18 +242,20 @@ relay, so a field we do not know survives, and a deleted one stays as a deleted 
 | Table | For |
 |---|---|
 | `account` | whose file it is (SYN-048), this device's place in the catalog (SYN-047), the switch of REL-075 |
-| `contact` | CNT-006, CNT-074, SYN-001, SYN-016, DEL-020 to DEL-022, DEL-040 to DEL-043 |
-| `group_chat` | GRP-004, GRP-025, GRP-040, GRP-084, DEL-060 to DEL-065, SYN-014, SYN-015 |
-| `chat` | DEL-008, DEL-009, SYN-001, SYN-002, LST-032, LST-043 |
+| `contact` | CNT-001, CNT-006, CNT-074, SYN-001, SYN-016, DEL-020 to DEL-022, DEL-040 to DEL-043 |
+| `profile` | CNT-006, CNT-073, CNT-074, GRP-011 |
+| `group_chat` | GRP-004, GRP-025, GRP-040 to GRP-049, GRP-061, GRP-084, DEL-060 to DEL-065, SYN-014, SYN-015 |
+| `chat` | DEL-008, DEL-009, NTF-002, SYN-001, SYN-002, LST-032, LST-043 |
 | `message` | MSG-002, MSG-004, MSG-031, MSG-060 to MSG-062, MSG-070, MSG-071, MSG-080, MSG-100, MSG-101, FIL-015, SRC-003 to SRC-005 |
-| `early` | ticks and edits that came before their message: MSG-030, MSG-034, MSG-100 |
+| `unconfirmed` | GRP-009 |
+| `early` | ticks, edits and deletes that came before their message: MSG-030, MSG-034, MSG-100, DEL-081, DEL-082 |
 | `reaction` | CMP-040 to CMP-046 |
 | `deleted` | DEL-001 to DEL-005, DEL-010, DEL-029, DEL-041, DEL-080, DEL-082 |
 | `read_position` | MSG-081, MSG-084, MSG-086, SYN-020. `chat` is the chat's own id, as in `chat.id` and `message.chat`; part 5 converts the keys of the read-state record where it reads and writes it |
-| `catalog` | SYN-010 to SYN-012, SYN-050, SYN-052, LST-001, LST-010 |
+| `catalog` | GRP-060, SYN-010 to SYN-012, SYN-050, SYN-052, LST-001, LST-010 |
 | `outgoing` | MSG-020, MSG-021, GRP-019, DEL-044 |
 | `handled` | MSG-041 to MSG-043, SYN-030 |
-| `unread` | REL-040, MSG-043 |
+| `unread` | REL-040, MSG-043, MSG-046, GRP-042, DEL-063, DEL-064 |
 | `relay` | REL-041, SEC-022 |
 | `relay_list` | REL-001, REL-002 |
 

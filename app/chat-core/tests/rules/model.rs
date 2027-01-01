@@ -1,12 +1,13 @@
 //! The stored form: sync records keep every field, and queries stay quick.
 use phantomyard_chat_core::records::{CatalogEntry, Contact, Entry, Group};
 use phantomyard_chat_core::store::Statement;
-use phantomyard_chat_core::Command;
+use phantomyard_chat_core::{Command, Mark};
 use serde::{de::DeserializeOwned, Serialize};
 use serde_json::{json, Value};
 
+use crate::groups::text;
 use crate::ticks::by_hand;
-use crate::world::World;
+use crate::world::{id, World};
 
 /// Reads an entry into its type and back.
 fn there_and_back<T: DeserializeOwned + Serialize>(entry: &Value) -> Value {
@@ -132,6 +133,7 @@ fn msg_070_every_query_uses_an_index() {
         world.command(anna, command);
     }
     world.settle();
+    everything_with_people(&mut world, anna, message);
     let unread = "SELECT count(*) FROM message WHERE chat = '' AND unread = 1 AND position > 0";
     let mut queries = std::mem::take(&mut world.ran);
     assert!(queries.len() > 60);
@@ -156,5 +158,68 @@ fn msg_070_every_query_uses_an_index() {
         "{steps:?}"
     );
     let chats = world.sql(anna, "SELECT count(*) FROM chat", &[]);
-    assert_eq!(chats[0].integer(0), Ok(21));
+    // The group and the chat with Ben are gone again.
+    assert_eq!(chats[0].integer(0), Ok(20));
+}
+
+/// A group from its beginning to its end, and what goes away.
+fn everything_with_people(world: &mut World, anna: usize, message: String) {
+    let group = world.group(anna, "Harbour", &["ben", "carl"]);
+    world.write(anna, &group, "Hello");
+    world.settle();
+    let hello = world.chat(anna, &group).unwrap().last.clone().unwrap().id;
+    let tags: [&[&str]; 2] = [&["e", &hello], &["receipt-type", "delivery"]];
+    world.deliver(by_hand("ben", "anna", "", &tags, world.now()));
+    world.deliver(text("ben", "anna", &group, "Hi", world.now()));
+    world.deliver(text(
+        "dora",
+        "anna",
+        &group,
+        "Too early",
+        world.now() + 5_000,
+    ));
+    world.settle();
+    let (to, who) = (|| group.clone(), |name| id(name));
+    let muted = Mark::Muted(1);
+    let marks = [
+        Mark::Pinned(true),
+        Mark::Unread(true),
+        muted,
+        Mark::Archived(true),
+    ];
+    let marks = marks.map(|mark| Command::Mark { chat: to(), mark });
+    let (one, both) = (vec![message], vec![hello.clone()]);
+    for command in marks.into_iter().chain([
+        Command::Mark {
+            chat: to(),
+            mark: Mark::Archived(false),
+        },
+        Command::Edit {
+            id: hello,
+            text: "Hello all".into(),
+        },
+        Command::AddMembers {
+            group: to(),
+            members: vec![who("dora")],
+        },
+        Command::RemoveMember {
+            group: to(),
+            member: who("carl"),
+        },
+        Command::DeleteMessages {
+            ids: one,
+            for_everyone: false,
+        },
+        Command::DeleteMessages {
+            ids: both,
+            for_everyone: true,
+        },
+        Command::DeleteGroup { group: to() },
+        Command::DeleteChat { chat: who("ben") },
+        Command::DeleteContact { id: who("ben") },
+    ]) {
+        world.command(anna, command);
+        world.settle();
+    }
+    assert_eq!(world.failures(anna), [""; 0]);
 }

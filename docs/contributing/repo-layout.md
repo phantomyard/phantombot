@@ -48,7 +48,7 @@ phantombot/
 │   ├── src-tauri/            # the desktop shell (Tauri): window, tray, permissions, updater; builds phantomyard-ai
 │   ├── chat-protocol/        # what a phantom and the chat app do the same way: encryption, envelopes, relay conversation
 │   ├── chat-core/            # the rules of the new chat app (#1283), without screen, socket or file; README.md first
-│   ├── chat-native/          # chat-core on a computer or phone: database, connections, keychain, and the loop around it
+│   ├── chat-native/          # chat-core on a computer or phone: database, connections, keychain, the loop around it, and log out
 │   ├── console/              # phantomyard-ai.com, the Windows console launcher
 │   ├── contract/             # runs tests/contract/ against any built program
 │   ├── guards/               # tests of the repo itself: docs, installers, workflows, engine rules
