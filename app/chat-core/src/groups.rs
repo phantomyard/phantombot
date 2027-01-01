@@ -1,20 +1,17 @@
-//! What a person does with a group or task, and what comes in about one. What a group
-//! is stands in `room.rs`.
-use nostr::{Event, PublicKey};
+//! What a person does with a group or task, and how it is saved. What a group is stands in
+//! `room.rs`, and what comes in about one in `group_news.rs`.
+use nostr::PublicKey;
 use phantomyard_chat_protocol::crypto::{hand_over, Rumor};
-use phantomyard_chat_protocol::envelope::{parse_envelope, Envelope};
-use phantomyard_chat_protocol::group_control::rumor_instant;
 use serde_json::{json, Value as Json};
 
 use crate::deletes::wipe;
-use crate::messages::{tag, views_in};
+use crate::messages::views_in;
 use crate::receiving::{chat_of, handled};
-use crate::records::{Entry, Group};
 use crate::relays::Packet;
 use crate::requests::Request;
-use crate::room::{admin_after, is_group, is_old, key, Fact, Facts, Room, What, UNNAMED};
+use crate::room::{key, Fact, Room, What, UNNAMED};
 use crate::store::{Answer, Row, Statement};
-use crate::{history, reactions, sending, Change, Core, Outside, Then, Write};
+use crate::{history, Change, Core, Outside};
 
 /// A change with a later date than this waits (GRP-049).
 pub(crate) const AHEAD_MS: u64 = 60_000;
@@ -23,11 +20,11 @@ const LONGEST_NAME: usize = 128;
 
 /// A group was saved, or not.
 pub(crate) struct After {
-    room: Room,
-    packets: Vec<Packet>,
+    pub(crate) room: Room,
+    pub(crate) packets: Vec<Packet>,
     /// Who is not in it any more.
-    went: Vec<String>,
-    how: How,
+    pub(crate) went: Vec<String>,
+    pub(crate) how: How,
 }
 
 pub(crate) enum How {
@@ -48,86 +45,18 @@ pub(crate) fn usable_name(text: &str) -> String {
     name.trim_end().to_owned()
 }
 
-/// What a control message changes. `None` if it is damaged or says nothing.
-fn read(kind: &str, said: &Json, by: &str, at: u64) -> Option<What> {
-    let who = |field: &str| Some(key(said[field].as_str()?)?.to_hex());
-    let name = || Some(usable_name(said["groupName"].as_str()?)).filter(|name| !name.is_empty());
-    let auto = said["auto"] == true;
-    Some(match kind {
-        "group_create" => {
-            let members = said["memberPubkeys"].as_array()?.iter();
-            let members = members.map(|who| Some(key(who.as_str()?)?.to_hex()));
-            let members: Vec<String> = members.collect::<Option<_>>()?;
-            let (name, task) = (name()?, said["groupKind"] == "session");
-            What::Start {
-                named_at: said["groupNameAt"].as_u64().unwrap_or(at),
-                auto: auto || task && name == UNNAMED,
-                name,
-                members: members.contains(&by.to_owned()).then_some(members)?,
-                task,
-                replaces: said["supersedesGroupId"].as_str().map(str::to_owned),
-                proofs: said["adminProofs"].as_array().cloned().unwrap_or_default(),
-            }
-        }
-        "group_add_member" => What::Add {
-            who: who("targetPubkey")?,
-        },
-        "group_remove_member" => What::Remove {
-            who: who("targetPubkey")?,
-        },
-        "group_leave" => What::Remove { who: by.into() },
-        "group_info_update" => What::Name {
-            name: name()?,
-            auto,
-        },
-        "group_admin_transfer" => What::Admin {
-            who: who("adminPubkey")?,
-            proof: said.get("proof").cloned(),
-        },
-        "group_delete" => What::End,
-        _ => return None,
-    })
-}
-
-/// The other way round.
-fn write(what: &What, by: &str, room: &Room) -> Json {
-    let members = room.members();
+/// What goes out for a change, with what today's app wants to know besides.
+fn content(what: &What, by: &str, room: &Room) -> Json {
+    let mut content = json!(what);
     match what {
-        What::Start {
-            name,
-            named_at,
-            auto,
-            members,
-            task,
-            proofs,
-            ..
-        } => {
-            let mut content = json!({
-                "type": "group_create", "groupName": name, "groupNameAt": named_at, "auto": auto,
-                "memberPubkeys": members, "adminPubkey": by,
-            });
-            if *task {
-                content["groupKind"] = "session".into();
-            }
-            if !proofs.is_empty() {
-                content["adminProofs"] = json!(proofs);
-            }
-            content
+        What::Start { .. } => content["adminPubkey"] = by.into(),
+        What::Add { .. } => {
+            content["memberPubkeys"] = json!(room.members());
+            content["groupName"] = json!(room.state.name);
         }
-        What::Add { who } => json!({
-            "type": "group_add_member", "targetPubkey": who, "memberPubkeys": members,
-            "groupName": room.state.name,
-        }),
-        What::Remove { who } if who == by => json!({"type": "group_leave"}),
-        What::Remove { who } => json!({"type": "group_remove_member", "targetPubkey": who}),
-        What::Name { name, auto } => {
-            json!({"type": "group_info_update", "groupName": name, "auto": auto})
-        }
-        What::Admin { who, proof } => {
-            json!({"type": "group_admin_transfer", "adminPubkey": who, "proof": proof})
-        }
-        What::End => json!({"type": "group_delete"}),
+        _ => {}
     }
+    content
 }
 
 impl Core {
@@ -142,7 +71,7 @@ impl Core {
         open.then(|| self.others(room))
     }
 
-    fn others(&self, room: &Room) -> Vec<PublicKey> {
+    pub(crate) fn others(&self, room: &Room) -> Vec<PublicKey> {
         let members = room.members();
         members.iter().filter_map(|who| self.reader(who)).collect()
     }
@@ -161,7 +90,13 @@ impl Core {
     }
 
     /// Makes one change to `room`, and the packets that tell `to` and the own devices.
-    fn tell(&self, room: &mut Room, what: What, to: &[PublicKey], at: u64) -> Vec<Packet> {
+    pub(crate) fn tell(
+        &self,
+        room: &mut Room,
+        what: What,
+        to: &[PublicKey],
+        at: u64,
+    ) -> Vec<Packet> {
         let me = self.me();
         let fact = Fact {
             at,
@@ -171,7 +106,7 @@ impl Core {
         room.facts.add(fact.clone());
         let id = room.entry.id.clone();
         room.settle(&me, at);
-        let content = write(&fact.what, &me, room);
+        let content = content(&fact.what, &me, room);
         self.packets(self.group_control(&id, to, content, at), to, "")
     }
 
@@ -221,13 +156,13 @@ impl Core {
         all.sort();
         all.dedup();
         let what = What::Start {
-            name,
-            named_at: now,
+            group_name: name,
+            group_name_at: now,
             auto: task,
-            members: all,
-            task,
-            replaces: None,
-            proofs: Vec::new(),
+            member_pubkeys: all,
+            group_kind: task.then(|| "session".into()),
+            supersedes_group_id: None,
+            admin_proofs: Vec::new(),
         };
         let to: Vec<PublicKey> = keys
             .into_iter()
@@ -254,7 +189,15 @@ impl Core {
             return;
         };
         let (now, to) = (self.next_time(out), self.others(&room));
-        let packets = self.tell(&mut room, What::Name { name, auto }, &to, now);
+        let packets = self.tell(
+            &mut room,
+            What::Name {
+                group_name: name,
+                auto,
+            },
+            &to,
+            now,
+        );
         self.save_room(room, packets, how, out);
     }
 
@@ -317,17 +260,8 @@ impl Core {
             let at = self.next_time(out).max(after);
             self.last_written = at;
             let to = self.others(&room);
-            packets.extend(self.tell(&mut room, What::Add { who }, &to, at));
-            let whole = What::Start {
-                name: room.state.name.clone(),
-                named_at: room.state.named_at,
-                auto: room.state.auto,
-                members: room.members(),
-                task: room.is_task(),
-                replaces: None,
-                proofs: room.state.proofs.clone(),
-            };
-            let content = write(&whole, &self.me(), &room);
+            packets.extend(self.tell(&mut room, What::Add { target_pubkey: who }, &to, at));
+            let content = content(&room.whole(), &self.me(), &room);
             let invitation = self.group_control(&group, &[new], content, at);
             packets.push(Packet::new(invitation, new, ""));
             for content in history::parts(&rows[0], &new) {
@@ -348,7 +282,9 @@ impl Core {
         }
         // Also the one who goes is told (GRP-050).
         let (now, to) = (self.next_time(out), self.others(&room));
-        let what = What::Remove { who: who.into() };
+        let what = What::Remove {
+            target_pubkey: who.into(),
+        };
         let packets = self.tell(&mut room, what, &to, now);
         self.save_room(room, packets, how, out);
     }
@@ -365,7 +301,7 @@ impl Core {
             return self.failed("this is no member of the group");
         };
         let what = What::Admin {
-            who: who.into(),
+            admin_pubkey: who.into(),
             proof: Some(json!(proof)),
         };
         let to = self.others(&room);
@@ -390,11 +326,7 @@ impl Core {
                 "the admin cannot leave: make someone else admin, or delete the group"
             });
         }
-        let what = if for_everyone {
-            What::End
-        } else {
-            What::Remove { who: me }
-        };
+        let what = if for_everyone { What::End } else { What::Leave };
         let (now, to) = (self.next_time(out), self.others(&room));
         let packets = self.tell(&mut room, what, &to, now);
         self.save_room(room, packets, How::Asked, out);
@@ -409,7 +341,13 @@ impl Core {
     }
 
     /// Saves what a group is now, with everything that follows from it.
-    fn save_room(&mut self, room: Room, packets: Vec<Packet>, how: How, out: &mut Outside) {
+    pub(crate) fn save_room(
+        &mut self,
+        room: Room,
+        packets: Vec<Packet>,
+        how: How,
+        out: &mut Outside,
+    ) {
         let (batch, went) = self.room_batch(&room, None, &packets);
         self.changing.insert(room.entry.id.clone());
         let after = After {
@@ -421,7 +359,7 @@ impl Core {
         self.submit(batch, crate::After::Room(after.into()), out);
     }
 
-    fn room_batch(
+    pub(crate) fn room_batch(
         &self,
         room: &Room,
         envelope: Option<&str>,
@@ -509,251 +447,6 @@ impl Core {
         }
     }
 
-    /// Takes in what someone wrote in a group, or about one.
-    pub(crate) fn take_in_group(
-        &mut self,
-        event: &Event,
-        rumor: &Rumor,
-        group: String,
-        out: &mut Outside,
-    ) {
-        let (by, at) = (&*rumor.pubkey, rumor_instant(rumor));
-        let envelope = event.id.to_hex();
-        let said: Json = serde_json::from_str(&rumor.content).unwrap_or_default();
-        let kind = said["type"].as_str().unwrap_or_default();
-        let is_control = tag(rumor, "control").is_some();
-        let gone = self.rooms.get(&group).map_or(0, |room| room.facts.gone);
-        if !is_group(&group) || at / 1000 <= gone / 1000 || is_control && said["groupId"] != *group
-        {
-            return self.ignore(envelope, out);
-        }
-        if is_control && is_change(kind) {
-            return match read(kind, &said, by, at) {
-                // Nobody can prove that they may change one with an old-style id.
-                Some(what) if !is_old(&group) => {
-                    let by = by.to_owned();
-                    self.take_in_fact(event, rumor, (group, Fact { at, by, what }), out);
-                }
-                _ => self.ignore(envelope, out),
-            };
-        }
-        if self.people.is_blocked(by) {
-            return self.ignore(envelope, out);
-        }
-        let room = self.rooms.get(&group);
-        let Some(room) = room.filter(|r| r.is_live() && r.state.had(by, at)) else {
-            // Perhaps we do not know yet that they are a member, or that we are.
-            return self.wait_for(event, rumor, out);
-        };
-        let is_admin = room.admin() == by;
-        let text = |field: &str| said[field].as_str().unwrap_or_default().to_owned();
-        let target = text("targetEventId");
-        match (kind, parse_envelope(&rumor.content)) {
-            ("group_edit_message", _) if is_control => {
-                let batch = sending::edit(&target, &group, by, &text("newText"), at as i64);
-                self.done(envelope, Some(batch.to_vec()), &target, Vec::new(), out);
-            }
-            ("group_reaction", _) if is_control => {
-                let (emoji, on) = (text("emoji"), said["removed"] != true);
-                if !reactions::is_emoji(&emoji) {
-                    return self.ignore(envelope, out);
-                }
-                let save = reactions::save(&target, &group, by, &emoji, on, at as i64);
-                self.done(envelope, Some(vec![save]), &target, Vec::new(), out);
-            }
-            ("group_delete_message", _) if is_control => {
-                let ids = said["eventIds"].as_array().into_iter().flatten();
-                let ids = ids.filter_map(|id| Some(id.as_str()?.to_owned())).collect();
-                self.take_in_delete(envelope, ids, (&group, by, is_admin), out);
-            }
-            ("group_history_backfill", _) if is_control => {
-                if !is_admin {
-                    return self.wait_for(event, rumor, out);
-                }
-                let (ids, mut batch) =
-                    history::take_in(room, &said, &self.me(), out.clock.now_ms());
-                batch.push(handled(&envelope));
-                batch.extend(views_in(&ids, &group));
-                self.keep(Write::new(envelope, batch), out);
-            }
-            (_, Envelope::Plain(text) | Envelope::Text { content: text, .. }) if !is_control => {
-                self.take_in_text(envelope, rumor, group, text, out);
-            }
-            // A later version reads it.
-            _ => {
-                self.unread(event, false, (Some(&group), None), out);
-            }
-        }
-    }
-
-    /// Keeps it until the group or the rights of this member have changed: perhaps what
-    /// makes them a member is still on its way. Anybody can write such a thing, so what
-    /// is from nobody we know goes first when there is no room.
-    fn wait_for(&mut self, event: &Event, rumor: &Rumor, out: &mut Outside) {
-        let (by, group) = (&*rumor.pubkey, tag(rumor, "group").unwrap_or_default());
-        let is_member = self.rooms.get(group).is_some_and(|room| room.state.has(by));
-        let known = is_member || by == self.me() || self.people.is_contact(by);
-        let control_by = tag(rumor, "control").map(|_| by);
-        self.unread(event, !known, (Some(group), control_by), out);
-    }
-
-    fn take_in_fact(
-        &mut self,
-        event: &Event,
-        rumor: &Rumor,
-        (group, fact): (String, Fact),
-        out: &mut Outside,
-    ) {
-        let (me, by, envelope) = (self.me(), fact.by.clone(), event.id.to_hex());
-        let known = by == me || self.people.is_contact(&by);
-        let mut room = self.rooms.get(&group).cloned();
-        let mut room = room.take().unwrap_or_else(|| Room::new(&group));
-        let counts = if room.is_live() {
-            if fact.at / 1000 < room.start().0 / 1000 || room.facts.list.contains(&fact) {
-                return self.ignore(envelope, out);
-            }
-            room.facts.allows(&fact)
-        } else {
-            if self.people.is_blocked(&by) {
-                return self.ignore(envelope, out);
-            }
-            let invited = |members: &Vec<String>, proofs: &Vec<Json>| {
-                members.contains(&me) && admin_after(&group, proofs).as_ref() == Some(&by)
-            };
-            matches!(&fact.what, What::Start { members, proofs, .. }
-                if known && invited(members, proofs))
-        };
-        if !counts || fact.at > out.clock.now_ms() + AHEAD_MS {
-            return self.wait_for(event, rumor, out);
-        }
-        let by_other = by != me;
-        let before = room.clone();
-        room.facts.add(fact.clone());
-        room.settle(&me, fact.at);
-        let mut packets = Vec::new();
-        if room.is_live() && before.is_live() && room.admin() == me && room.face() != before.face()
-        {
-            packets = self.pass_on(&mut room, rumor, fact.what, out);
-        }
-        let (batch, went) = self.room_batch(&room, Some(&envelope), &packets);
-        self.changing.insert(group);
-        let mut write = Write::new(envelope, batch);
-        write.then = Then::Room(Box::new(After {
-            room,
-            packets,
-            went,
-            how: How::Heard { by_other },
-        }));
-        self.keep(write, out);
-    }
-
-    /// Whoever made this change did not know all members yet. As the admin, tells the
-    /// others.
-    fn pass_on(
-        &mut self,
-        room: &mut Room,
-        rumor: &Rumor,
-        what: What,
-        out: &mut Outside,
-    ) -> Vec<Packet> {
-        let told = |who: &PublicKey| {
-            let who = who.to_hex();
-            let named = |tag: &Vec<String>| tag.len() > 1 && tag[0] == "p" && tag[1] == who;
-            who == rumor.pubkey || rumor.tags.iter().any(named)
-        };
-        let mut missed = self.others(room);
-        missed.retain(|who| !told(who));
-        let is_so = match &what {
-            What::Add { who } => room.state.has(who),
-            What::Remove { who } => !room.state.has(who),
-            What::Name { name, .. } => room.state.name == *name,
-            _ => false,
-        };
-        if missed.is_empty() || !is_so {
-            return Vec::new();
-        }
-        let now = self.next_time(out);
-        self.tell(room, what, &missed, now)
-    }
-
-    /// Groups as another device of this account has them. All that belongs together
-    /// has to come at once: a replaced group and the one that replaces it.
-    pub(crate) fn learn_groups(&mut self, entries: Vec<Entry<Group>>, out: &mut Outside) {
-        let data = entries.iter().filter_map(|entry| entry.data.clone());
-        let here = self
-            .rooms
-            .values()
-            .filter_map(|room| room.entry.data.clone());
-        let live: Vec<Group> = data.chain(here).collect();
-        for entry in entries {
-            let id = entry.id.clone();
-            let before = self.rooms.get(&id);
-            let was_live = before.is_some_and(Room::is_live);
-            if !is_group(&id)
-                || self.changing.contains(&id)
-                // Putting two live ones together is up to part 5.
-                || was_live && !entry.deleted
-                || before.is_some_and(|room| !entry.wins(&room.entry))
-            {
-                continue;
-            }
-            // Nobody deleted this one: another took its place, and its history stays.
-            if let Some(room) = before.filter(|room| was_live && room.is_old()) {
-                let replaces = |group: &Group| {
-                    let old = group
-                        .unknown
-                        .get("supersededGroupIds")
-                        .and_then(Json::as_array);
-                    group.group_id.starts_with(room.admin())
-                        && old.is_some_and(|old| old.iter().any(|old| *old == *id))
-                };
-                if live.iter().any(replaces) {
-                    continue;
-                }
-            }
-            let mut room = Room::new(&id);
-            let end = entry.updated_at.saturating_mul(1000);
-            match &entry.data {
-                Some(data) if !entry.deleted => {
-                    let more = |field: &str| data.unknown.get(field);
-                    let number = |field: &str| more(field).and_then(Json::as_u64);
-                    let named = more("infoUpdatedAt").and_then(|info| info["name"].as_u64());
-                    let proofs = more("adminProofs").and_then(Json::as_array);
-                    room.facts.list = vec![Fact {
-                        at: number("updatedAt").unwrap_or(end),
-                        by: data.admin_pubkey.clone(),
-                        what: What::Start {
-                            name: data.name.clone(),
-                            named_at: named.unwrap_or(0) * 1000,
-                            auto: data.is_task()
-                                && more("autoName").is_none_or(|name| *name == *data.name),
-                            members: data.members.clone(),
-                            task: data.is_task(),
-                            replaces: None,
-                            proofs: proofs.cloned().unwrap_or_default(),
-                        },
-                    }];
-                    let kept = entry.clone();
-                    room.entry = entry;
-                    room.settle(&self.me(), end);
-                    if !room.is_live() {
-                        continue;
-                    }
-                    // It says itself when it changed.
-                    room.entry = kept;
-                }
-                _ => {
-                    room.entry = Entry::deleted(&id, entry.updated_at);
-                    room.facts = Facts {
-                        gone: end + 999,
-                        ..Facts::default()
-                    };
-                }
-            }
-            self.save_room(room, Vec::new(), How::Heard { by_other: false }, out);
-        }
-    }
-
     pub(crate) fn read_rooms(&mut self, rows: &[Row]) {
         let rooms = rows.iter().filter_map(Room::read);
         self.rooms = rooms.map(|room| (room.entry.id.clone(), room)).collect();
@@ -761,19 +454,6 @@ impl Core {
         let facts = self.rooms.values().flat_map(|room| &room.facts.list);
         self.last_written = facts.map(|fact| fact.at).max().unwrap_or(0);
     }
-}
-
-fn is_change(kind: &str) -> bool {
-    const CHANGES: [&str; 7] = [
-        "group_create",
-        "group_add_member",
-        "group_remove_member",
-        "group_leave",
-        "group_info_update",
-        "group_admin_transfer",
-        "group_delete",
-    ];
-    CHANGES.contains(&kind)
 }
 
 /// What goes when people leave, or are removed. `went` is who and when, as JSON. The

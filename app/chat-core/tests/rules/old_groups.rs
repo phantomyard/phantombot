@@ -201,14 +201,14 @@ fn grp_084_an_old_group_that_was_replaced_keeps_its_history() {
             1 => {
                 world.give(ben, learned(&[replaces]));
                 world.settle();
-                world.give(ben, learned(&[gone.clone()]));
+                world.give(ben, learned(std::slice::from_ref(&gone)));
             }
             _ => {
                 let mut made = create("Old friends", &["anna", "ben", "carl"]);
                 made["supersedesGroupId"] = OLD.into();
                 world.deliver(control("anna", "ben", &group, made, world.now()));
                 world.settle();
-                world.give(ben, learned(&[gone.clone()]));
+                world.give(ben, learned(std::slice::from_ref(&gone)));
             }
         }
         world.settle();

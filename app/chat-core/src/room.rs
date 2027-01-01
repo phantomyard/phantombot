@@ -26,38 +26,50 @@ pub(crate) struct Fact {
     pub(crate) what: What,
 }
 
+/// As it is sent to the members.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(tag = "what")]
+#[serde(tag = "type", rename_all_fields = "camelCase")]
 pub(crate) enum What {
     /// The whole group, for a new one and for a new member.
+    #[serde(rename = "group_create")]
     Start {
-        name: String,
-        /// When it got that name.
-        named_at: u64,
+        group_name: String,
+        /// When it got that name; 0 is at this moment.
+        #[serde(default)]
+        group_name_at: u64,
+        #[serde(default)]
         auto: bool,
-        members: Vec<String>,
-        task: bool,
+        member_pubkeys: Vec<String>,
+        /// `session` for a task.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        group_kind: Option<String>,
         /// The old-style group it replaces.
-        replaces: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        supersedes_group_id: Option<String>,
         /// The hand-overs since the admin whose key is in the id, each signed by the
         /// admin of that time.
-        proofs: Vec<Json>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        admin_proofs: Vec<Json>,
     },
-    Add {
-        who: String,
-    },
-    /// Also when they leave by themselves.
-    Remove {
-        who: String,
-    },
+    #[serde(rename = "group_add_member")]
+    Add { target_pubkey: String },
+    #[serde(rename = "group_remove_member")]
+    Remove { target_pubkey: String },
+    #[serde(rename = "group_leave")]
+    Leave,
+    #[serde(rename = "group_info_update")]
     Name {
-        name: String,
+        group_name: String,
+        #[serde(default)]
         auto: bool,
     },
+    #[serde(rename = "group_admin_transfer")]
     Admin {
-        who: String,
+        admin_pubkey: String,
+        #[serde(default)]
         proof: Option<Json>,
     },
+    #[serde(rename = "group_delete")]
     End,
 }
 
@@ -166,31 +178,37 @@ impl State {
         let is_admin = self.admin == fact.by;
         match &fact.what {
             What::Start {
-                name,
-                named_at,
+                group_name,
+                group_name_at,
                 auto,
-                members,
-                proofs,
+                member_pubkeys,
+                admin_proofs,
                 ..
             } => {
                 if self.admin.is_empty() {
                     (self.admin, self.auto) = (fact.by.clone(), true);
-                    self.proofs = proofs.clone();
+                    self.proofs = admin_proofs.clone();
                 } else if !is_admin {
                     return;
                 }
-                members.iter().for_each(|who| self.come(who, fact.at));
-                self.call(name, *auto, *named_at);
+                member_pubkeys
+                    .iter()
+                    .for_each(|who| self.come(who, fact.at));
+                self.call(group_name, *auto, *group_name_at);
             }
+            What::Leave => self.go(&fact.by, fact.at),
             // Without an admin it is from the second in which we were invited.
-            What::Remove { who } if is_admin || *who == fact.by || self.admin.is_empty() => {
-                self.go(who, fact.at);
+            What::Remove { target_pubkey } if is_admin || self.admin.is_empty() => {
+                self.go(target_pubkey, fact.at);
             }
             _ if !is_admin => {}
-            What::Add { who } => self.come(who, fact.at),
-            What::Name { name, auto } => self.call(name, *auto, fact.at),
-            What::Admin { who, proof } if self.has(who) => {
-                self.admin = who.clone();
+            What::Add { target_pubkey } => self.come(target_pubkey, fact.at),
+            What::Name { group_name, auto } => self.call(group_name, *auto, fact.at),
+            What::Admin {
+                admin_pubkey,
+                proof,
+            } if self.has(admin_pubkey) => {
+                self.admin = admin_pubkey.clone();
                 self.proofs.extend(proof.clone());
             }
             What::End => self.over = Some(fact.at),
@@ -215,7 +233,7 @@ impl Facts {
             .find(|fact| matches!(fact.what, What::Start { .. }));
         let state = self.until(fact.at.max(first.map_or(0, |fact| fact.at)));
         match &fact.what {
-            What::Remove { who } if *who == fact.by => state.has(who),
+            What::Leave => state.has(&fact.by),
             _ => state.admin == fact.by,
         }
     }
@@ -312,10 +330,63 @@ impl Room {
     /// When we came in, whether it was a task then, and which group it replaces.
     pub(crate) fn start(&self) -> (u64, bool, Option<&str>) {
         let starts = self.facts.list.iter().filter_map(|fact| match &fact.what {
-            What::Start { task, replaces, .. } => Some((fact.at, *task, replaces.as_deref())),
+            What::Start {
+                group_kind,
+                supersedes_group_id,
+                ..
+            } => Some((
+                fact.at,
+                group_kind.is_some(),
+                supersedes_group_id.as_deref(),
+            )),
             _ => None,
         });
         starts.min().unwrap_or_default()
+    }
+
+    /// All that a new member has to know.
+    pub(crate) fn whole(&self) -> What {
+        What::Start {
+            group_name: self.state.name.clone(),
+            group_name_at: self.state.named_at,
+            auto: self.state.auto,
+            member_pubkeys: self.members(),
+            group_kind: self.is_task().then(|| "session".into()),
+            supersedes_group_id: None,
+            admin_proofs: self.state.proofs.clone(),
+        }
+    }
+
+    /// As another device of this account has it. `None` if `me` is not in it.
+    pub(crate) fn learned(entry: Entry<Group>, me: &str) -> Option<Self> {
+        let mut room = Self::new(&entry.id);
+        let end = entry.updated_at.saturating_mul(1000);
+        let Some(data) = entry.data.as_ref().filter(|_| !entry.deleted) else {
+            room.entry.updated_at = entry.updated_at;
+            room.facts.gone = end + 999;
+            return Some(room);
+        };
+        let more = |field: &str| data.unknown.get(field);
+        let named = more("infoUpdatedAt").and_then(|info| info["name"].as_u64());
+        let proofs = more("adminProofs").and_then(Json::as_array);
+        let is_task = data.is_task();
+        room.facts.list = vec![Fact {
+            at: more("updatedAt").and_then(Json::as_u64).unwrap_or(end),
+            by: data.admin_pubkey.clone(),
+            what: What::Start {
+                group_name: data.name.clone(),
+                group_name_at: named.unwrap_or(0) * 1000,
+                auto: is_task && more("autoName").is_none_or(|name| *name == *data.name),
+                member_pubkeys: data.members.clone(),
+                group_kind: is_task.then(|| "session".into()),
+                supersedes_group_id: None,
+                admin_proofs: proofs.cloned().unwrap_or_default(),
+            },
+        }];
+        room.state = room.facts.until(u64::MAX);
+        // The entry says itself when it changed.
+        room.entry = entry;
+        room.state.has(me).then_some(room)
     }
 
     /// What a member sees of it.

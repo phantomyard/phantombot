@@ -9,6 +9,7 @@ use phantomyard_chat_protocol::crypto::{Rumor, V2Context};
 mod catch_up;
 mod connect;
 mod deletes;
+mod group_news;
 mod groups;
 mod history;
 mod marks;

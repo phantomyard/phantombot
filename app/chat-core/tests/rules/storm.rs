@@ -27,8 +27,8 @@ fn members(world: &World, device: usize, group: &str) -> Vec<usize> {
 #[test]
 fn grp_010_013_040_048_del_060_all_members_agree_after_a_storm() {
     std::thread::scope(|scope| {
-        for first in 0..4 {
-            scope.spawn(move || (first..SEEDS).step_by(4).for_each(storm));
+        for first in 0..6 {
+            scope.spawn(move || (first..SEEDS).step_by(6).for_each(storm));
         }
     });
 }

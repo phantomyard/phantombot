@@ -16,49 +16,43 @@ pub enum Mark {
     Muted(i64),
 }
 
-/// Sets a field of a group's entry to a time, or to 0 for "off on purpose". `?2` is that
-/// value and `?3` the time now.
-macro_rules! in_entry {
-    ($field:literal) => {
-        concat!(
-            "UPDATE group_chat SET entry = json_set(entry, '$.data.",
-            $field,
-            "', ?2, '$.updatedAt', max(?3 / 1000, json_extract(entry, '$.updatedAt')))
-             WHERE id = ?1 AND json_extract(entry, '$.deleted') IS NOT 1
-                 AND (coalesce(json_extract(entry, '$.data.",
-            $field,
-            "'), 0) > 0) != (?2 > 0) RETURNING 1"
-        )
-    };
-}
+/// Sets the field `?4` of a group's entry to the time `?2`, or to 0 for "off on purpose".
+/// `?3` is the time now.
+const IN_ENTRY: &str = "UPDATE group_chat
+     SET entry = json_set(entry, '$.data.' || ?4, ?2, '$.updatedAt',
+         max(?3 / 1000, json_extract(entry, '$.updatedAt')))
+     WHERE id = ?1 AND json_extract(entry, '$.deleted') IS NOT 1
+         AND (coalesce(json_extract(entry, '$.data.' || ?4), 0) > 0) != (?2 > 0) RETURNING 1";
 
 impl Core {
     pub(crate) fn mark(&mut self, chat: String, mark: Mark, out: &mut Outside) {
         let now = out.clock.now_ms() as i64;
         let in_group = self.rooms.contains_key(&chat);
-        let (sql, value) = match (mark, in_group) {
+        let id = || Value::from(&*chat);
+        let at = |on| Value::from(i64::from(on) * now);
+        let in_entry =
+            |field: &str, on| Statement::new(IN_ENTRY, [id(), at(on), now.into(), field.into()]);
+        let set = match (mark, in_group) {
             (Mark::Archived(_), false) => return self.failed("only a group can be archived"),
-            (Mark::Archived(on), true) => (in_entry!("archivedAt"), i64::from(on) * now),
-            (Mark::Pinned(on), true) => (in_entry!("pinnedAt"), i64::from(on) * now),
-            (Mark::Unread(on), true) => (in_entry!("unreadMarkAt"), i64::from(on) * now),
-            (Mark::Pinned(on), false) => (
+            (Mark::Archived(on), true) => in_entry("archivedAt", on),
+            (Mark::Pinned(on), true) => in_entry("pinnedAt", on),
+            (Mark::Unread(on), true) => in_entry("unreadMarkAt", on),
+            (Mark::Pinned(on), false) => Statement::new(
                 "UPDATE chat SET pinned_at = ?2
-                 WHERE id = ?1 AND (coalesce(pinned_at, 0) > 0) != (?2 > 0) AND ?3 RETURNING 1",
-                i64::from(on) * now,
+                 WHERE id = ?1 AND (coalesce(pinned_at, 0) > 0) != (?2 > 0) RETURNING 1",
+                [id(), at(on)],
             ),
-            (Mark::Unread(on), false) => (
+            (Mark::Unread(on), false) => Statement::new(
                 "UPDATE chat SET unread_mark_at = ?2
-                 WHERE id = ?1 AND (coalesce(unread_mark_at, 0) > 0) != (?2 > 0) AND ?3
-                 RETURNING 1",
-                i64::from(on) * now,
+                 WHERE id = ?1 AND (coalesce(unread_mark_at, 0) > 0) != (?2 > 0) RETURNING 1",
+                [id(), at(on)],
             ),
-            (Mark::Muted(until), _) => (
-                "UPDATE chat SET muted_until = ?2 WHERE id = ?1 AND ?3 RETURNING 1",
-                until,
+            (Mark::Muted(until), _) => Statement::new(
+                "UPDATE chat SET muted_until = ?2 WHERE id = ?1 RETURNING 1",
+                [id(), until.into()],
             ),
         };
-        let id = || Value::from(&*chat);
-        let mut batch = vec![Statement::new(sql, [id(), value.into(), now.into()])];
+        let mut batch = vec![set];
         if matches!(mark, Mark::Archived(_)) {
             batch.extend(press(&chat, now));
         }

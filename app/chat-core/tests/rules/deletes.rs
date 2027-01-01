@@ -787,7 +787,7 @@ fn deletes_hold(seed: u64) {
             world.sleep(random.gen_range(0..3_000));
         }
         world.store_fails(anna, 0);
-        let blocks = seed % 2 == 0;
+        let blocks = seed.is_multiple_of(2);
         let command = if blocks { delete_contact } else { delete_chat };
         world.command(anna, command("ben"));
         for _ in 0..random.gen_range(0..20) {
