@@ -120,7 +120,7 @@ impl Core {
         let mut packets = Vec::new();
         for (to, id) in receipts {
             let packet = self.receipt(to, id, "read", out);
-            batch.push(packet.save(id, None));
+            batch.push(packet.save(None));
             packets.push(packet);
         }
         batch.extend(views(&[], last));

@@ -8,19 +8,32 @@ use phantomyard_chat_protocol::crypto::{Rumor, V2Context};
 
 mod catch_up;
 mod connect;
+mod deletes;
+mod groups;
+mod history;
+mod marks;
 mod messages;
+mod people;
 mod reactions;
 mod receiving;
 pub mod records;
 mod relays;
+mod requests;
+mod room;
 mod search;
 mod sending;
 pub mod store;
 mod unread;
 
 pub use connect::{Network, RelayRow, RelayState};
-pub use messages::{Chat, Message, Page, Place, Quote, Reaction, State};
+use groups::How;
+pub use marks::Mark;
+pub use messages::{Chat, GroupInfo, Message, Page, Place, Quote, Reaction, State};
+use people::People;
+pub use people::{Person, Role};
+use records::{Contact, Entry, Group};
 use relays::{Packet, Relays};
+use room::Room;
 pub use search::{Kind, Search};
 use sending::Act;
 use store::{Answer, Statement, StoreError};
@@ -82,6 +95,12 @@ pub enum Input {
     /// The app is about to be stopped until it wakes up.
     Sleep,
     Woke,
+    /// Contacts and groups as another device of this account has them, also the deleted
+    /// ones. Absence says nothing. Groups that belong together come together.
+    Learned {
+        contacts: Vec<Entry<Contact>>,
+        groups: Vec<Entry<Group>>,
+    },
     /// The list of relays, as it is published.
     RelayList(String),
     Stored {
@@ -131,6 +150,63 @@ pub enum Command {
     Search(Search),
     /// "Show when I read, work and am online" (REL-075), so far for "read".
     ShowActivity(bool),
+    /// A person by the address that was typed, pasted or scanned.
+    AddContact {
+        address: String,
+        /// Empty: call them as they call themselves.
+        name: String,
+        role: Option<Role>,
+        muted: bool,
+    },
+    /// Also blocks them.
+    DeleteContact {
+        id: String,
+    },
+    /// Of a contact or a group.
+    Rename {
+        chat: String,
+        name: String,
+    },
+    /// The history only. For a group see [`Command::LeaveGroup`].
+    DeleteChat {
+        chat: String,
+    },
+    /// Some messages of one chat.
+    DeleteMessages {
+        ids: Vec<String>,
+        for_everyone: bool,
+    },
+    NewGroup {
+        name: String,
+        members: Vec<String>,
+    },
+    NewTask {
+        contact: String,
+    },
+    AddMembers {
+        group: String,
+        members: Vec<String>,
+    },
+    RemoveMember {
+        group: String,
+        member: String,
+    },
+    MakeAdmin {
+        group: String,
+        member: String,
+    },
+    /// Not for the admin.
+    LeaveGroup {
+        group: String,
+    },
+    /// For everyone, by the admin.
+    DeleteGroup {
+        group: String,
+    },
+    Mark {
+        chat: String,
+        mark: Mark,
+    },
     /// Every relay and how it is. To be asked again while someone looks.
     Relays,
 }
@@ -138,9 +214,10 @@ pub enum Command {
 /// What a screen has to show. Never holds a secret.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Change {
-    /// The whole list, as this device knows it, the newest on top.
+    /// The whole list, as this device knows it: first what is pinned, and the newest on
+    /// top.
     Chats(Vec<Chat>),
-    /// A new row, or what has become of one. Its place follows from its last message.
+    /// A new row, or what has become of one.
     Chat(Chat),
     /// Everything in this chat is read: its number goes.
     Read {
@@ -149,6 +226,21 @@ pub enum Change {
     /// An own message, or any message in the open chat: new, or what has become of
     /// one that is on screen.
     Message(Message),
+    /// Everyone who is a contact or in a group with us.
+    People(Vec<Person>),
+    /// The person made this chat: go there.
+    Added {
+        chat: String,
+    },
+    /// This chat is not there any more. Say so if the admin of the group did it.
+    Gone {
+        chat: String,
+        by_admin: bool,
+    },
+    /// These messages are not there any more.
+    Deleted {
+        ids: Vec<String>,
+    },
     /// This message was not saved: take it away and say so.
     NotSent {
         id: String,
@@ -179,11 +271,43 @@ pub enum Change {
     Failed(String),
 }
 
+impl Command {
+    /// The contact or group it is about, if it cannot be done while that is being saved.
+    fn about(&self) -> Option<&str> {
+        match self {
+            Self::Send { chat, .. }
+            | Self::Rename { chat, .. }
+            | Self::DeleteChat { chat }
+            | Self::Mark { chat, .. } => Some(chat),
+            Self::DeleteContact { id } => Some(id),
+            Self::AddMembers { group, .. }
+            | Self::RemoveMember { group, .. }
+            | Self::MakeAdmin { group, .. }
+            | Self::LeaveGroup { group }
+            | Self::DeleteGroup { group } => Some(group),
+            _ => None,
+        }
+    }
+}
+
 /// What to do when the store has answered.
 enum After {
     Start,
     Message(messages::After),
     Kept(Write),
+    Contact(Box<people::After>),
+    Delete(deletes::After),
+    /// What new members will see of this group was looked up.
+    Adding(String, Vec<String>, groups::How),
+    Room(Box<groups::After>),
+    Marked(String),
+}
+
+/// Something that waits until a contact or group is saved.
+enum Held {
+    Command(Command),
+    Act(String, Act),
+    Envelope(Box<Event>, Rumor),
 }
 
 /// What to do when a [`Write`] is done.
@@ -194,8 +318,12 @@ enum Then {
     Repeat(Packet),
     /// The message it is for was looked up.
     Tick(receiving::Tick),
-    /// These envelopes could not be read before.
-    Open,
+    /// These envelopes could not be read before. Those of one chat, or all.
+    Open(Option<String>),
+    Profile,
+    /// The ids of messages that are gone.
+    Deleted,
+    Room(Box<groups::After>),
 }
 
 /// A write of something that nobody will tell us again. It is repeated until the
@@ -207,7 +335,8 @@ struct Write {
     /// - `<id> <reader>` and `<id> failed`: the same statements every time;
     /// - `read <chat>`: made from all that is unread in the store, and an earlier
     ///   write that is not done left its messages unread there;
-    /// - `unread`: a second one while one is not done begins at the start;
+    /// - `unread` and `unread <chat>`: a second one while one is not done begins at the start;
+    /// - `profile <id>`: of one event;
     /// - `withdrawn <id>`: each packet is withdrawn once;
     /// - `relay <address>` and a list of relays: the whole of what is known now.
     name: String,
@@ -238,8 +367,16 @@ pub struct Core {
     relays: Relays,
     /// Opens the envelopes of today's app.
     v2: V2Context,
-    /// The contacts, and what each is.
-    people: BTreeMap<String, String>,
+    people: People,
+    /// The groups and tasks, also those that are gone.
+    rooms: BTreeMap<String, Room>,
+    /// The contacts and groups that are being saved. One thing at a time happens to each
+    /// of them, so what is in memory is always what the next change is made from. All else
+    /// that is about them waits in `held`, by their ids.
+    changing: BTreeSet<String>,
+    held: Vec<(String, Held)>,
+    /// What phantoms asked for since the start.
+    requests: BTreeSet<String>,
     /// The chat on screen.
     open: Option<String>,
     /// Whether read receipts may go out.
@@ -254,8 +391,9 @@ pub struct Core {
     in_hand: BTreeSet<String>,
     /// Opened envelopes for chats that are not on screen. They have time.
     later: VecDeque<(Box<Event>, Rumor)>,
-    /// Open the envelopes in `unread` with a higher number than this again.
-    again: Option<i64>,
+    /// Open the envelopes in `unread` with a higher number than this again: those that
+    /// wait for one chat, or all.
+    again: BTreeMap<Option<String>, i64>,
     /// How many searches there were.
     searches: u64,
     waiting: BTreeMap<u64, After>,
@@ -278,7 +416,11 @@ impl Core {
             relays: Relays::new(&keys, relays)?,
             v2: V2Context::new(keys.clone()),
             keys,
-            people: BTreeMap::new(),
+            people: People::default(),
+            rooms: BTreeMap::new(),
+            changing: BTreeSet::new(),
+            held: Vec::new(),
+            requests: BTreeSet::new(),
             open: None,
             shows_activity: true,
             now: 0,
@@ -286,7 +428,7 @@ impl Core {
             last_written: 0,
             in_hand: BTreeSet::new(),
             later: VecDeque::new(),
-            again: None,
+            again: BTreeMap::new(),
             searches: 0,
             waiting: BTreeMap::new(),
             writing: BTreeMap::new(),
@@ -336,6 +478,13 @@ impl Core {
                 Some(After::Start) => self.read(answer, out),
                 Some(After::Message(after)) => self.message_stored(after, answer, out),
                 Some(After::Kept(write)) => self.written(write, answer, out),
+                Some(After::Contact(after)) => self.contact_saved(*after, answer, out),
+                Some(After::Delete(after)) => self.delete_stored(after, answer, out),
+                Some(After::Adding(group, members, how)) => {
+                    self.add_with_history((group, members, how), answer, out);
+                }
+                Some(After::Room(after)) => self.room_saved(*after, answer, out),
+                Some(After::Marked(chat)) => self.marked(chat, answer, out),
                 None => {}
             },
             input if !self.started => self.early.push(input),
@@ -346,14 +495,22 @@ impl Core {
             Input::Visible(visible) => self.relays.visible(visible, now),
             Input::Sleep => self.relays.sleep(now, out),
             Input::Woke => self.relays.woke(now, out),
+            Input::Learned { contacts, groups } => {
+                for entry in contacts {
+                    self.learn_contact(entry, out);
+                }
+                self.learn_groups(groups, out);
+            }
             Input::RelayList(text) => self.relays.new_list(&text, out),
             Input::Heard { relay, text } => {
                 let heard = self.relays.heard(&relay, &text, now, out);
                 for packet in heard.confirmed {
                     self.confirmed(packet, out);
                 }
-                if let Some(event) = heard.event {
-                    self.envelope(event, out);
+                match heard.event {
+                    Some(event) if event.kind == nostr::Kind::Metadata => self.profile(&event, out),
+                    Some(event) => self.envelope(event, out),
+                    None => {}
                 }
             }
             Input::Wake => {
@@ -363,33 +520,83 @@ impl Core {
                 }
                 let some = self.later.len().min(relays::AT_ONCE);
                 for (event, rumor) in self.later.drain(..some).collect::<Vec<_>>() {
-                    self.take_in(&event, rumor, out);
+                    self.take_in(event, rumor, out);
                 }
             }
         }
     }
 
     fn command(&mut self, command: Command, out: &mut Outside) {
+        if let Some(chat) = command.about().filter(|chat| self.changing.contains(*chat)) {
+            return self.held.push((chat.into(), Held::Command(command)));
+        }
         match command {
             Command::Send {
                 chat,
                 text,
                 reply_to,
             } => self.send(chat, text, reply_to, out),
-            Command::Retry { id } => self.retry(id, out),
+            Command::Retry { id } => self.act(id, Act::Retry, out),
             Command::Edit { id, text } => self.act(id, Act::Edit(text), out),
             Command::React { id, emoji, on } => self.act(id, Act::React { emoji, on }, out),
             Command::Open { chat } => {
                 self.open = Some(chat.clone());
                 self.history(chat.clone(), None, out);
-                self.read_chat(chat, false, out);
+                self.read_chat(chat.clone(), false, out);
+                // A group says itself whether it is marked.
+                let room = self.rooms.get(&chat);
+                if room.is_none_or(|room| room.number("unreadMarkAt") > 0) {
+                    self.mark(chat, Mark::Unread(false), out);
+                }
             }
             Command::Leave => self.open = None,
             Command::MarkRead { chat } => self.read_chat(chat, true, out),
             Command::History { chat, page } => self.history(chat, Some(page), out),
             Command::Search(search) => self.search(search, out),
             Command::ShowActivity(on) => self.show_activity(on, out),
+            Command::AddContact {
+                address,
+                name,
+                role,
+                muted,
+            } => self.add_contact(&address, &name, role, muted, out),
+            Command::DeleteContact { id } => self.delete_contact(&id, out),
+            Command::Rename { chat, name } if self.rooms.contains_key(&chat) => {
+                self.rename_group(&chat, &name, (false, How::Asked), out);
+            }
+            Command::Rename { chat, name } => self.rename_contact(&chat, &name, out),
+            Command::DeleteChat { chat } => self.delete_chat(chat, out),
+            Command::DeleteMessages { ids, for_everyone } => {
+                self.delete_messages(ids, for_everyone, out);
+            }
+            Command::NewGroup { name, members } => self.new_group(&name, &members, false, out),
+            Command::NewTask { contact } => self.new_group("", &[contact], true, out),
+            Command::AddMembers { group, members } => {
+                self.add_members(&group, members, How::Asked, out);
+            }
+            Command::RemoveMember { group, member } => {
+                self.remove_member(&group, &member, How::Asked, out);
+            }
+            Command::MakeAdmin { group, member } => self.make_admin(&group, &member, out),
+            Command::LeaveGroup { group } => self.end_group(&group, false, out),
+            Command::DeleteGroup { group } => self.end_group(&group, true, out),
+            Command::Mark { chat, mark } => self.mark(chat, mark, out),
             Command::Relays => self.changes.push(self.relays.rows()),
+        }
+    }
+
+    /// The contact or group is saved, or is not: now comes what waited for that.
+    fn free(&mut self, id: &str, out: &mut Outside) {
+        self.changing.remove(id);
+        let held = std::mem::take(&mut self.held).into_iter();
+        let (now, later): (Vec<_>, _) = held.partition(|(about, _)| about == id);
+        self.held = later;
+        for (_, held) in now {
+            match held {
+                Held::Command(command) => self.command(command, out),
+                Held::Act(id, act) => self.act(id, act, out),
+                Held::Envelope(event, rumor) => self.later.push_back((event, rumor)),
+            }
         }
     }
 
@@ -431,12 +638,17 @@ impl Core {
                     return self.tick_found(write.name, tick, &rows[0], out);
                 }
                 self.in_hand.remove(&write.name);
+                if let Then::Room(after) = write.then {
+                    return self.room_saved(*after, Ok(rows), out);
+                }
                 let did = self.show(&rows, write.packets, out);
                 match write.then {
                     Then::Repeat(packet) if did => {
                         self.relays.add(vec![packet.repeat(self.now)], self.now);
                     }
-                    Then::Open => self.open_again(&rows[0], out),
+                    Then::Open(chat) => self.open_again(chat, &rows[0], out),
+                    Then::Profile => self.profile_saved(&rows[0]),
+                    Then::Deleted => self.messages_gone(&rows[0]),
                     _ => {}
                 }
                 if let Some(next) = next {
@@ -483,9 +695,11 @@ impl Core {
                      AND NOT EXISTS (SELECT 1 FROM outgoing WHERE outgoing.id = message.id)",
                 [],
             ),
-            messages::chats(),
-            receiving::people(),
         ];
+        batch.extend(deletes::repair());
+        batch.push(messages::chats());
+        batch.extend(people::stored());
+        batch.push(room::stored());
         batch.extend(self.relays.stored());
         self.submit(batch, After::Start, out);
     }
@@ -508,9 +722,12 @@ impl Core {
         };
         self.started = true;
         self.shows_activity = rows[1][0].integer(1) != Ok(0);
-        self.changes.push(messages::chat_list(&rows[4]));
-        self.read_people(&rows[5]);
-        self.relays.read(&rows[6..], self.now);
+        self.changes.push(messages::chat_list(&rows[6]));
+        self.people.read(&rows[7], &rows[8]);
+        self.read_rooms(&rows[9]);
+        self.people_changed(out);
+        self.read_waiting(None);
+        self.relays.read(&rows[10..], self.now);
         for input in std::mem::take(&mut self.early) {
             self.happened(input, out);
         }

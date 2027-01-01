@@ -1,5 +1,5 @@
 //! Long texts, a second press, secrets, "try again" and restarts.
-use phantomyard_chat_core::{Change, Command, Input, State};
+use phantomyard_chat_core::{Change, Command, Input, Role, State};
 
 use crate::direct::delete_chat;
 use crate::world::{id, World};
@@ -122,7 +122,7 @@ fn everything(world: &mut World, device: usize) -> String {
 fn msg_009_a_secret_is_kept_nowhere() {
     let mut world = World::new();
     let [anna, laptop, kai] = ["anna", "anna", "kai"].map(|name| world.device(name));
-    world.knows(anna, "kai", "phantom");
+    world.knows(anna, "kai", Some(Role::Phantom));
     let before = world.relays[0].events.len();
     world.send(anna, "kai", &format!(" /SECRET@kai  TOKEN {SECRET}\n"));
     world.wait(100_000);
@@ -142,7 +142,7 @@ fn msg_009_a_phantom_gets_name_and_value() {
     use phantomyard_chat_protocol::crypto::unwrap_nip17;
     let mut world = World::new();
     let anna = world.device("anna");
-    world.knows(anna, "kai", "phantom");
+    world.knows(anna, "kai", Some(Role::Phantom));
     world.send(anna, "kai", &format!("/secret TOKEN  {SECRET} and more "));
     world.settle();
     let event = world.relays[0].events.last().unwrap();
@@ -161,7 +161,7 @@ fn msg_009_a_phantom_gets_name_and_value() {
 fn msg_009_a_secret_never_waits() {
     let mut world = World::new();
     let anna = world.device("anna");
-    world.knows(anna, "kai", "phantom");
+    world.knows(anna, "kai", Some(Role::Phantom));
     let text = format!("/secret TOKEN {SECRET}");
     // Without a connection nothing is even shown.
     world.relay_goes_away(0);
@@ -193,7 +193,7 @@ fn msg_009_a_secret_never_waits() {
 fn msg_009_a_secret_does_not_go_out_when_the_connection_was_lost_meanwhile() {
     let mut world = World::new();
     let anna = world.device("anna");
-    world.knows(anna, "kai", "phantom");
+    world.knows(anna, "kai", Some(Role::Phantom));
     world.store_is_stuck(anna, true);
     world.send(anna, "kai", &format!("/secret TOKEN {SECRET}"));
     world.relay_goes_away(0);
@@ -221,7 +221,7 @@ fn msg_009_a_secret_is_sent_at_once_or_never() {
             let what = format!("{lost:?}, back at once: {back_at_once}");
             let mut world = World::new();
             let anna = world.device("anna");
-            world.knows(anna, "kai", "phantom");
+            world.knows(anna, "kai", Some(Role::Phantom));
             world.settle();
             world.relays[0].silent = true;
             world.store_is_stuck(anna, true);
@@ -263,7 +263,7 @@ fn msg_009_a_secret_is_sent_at_once_or_never() {
 fn msg_009_a_secret_does_not_wait_for_a_slow_store_or_behind_other_messages() {
     let mut world = World::new();
     let anna = world.device("anna");
-    world.knows(anna, "kai", "phantom");
+    world.knows(anna, "kai", Some(Role::Phantom));
     world.settle();
     let text = format!("/secret TOKEN {SECRET}");
     world.store_is_stuck(anna, true);
@@ -294,7 +294,7 @@ fn msg_009_a_late_sign_in_does_not_send_a_secret_again() {
     for given_up_before in [true, false] {
         let mut world = World::new();
         let anna = world.device("anna");
-        world.knows(anna, "kai", "phantom");
+        world.knows(anna, "kai", Some(Role::Phantom));
         world.settle();
         world.relay_goes_away(0);
         world.relays[0].asks_sign_in = true;
@@ -334,7 +334,7 @@ fn msg_009_a_late_sign_in_does_not_send_a_secret_again() {
 fn msg_009_a_refused_sign_in_is_a_lost_connection() {
     let mut world = World::new();
     let anna = world.device("anna");
-    world.knows(anna, "kai", "phantom");
+    world.knows(anna, "kai", Some(Role::Phantom));
     world.settle();
     world.relay_goes_away(0);
     world.relays[0].asks_sign_in = true;
@@ -382,7 +382,7 @@ fn msg_009_whatever_ends_the_connection_ends_the_secret() {
         let list =
             |relay: usize| Input::RelayList(format!(r#"{{"relays":["wss://relay{relay}.test"]}}"#));
         let anna = world.device("anna");
-        world.knows(anna, "kai", "phantom");
+        world.knows(anna, "kai", Some(Role::Phantom));
         world.give(anna, list(0));
         world.wait(5_000);
         let connections =
@@ -445,7 +445,7 @@ fn msg_009_a_loss_before_the_first_wake_up_ends_the_secret() {
             world.relays[1].slow_connect_ms = 1_000;
         }
         let anna = world.device("anna");
-        world.knows(anna, "kai", "phantom");
+        world.knows(anna, "kai", Some(Role::Phantom));
         world.settle();
         world.store_is_stuck(anna, true);
         world.send(anna, "kai", &format!("/secret TOKEN {SECRET}"));
@@ -479,7 +479,7 @@ fn msg_009_a_secret_goes_only_to_relays_that_get_messages() {
     let mut world = World::with_relays(4);
     world.relays[1].forgets = true;
     let anna = world.device("anna");
-    world.knows(anna, "kai", "phantom");
+    world.knows(anna, "kai", Some(Role::Phantom));
     world.wait(5_000);
     for _ in 0..5 {
         world.send(anna, "ben", "Hello");
@@ -500,7 +500,7 @@ fn msg_009_a_secret_goes_only_to_relays_that_get_messages() {
 fn msg_009_a_secret_that_a_stop_cut_off_has_failed() {
     let mut world = World::new();
     let anna = world.device("anna");
-    world.knows(anna, "kai", "phantom");
+    world.knows(anna, "kai", Some(Role::Phantom));
     world.relays[0].silent = true;
     world.send(anna, "kai", &format!("/secret TOKEN {SECRET}"));
     world.settle();
@@ -514,7 +514,7 @@ fn msg_009_a_secret_that_a_stop_cut_off_has_failed() {
 fn msg_009_to_a_person_it_is_an_ordinary_text() {
     let mut world = World::new();
     let [anna, ben] = ["anna", "ben"].map(|name| world.device(name));
-    world.knows(anna, "ben", "human");
+    world.knows(anna, "ben", Some(Role::Human));
     let text = format!("/secret TOKEN {SECRET}");
     world.send(anna, "ben", &text);
     world.settle();
@@ -533,7 +533,7 @@ fn msg_009_to_a_person_it_is_an_ordinary_text() {
 fn msg_009_a_phantoms_secret_cannot_come_in_through_a_change_or_without_a_value() {
     let mut world = World::new();
     let anna = world.device("anna");
-    world.knows(anna, "kai", "phantom");
+    world.knows(anna, "kai", Some(Role::Phantom));
     world.send(anna, "kai", "Hello");
     world.settle();
     let id = world.messages(anna, "kai")[0].id.clone();
@@ -679,7 +679,7 @@ fn msg_009_a_secret_does_not_wait_for_a_relay_that_is_connecting() {
     let mut world = World::new();
     world.relays[0].dark = true;
     let anna = world.device("anna");
-    world.knows(anna, "kai", "phantom");
+    world.knows(anna, "kai", Some(Role::Phantom));
     world.changes(anna);
     world.send(anna, "kai", &format!("/secret TOKEN {SECRET}"));
     world.settle();

@@ -7,6 +7,10 @@ use crate::store::Statement;
 /// In characters. Some emoji are ten together.
 const LONGEST: usize = 16;
 
+pub(crate) fn is_emoji(text: &str) -> bool {
+    (1..=LONGEST).contains(&text.chars().count())
+}
+
 pub(crate) fn content(id: &str, emoji: &str, on: bool) -> Json {
     json!({"type": "reaction", "targetEventId": id, "emoji": emoji, "removed": !on})
 }
@@ -15,7 +19,7 @@ pub(crate) fn content(id: &str, emoji: &str, on: bool) -> Json {
 pub(crate) fn read(content: &str) -> Option<(String, String, bool)> {
     let content: Json = serde_json::from_str(content).ok()?;
     let text = |name: &str| content[name].as_str().map(str::to_owned);
-    let emoji = text("emoji").filter(|e| (1..=LONGEST).contains(&e.chars().count()))?;
+    let emoji = text("emoji").filter(|emoji| is_emoji(emoji))?;
     let on = !content["removed"].as_bool()?;
     (content["type"] == "reaction").then_some((text("targetEventId")?, emoji, on))
 }

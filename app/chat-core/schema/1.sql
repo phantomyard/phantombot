@@ -20,14 +20,23 @@ CREATE TABLE contact (
 -- Groups and tasks. The entry says which of the two, and nothing else does.
 CREATE TABLE group_chat (
   id TEXT PRIMARY KEY,
-  entry TEXT NOT NULL -- a deleted or left group stays, as a deleted entry
+  entry TEXT NOT NULL, -- a deleted or left group stays, as a deleted entry
+  facts TEXT NOT NULL DEFAULT '{}' -- the changes the entry is made from
+) STRICT;
+
+-- What people say about themselves, contacts or only members of a group.
+CREATE TABLE profile (
+  id TEXT PRIMARY KEY,
+  at INTEGER NOT NULL, -- seconds, the date of the event
+  name TEXT NOT NULL,
+  phantom INTEGER NOT NULL
 ) STRICT;
 
 -- A chat that is in the list. The id is the contact's key or the group's id.
 -- NULL is "never set", 0 is "switched off on purpose".
 CREATE TABLE chat (
   id TEXT PRIMARY KEY,
-  muted_at INTEGER,
+  muted_until INTEGER,
   -- For a direct chat only: a group has these two in its entry.
   pinned_at INTEGER,
   unread_mark_at INTEGER,
@@ -56,14 +65,35 @@ CREATE INDEX message_unread ON message (chat, position) WHERE unread = 1;
 CREATE INDEX message_sending ON message (id) WHERE state = 0;
 CREATE INDEX message_answer ON message (reply_to) WHERE reply_to IS NOT NULL;
 
--- Ticks and edits of a message that is not here yet. One row for each sender,
--- because only the message itself will say whose tick or edit counts.
+-- Nothing is stored for a chat that is not there or was deleted, also when that was
+-- a moment ago or the write is one that failed before (MSG-046, DEL-005, DEL-020).
+CREATE VIEW live (id) AS
+  SELECT id FROM contact WHERE json_extract(entry, '$.deleted') IS NOT 1
+  UNION ALL SELECT id FROM group_chat WHERE json_extract(entry, '$.deleted') IS NOT 1;
+CREATE TRIGGER message_known BEFORE INSERT ON message
+WHEN NOT EXISTS (SELECT 1 FROM live WHERE id = new.chat) BEGIN SELECT RAISE(IGNORE); END;
+
+-- The members who have to confirm an own message in a group. When all have, the
+-- message is delivered and the rows go.
+CREATE TABLE unconfirmed (
+  message TEXT NOT NULL,
+  reader TEXT NOT NULL,
+  has INTEGER NOT NULL,
+  PRIMARY KEY (message, reader)
+) STRICT, WITHOUT ROWID;
+CREATE INDEX unconfirmed_reader ON unconfirmed (reader);
+
+-- Ticks, edits and deletes of a message that is not here yet. One row for each
+-- sender, because only the message itself will say whose tick or edit counts. A
+-- delete stays: it keeps the message out.
 CREATE TABLE early (
   message TEXT NOT NULL,
-  what TEXT NOT NULL CHECK (what IN ('tick', 'edit')),
+  what TEXT NOT NULL CHECK (what IN ('tick', 'edit', 'delete')),
   sender TEXT NOT NULL,
   chat TEXT NOT NULL,
-  rank INTEGER NOT NULL, -- the highest wins: the state, or the time of the edit
+  -- The highest wins: the state, or the time of the edit. Of a delete: 1 if it counts
+  -- whoever wrote the message.
+  rank INTEGER NOT NULL,
   text TEXT,
   folded TEXT,
   PRIMARY KEY (message, what, sender)
@@ -81,6 +111,13 @@ CREATE TABLE reaction (
   PRIMARY KEY (message, sender, emoji)
 ) STRICT, WITHOUT ROWID;
 
+CREATE TRIGGER reaction_known BEFORE INSERT ON reaction
+WHEN NOT EXISTS (SELECT 1 FROM live WHERE id = new.chat) BEGIN SELECT RAISE(IGNORE); END;
+-- A tick may be from a member of a group who is no contact.
+CREATE TRIGGER early_known BEFORE INSERT ON early
+WHEN new.what != 'tick' AND NOT EXISTS (SELECT 1 FROM live WHERE id = new.chat)
+BEGIN SELECT RAISE(IGNORE); END;
+
 -- Kept for ever. Deleting a chat adds the chat and each of its messages.
 CREATE TABLE deleted (
   what TEXT NOT NULL CHECK (what IN ('chat', 'message')),
@@ -96,6 +133,7 @@ END;
 CREATE TRIGGER deleted_message AFTER INSERT ON deleted WHEN new.what = 'message' BEGIN
   DELETE FROM early WHERE message = new.id;
   DELETE FROM reaction WHERE message = new.id;
+  DELETE FROM unconfirmed WHERE message = new.id;
   DELETE FROM outgoing WHERE about = new.id;
 END;
 
@@ -122,9 +160,10 @@ CREATE TABLE outgoing (
   id TEXT NOT NULL,
   reader TEXT NOT NULL,
   event TEXT NOT NULL,
-  about TEXT NOT NULL, -- the message it is, changes or confirms
+  about TEXT NOT NULL, -- the message it is, changes or confirms, or nothing
   UNIQUE (id, reader)
 ) STRICT;
+CREATE INDEX outgoing_about ON outgoing (about);
 
 -- Envelopes that need no second look.
 CREATE TABLE handled (event TEXT PRIMARY KEY) STRICT, WITHOUT ROWID;
@@ -136,10 +175,14 @@ CREATE TABLE unread (
   number INTEGER PRIMARY KEY,
   id TEXT NOT NULL UNIQUE,
   spare INTEGER NOT NULL,
+  chat TEXT, -- that it waits for, if it could be opened
+  control_by TEXT, -- who sent it, if it changes a group
   bytes INTEGER NOT NULL AS (length(CAST(event AS BLOB))) STORED,
   event TEXT NOT NULL
 ) STRICT;
 CREATE INDEX unread_size ON unread (spare, number, bytes);
+CREATE INDEX unread_chat ON unread (chat, number);
+CREATE INDEX unread_control ON unread (control_by) WHERE control_by IS NOT NULL;
 CREATE TRIGGER was_read AFTER INSERT ON handled BEGIN
   DELETE FROM unread WHERE id = new.event;
 END;

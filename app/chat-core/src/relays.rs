@@ -38,8 +38,9 @@ const THEN_AFTER_MS: &[u64] = &[12_000, 25_000];
 const CHECK_AFTER: u64 = 2_000;
 const HOUR: u64 = 3_600_000;
 
-/// The names of our subscriptions. Only the first stays open.
+/// The names of our subscriptions. Only the first two stay open.
 const INBOX: &str = "inbox";
+const PEOPLE: &str = "people";
 pub(crate) const LOOK: &str = "look";
 pub(crate) const OLDER: [&str; 2] = ["older 1", "older 2"];
 const CHECK: &str = "check";
@@ -54,6 +55,9 @@ pub(crate) fn wait_ms(attempts: u32) -> u64 {
 pub(crate) struct Packet {
     pub(crate) event: Rumor,
     pub(crate) reader: PublicKey,
+    /// The message it is, changes or confirms. Empty if it goes out whatever becomes of
+    /// any message: a change to a group, or a delete.
+    pub(crate) about: String,
     course: Course,
     /// With a connection, and with the whole wait after it.
     attempts: u32,
@@ -71,10 +75,11 @@ enum Course {
 }
 
 impl Packet {
-    pub(crate) fn new(event: Rumor, reader: PublicKey) -> Self {
+    pub(crate) fn new(event: Rumor, reader: PublicKey, about: &str) -> Self {
         Self {
             event,
             reader,
+            about: about.into(),
             course: Course::Stored,
             attempts: 0,
             next_at: 0,
@@ -93,6 +98,10 @@ impl Packet {
     /// Whether it tells the other person that something was read.
     pub(crate) fn tells_read(&self) -> bool {
         tag(&self.event, "receipt-type") == Some("read")
+    }
+
+    pub(crate) fn is_about_a_message(&self) -> bool {
+        !self.about.is_empty()
     }
 
     pub(crate) fn secret(self, now: u64) -> Self {
@@ -118,21 +127,20 @@ impl Packet {
         self.course == Course::Stored
     }
 
-    /// `about` is the message it is or belongs to, `edited` the time of an edit.
-    /// Comes after those in the batch. Saves nothing, and returns no row, if they
-    /// were refused.
-    pub(crate) fn save(&self, about: &str, edited: Option<u64>) -> Statement {
+    /// Comes in the batch after what it is about, for an edit the one of the time
+    /// `edited`. Saves nothing, and returns no row, if that was refused.
+    pub(crate) fn save(&self, edited: Option<u64>) -> Statement {
         let event = serde_json::to_string(&self.event).expect("an event is always JSON");
         Statement::new(
             "INSERT INTO outgoing (id, reader, event, about)
-             SELECT ?1, ?2, ?3, ?4 WHERE EXISTS (
+             SELECT ?1, ?2, ?3, ?4 WHERE ?4 = '' OR EXISTS (
                  SELECT 1 FROM message WHERE id = ?4 AND (?5 IS NULL OR edited_at = ?5))
              ON CONFLICT DO NOTHING RETURNING 1",
             [
                 (&*self.event.id).into(),
                 (&*self.reader.to_hex()).into(),
                 (&*event).into(),
-                about.into(),
+                (&*self.about).into(),
                 edited.map_or(Value::Null, |at| (at as i64).into()),
             ],
         )
@@ -150,7 +158,7 @@ impl Packet {
         let event = serde_json::from_str(row.text(1)?).map_err(damaged)?;
         let reader = PublicKey::from_hex(row.text(0)?);
         let reader = reader.map_err(|_| StoreError("a waiting event has no reader".into()))?;
-        Ok(Self::new(event, reader))
+        Ok(Self::new(event, reader, row.text(2)?))
     }
 
     /// Whether to stop trying. `date` is what the clock says: only that compares with
@@ -170,7 +178,7 @@ impl Packet {
 /// All that waits, except what has failed: that waits for "try again".
 fn outgoing() -> Statement {
     Statement::new(
-        "SELECT reader, event FROM outgoing WHERE NOT EXISTS (
+        "SELECT reader, event, about FROM outgoing WHERE NOT EXISTS (
              SELECT 1 FROM message WHERE message.id = outgoing.id AND state = -1)
          ORDER BY number",
         [],
@@ -286,9 +294,21 @@ impl Relay {
     }
 
     pub(crate) fn request(&mut self, url: &str, id: &str, filter: Filter, out: &mut Outside) {
-        // It cannot fail: the names are ours, and there are five.
+        // It cannot fail: the names are ours, and there are six.
         if let Ok(request) = self.conversation.request(id, vec![filter]) {
             out.sockets.send(url, request.frame().to_string());
+            let _ = self.conversation.subscribed(request);
+        }
+    }
+
+    /// Asks for what these people say about themselves, now and at every connection.
+    fn follow(&mut self, url: &str, people: &[PublicKey], out: &mut Outside) {
+        let filter = Filter::new().kind(Kind::Metadata).authors(people.to_vec());
+        if people.is_empty() {
+            self.conversation.unsubscribe(PEOPLE);
+        } else if self.is_open() {
+            self.request(url, PEOPLE, filter, out);
+        } else if let Ok(request) = self.conversation.request(PEOPLE, vec![filter]) {
             let _ = self.conversation.subscribed(request);
         }
     }
@@ -327,6 +347,8 @@ pub(crate) struct News {
 pub(crate) struct Relays {
     keys: Keys,
     pub(crate) inbox: Filter,
+    /// Whose profiles to ask for.
+    people: Vec<PublicKey>,
     /// The list that came with the app.
     shipped: String,
     pub(crate) relays: BTreeMap<String, Relay>,
@@ -390,6 +412,7 @@ impl Relays {
         let mut relays = Self {
             keys: keys.clone(),
             inbox: Filter::new().kind(Kind::GiftWrap).pubkey(keys.public_key()),
+            people: Vec::new(),
             shipped: list(&urls),
             relays: BTreeMap::new(),
             health,
@@ -470,6 +493,18 @@ impl Relays {
             }
         }
         self.replace(urls);
+        for (url, relay) in &mut self.relays {
+            relay.follow(url, &self.people, out);
+        }
+    }
+
+    pub(crate) fn follow(&mut self, people: Vec<PublicKey>, out: &mut Outside) {
+        if self.people != people {
+            self.people = people;
+            for (url, relay) in &mut self.relays {
+                relay.follow(url, &self.people, out);
+            }
+        }
     }
 
     fn replace(&mut self, urls: Vec<String>) {
@@ -810,6 +845,10 @@ impl Relays {
                 }
                 send(&relay.conversation.unsubscribe(CHECK));
                 relay.check_at = Some(now);
+            }
+            (PEOPLE, _) => {
+                news.event = event;
+                return news;
             }
             (_, None) if refused => {
                 // After 5, 10, 20 seconds and so on, at the longest 5 minutes.

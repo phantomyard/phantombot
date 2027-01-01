@@ -81,6 +81,12 @@ fn msg_070_every_query_uses_an_index() {
     world.settle();
     world.sql(
         anna,
+        "WITH RECURSIVE n (i) AS (SELECT 0 UNION ALL SELECT i + 1 FROM n WHERE i < 19)
+         INSERT INTO contact (id, entry) SELECT printf('%064d', i), '{}' FROM n",
+        &[],
+    );
+    world.sql(
+        anna,
         "WITH RECURSIVE n (i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 50000)
          INSERT INTO message (id, chat, sender, written_at, position, text)
          SELECT printf('%064d', i), printf('%064d', i % 20), 'x', i, i * 1000, 'text' FROM n",

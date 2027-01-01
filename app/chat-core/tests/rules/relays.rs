@@ -37,7 +37,8 @@ fn blurred(world: &World, text: &str, seconds_ago: u64) -> Event {
 /// A message in a group, which waits for a later part.
 fn from_group(text: &str, date: u64) -> Event {
     let (anna, ben) = (keys("anna"), keys("ben"));
-    let tags = [["p", &id("ben")], ["group", "g"]];
+    let group = format!("{}{:032}", id("anna"), 1);
+    let tags = [["p", &id("ben")], ["group", &group]];
     let tags = tags.map(|tag| tag.map(str::to_owned).to_vec()).to_vec();
     let rumor = create_rumor(&anna, text, tags, date).unwrap();
     let mut random = StdRng::seed_from_u64(date);
@@ -1485,7 +1486,9 @@ fn rel_042_a_device_asks_only_for_its_own_account() {
     let mut world = World::new();
     world.device("anna");
     world.wait(HOUR);
-    let asked: Vec<_> = world.log.iter().filter(|l| l.contains("\"REQ\"")).collect();
+    // What people say about themselves is there for everyone.
+    let asks = |l: &&String| l.contains("\"REQ\"") && !l.contains("\"REQ\",\"people\"");
+    let asked: Vec<_> = world.log.iter().filter(asks).collect();
     assert!(asked.len() > 200);
     let only = format!("\"#p\":[\"{}\"]", id("anna"));
     assert!(asked.iter().all(|line| line.contains(&only)));
@@ -1697,7 +1700,7 @@ fn storm(seed: u64) {
     let (mut ever_hid, mut seen) = (hides, 0);
     for device in devices {
         // Kai gets secrets and is never there.
-        world.knows(device, "kai", "phantom");
+        world.knows(device, "kai", Some(Role::Phantom));
         world.clock_is_off(device, random.gen_range(-30_000..30_000));
     }
     world.wait(MINUTE);

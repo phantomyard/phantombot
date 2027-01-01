@@ -28,6 +28,8 @@ fn texts(found: &(i64, Vec<Message>)) -> Vec<&str> {
 
 /// A message straight into the store, written by `sender` in `chat`.
 fn put(world: &mut World, device: usize, chat: &str, sender: &str, at: i64, text: &str) {
+    let group = "INSERT OR IGNORE INTO group_chat (id, entry) VALUES (?1, '{}')";
+    world.sql(device, group, &[chat]);
     world.sql(
         device,
         "INSERT INTO message (id, chat, sender, written_at, position, text)

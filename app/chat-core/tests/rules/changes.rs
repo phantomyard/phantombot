@@ -497,6 +497,7 @@ fn del_001_a_late_edit_for_a_deleted_chat_leaves_no_text() {
     let mut world = World::new();
     let ben = world.device("ben");
     let now = world.now();
+    world.deliver(by_hand("anna", "ben", "Hi", &[], now - 20));
     let message = "ab".repeat(32);
     let tags: [&[&str]; 1] = [&["phantomchat-edit", &message]];
     let reaction = serde_json::json!({"type": "reaction", "targetEventId": message,
