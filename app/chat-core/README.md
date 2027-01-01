@@ -90,6 +90,12 @@ up with the same group, and a change from someone who was not admin at that mome
 - **Handing over** (GRP-046): the key in the group's id proves who the first admin was. Each hand-over has an event, signed by the
   admin of that time (kind 78, never sent by itself), and an invitation has all of them. So a new member can check the later admin.
 - Someone who changes a group may not know all its members yet. The app of the admin then tells the others: `Core::pass_on`.
+- **An old-style id** (GRP-084) has no key in it, so nobody can prove to be admin. Such a group can be read and deleted on the own
+  devices, and every change to it is ignored. If its record is deleted while a live group of the same admin names it in
+  `supersededGroupIds`, it was replaced and stays.
+- **What a phantom asks** (GRP-070 to GRP-074) is done as the admin's own change, and answered when it is saved. Adding someone looks for the
+  history first, so `Core::still_allowed` looks again after that: is the one who asked still a contact and a member, and the one to add still
+  a contact? An answer that no relay has yet is taken back when the contact is deleted.
 - Ticks (GRP-009): `unconfirmed` has the members who have not confirmed a message. Nothing is sent again because of it, and nobody
   tells a group that they read.
 

@@ -6,9 +6,9 @@ use serde_json::{json, Value};
 use crate::groups::{control, create, face, faced, ids, on_screen, text};
 use crate::world::{id, World};
 
-const OLD: &str = "0123456789abcdef0123456789abcdef";
+pub const OLD: &str = "0123456789abcdef0123456789abcdef";
 
-fn learned(groups: &[Value]) -> Input {
+pub fn learned(groups: &[Value]) -> Input {
     let groups = groups
         .iter()
         .map(|group| serde_json::from_value(group.clone()).unwrap());
@@ -18,7 +18,7 @@ fn learned(groups: &[Value]) -> Input {
     }
 }
 
-fn old(admin: &str, members: &[&str]) -> Value {
+pub fn old(admin: &str, members: &[&str]) -> Value {
     json!({"id": OLD, "updatedAt": 1_700_000_000, "data": {
         "groupId": OLD, "name": "Old friends", "adminPubkey": id(admin),
         "members": ids(members), "kind": "group", "updatedAt": 1_700_000_000_000_u64,

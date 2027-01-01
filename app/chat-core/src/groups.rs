@@ -247,6 +247,13 @@ impl Core {
                 return self.not_changed(how, &error.0, out);
             }
         };
+        if let How::For(request) = &how {
+            if !self.still_allowed(request) {
+                let why = "the phantom that asked, or the one to add, is being taken out";
+                self.answer(request, Err(("refused", why)), out);
+                return self.free(&group, out);
+            }
+        }
         let mut room = self.rooms[&group].clone();
         let mut packets = Vec::new();
         for new in members.iter().filter_map(|who| key(who)) {

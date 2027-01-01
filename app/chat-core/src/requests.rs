@@ -6,10 +6,10 @@ use phantomyard_chat_protocol::group_control::rumor_instant;
 use phantomyard_chat_protocol::text::trim;
 use serde_json::{json, Value as Json};
 
-use crate::groups::How;
+use crate::groups::{usable_name, How};
 use crate::people::Role;
 use crate::relays::Packet;
-use crate::{Core, Outside};
+use crate::{Command, Core, Held, Outside};
 
 pub(crate) const TAG: &str = "phantomchat-group-request";
 const MOST_AGE_MS: u64 = 120_000;
@@ -82,15 +82,15 @@ impl Core {
                 return self.remove_member(&group, &who, How::For(request), out)
             }
             ("rename", _) => {
-                let (name, asked) = (text("name"), said["asked"] == true);
+                let (name, asked) = (usable_name(&text("name")), said["asked"] == true);
                 let is_task = self.rooms[&group].is_task();
-                if crate::groups::usable_name(&name).is_empty() {
+                if name.is_empty() {
                     refused("a name cannot be empty")
-                } else if state.name == name {
+                } else if state.name == name && !(asked && state.auto) {
                     Ok("it has this name")
                 } else if !asked && !(is_task && state.auto) {
                     refused("a person chose this name")
-                } else if !state.auto && state.named_at > asked_at {
+                } else if !state.auto && state.named_at >= asked_at {
                     refused("it was renamed since")
                 } else {
                     let how = (!asked, How::For(request));
@@ -100,6 +100,20 @@ impl Core {
             _ => refused("this cannot be asked for"),
         };
         self.answer(&request, outcome, out);
+    }
+
+    /// Whether those it is about are still there, now that the store has answered.
+    pub(crate) fn still_allowed(&self, request: &Request) -> bool {
+        let from = request.from.to_hex();
+        let goes = |held: &Held| match held {
+            Held::Command(Command::RemoveMember { group, member }) => {
+                *group == request.group && *member == from
+            }
+            _ => false,
+        };
+        self.allowed(&from, &request.group).is_ok()
+            && request.target.iter().all(|who| self.is_own_phantom(who))
+            && !self.held.iter().any(|(_, held)| goes(held))
     }
 
     fn allowed(&self, from: &str, group: &str) -> Result<(), &'static str> {
@@ -118,9 +132,12 @@ impl Core {
         Ok(())
     }
 
+    /// Not while the contact is being changed: it may be going away.
     fn is_own_phantom(&self, id: &str) -> bool {
         let person = self.people.person(id);
-        person.is_contact && person.role.is_some_and(Role::is_phantom)
+        !self.changing.contains(id)
+            && person.is_contact
+            && person.role.is_some_and(Role::is_phantom)
     }
 
     /// The phantom with this key, address or name (GRP-073).

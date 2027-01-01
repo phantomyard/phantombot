@@ -3,11 +3,11 @@
 use phantomyard_chat_protocol::envelope::{parse_envelope, Envelope, MAX_DELETE_IDS};
 use serde_json::json;
 
-use crate::messages::views_in;
+use crate::messages::{tag, views_in};
 use crate::receiving::{chat_of, handled};
 use crate::relays::Packet;
 use crate::store::{Answer, Row, Statement};
-use crate::{Change, Core, Outside, Then, Write};
+use crate::{requests, Change, Core, Outside, Then, Write};
 
 pub(crate) enum After {
     /// The messages to delete were looked up.
@@ -121,8 +121,10 @@ impl Core {
     pub(crate) fn chat_gone(&mut self, chat: &str, by_admin: bool) {
         self.open.take_if(|open| open == chat);
         let me = self.me();
-        self.relays
-            .withdraw(|_, p| p.is_about_a_message() && chat_of(&p.event, &me) == chat);
+        self.relays.withdraw(|_, p| {
+            let goes = p.is_about_a_message() || tag(&p.event, requests::TAG).is_some();
+            goes && chat_of(&p.event, &me) == chat
+        });
         self.changes.push(Change::Gone {
             chat: chat.into(),
             by_admin,
