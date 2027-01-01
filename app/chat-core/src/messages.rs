@@ -10,7 +10,7 @@ use crate::records::{Entry, Group};
 use crate::relays::Packet;
 use crate::room::{is_old, UNNAMED};
 use crate::store::{Answer, Row, Statement, StoreError, Value};
-use crate::{receiving, sending, unread, Change, Core, Outside};
+use crate::{history, receiving, sending, unread, Change, Core, Outside};
 
 /// How far an own message got. It only moves forward.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -182,10 +182,11 @@ pub(crate) fn chat_list(rows: &[Row]) -> Change {
     Change::Chats(rows.iter().filter_map(|row| Chat::read(row).ok()).collect())
 }
 
-/// What the screen needs after a write, always the last two statements of the
+/// What the screen needs after a write, always the last three statements of the
 /// batch: these messages with every answer to them, and the row of the chat that
-/// `of` is in.
-pub(crate) fn views(ids: &[&str], of: &str) -> [Statement; 2] {
+/// `of` is in. The third is for new members: whatever the write did, it may be that
+/// something can go to them now.
+pub(crate) fn views(ids: &[&str], of: &str) -> [Statement; 3] {
     let messages = Statement::new(
         concat!(
             messages!(),
@@ -201,14 +202,14 @@ pub(crate) fn views(ids: &[&str], of: &str) -> [Statement; 2] {
         ),
         [of.into()],
     );
-    [messages, chat]
+    [messages, chat, history::waiting()]
 }
 
 /// The same after something that is about the chat as a whole.
-pub(crate) fn views_in(ids: &[String], chat: &str) -> [Statement; 2] {
+pub(crate) fn views_in(ids: &[String], chat: &str) -> [Statement; 3] {
     let ids: Vec<&str> = ids.iter().map(String::as_str).collect();
-    let [messages, _] = views(&ids, "");
-    [messages, row(chat)]
+    let [messages, _, older] = views(&ids, "");
+    [messages, row(chat), older]
 }
 
 /// The text in small letters, if SQLite's LIKE needs help with it.
@@ -469,7 +470,7 @@ impl Core {
         packets: Vec<Packet>,
         out: &mut Outside,
     ) -> bool {
-        let [before @ .., messages, chat] = rows else {
+        let [before @ .., messages, chat, older] = rows else {
             return false;
         };
         let saved = before[before.len() - packets.len()..].iter().zip(packets);
@@ -478,6 +479,7 @@ impl Core {
         // The switch may have gone off while it was being saved.
         let (saved, gone) = saved.partition(|p| self.shows_activity || !p.tells_read());
         self.relays.add(saved, self.now);
+        self.older_waits(older);
         self.forget(gone, out);
         if before.first().is_none_or(Vec::is_empty) {
             return false;

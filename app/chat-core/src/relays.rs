@@ -126,9 +126,17 @@ impl Packet {
         }
     }
 
-    /// Not a receipt or a repeat: those send themselves.
+    /// Not a receipt or a repeat: those send themselves. And not older messages that no relay
+    /// takes: it does not stay connected for those.
     pub(crate) fn is_from_person(&self) -> bool {
-        !matches!(self.course, Course::Repeat(_)) && tag(&self.event, "receipt-type").is_none()
+        let itself = matches!(self.course, Course::Repeat(_)) || self.is_rare();
+        !itself && tag(&self.event, "receipt-type").is_none()
+    }
+
+    /// Older messages for a new member never fail. After so many attempts they have one
+    /// every hour and one with each connection, while the app is visible.
+    fn is_rare(&self) -> bool {
+        self.is_older() && self.attempts >= HOPELESS_ATTEMPTS
     }
 
     /// Whether to stay connected in the background for it. A receipt gets one
@@ -207,7 +215,7 @@ impl Packet {
         let hopeless = self.attempts >= HOPELESS_ATTEMPTS && date > written + HOPELESS_MS;
         self.next_at <= now
             && if self.is_stored() {
-                hopeless
+                hopeless && !self.is_older()
             } else {
                 self.attempts > 0
             }
@@ -599,7 +607,8 @@ impl Relays {
         if std::mem::replace(&mut self.was_connected, connected) && !connected {
             self.losses += 1;
             // Being offline is no attempt.
-            for packet in self.packets.values_mut().filter(|p| p.is_stored()) {
+            let counts = |p: &&mut Packet| p.is_stored() && !p.is_rare();
+            for packet in self.packets.values_mut().filter(counts) {
                 packet.attempts = 0;
             }
         }
@@ -648,7 +657,10 @@ impl Relays {
     /// No packet waits any longer for its next attempt. A repeat does: it waits for
     /// the other device, not for a relay.
     fn all_due(&mut self, now: u64) {
-        for packet in self.packets.values_mut().filter(|p| p.is_stored()) {
+        // A look in the background, every two minutes, is not for the rare ones.
+        let looks = self.hidden.is_some();
+        let waits = |p: &&mut Packet| p.is_stored() && !(looks && p.is_rare());
+        for packet in self.packets.values_mut().filter(waits) {
             packet.next_at = now;
             // This cuts the last wait short, so that attempt does not count.
             packet.attempts = packet.attempts.min(HOPELESS_ATTEMPTS).saturating_sub(1);
@@ -682,7 +694,7 @@ impl Relays {
     pub(crate) fn next_wake(&self) -> Option<u64> {
         let open = || self.relays.values().filter(|relay| relay.is_open());
         let connected = self.is_connected();
-        let ends = |p: &&Packet| connected || p.attempts > 0;
+        let ends = |p: &&Packet| connected || p.attempts > 0 && !p.is_older();
         let packets = self.packets.values().filter(ends);
         let unanswered = open().flat_map(|relay| relay.unanswered.values());
         let questions = open().flat_map(|relay| {
@@ -776,7 +788,12 @@ impl Relays {
             packet.next_at = now + wait;
             packet.course = Course::Repeat(rest);
         } else {
-            packet.next_at = now + wait_ms(packet.attempts);
+            let wait = if packet.is_rare() {
+                HOUR
+            } else {
+                wait_ms(packet.attempts)
+            };
+            packet.next_at = now + wait;
             packet.attempts += 1;
         }
         let packet = packet.clone();

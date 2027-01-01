@@ -326,8 +326,6 @@ enum Then {
     Profile,
     /// The ids of messages that are gone.
     Deleted,
-    /// Some older messages are done for a new member. What is left for them.
-    Older,
     Room(Box<groups::After>),
 }
 
@@ -660,7 +658,6 @@ impl Core {
                     Then::Open(chat) => self.open_again(chat, &rows[0], out),
                     Then::Profile => self.profile_saved(&rows[0]),
                     Then::Deleted => self.messages_gone(&rows[0]),
-                    Then::Older => self.older_waits(&rows[1]),
                     _ => {}
                 }
                 if let Some(next) = next {
@@ -713,7 +710,7 @@ impl Core {
         batch.extend(people::stored());
         batch.push(room::stored());
         batch.extend(self.relays.stored());
-        batch.push(history::waiting(None));
+        batch.push(history::waiting());
         batch.extend(deletes::forget_outside(out.clock.now_ms()));
         self.submit(batch, After::Start, out);
     }

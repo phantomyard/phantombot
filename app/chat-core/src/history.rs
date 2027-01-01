@@ -8,8 +8,8 @@ use crate::groups::{text, AHEAD_MS};
 use crate::messages::{tag, views, Message, State};
 use crate::relays::Packet;
 use crate::room::{key, Room};
-use crate::store::{Answer, Row, Statement, Value};
-use crate::{After, Core, Outside, Then, Write};
+use crate::store::{Answer, Row, Statement};
+use crate::{After, Core, Outside, Write};
 
 const MOST: usize = 400;
 const MOST_TEXT: usize = 32 * 1024;
@@ -44,13 +44,11 @@ pub(crate) fn newest(rows: &[Row]) -> Vec<String> {
     ids.collect()
 }
 
-/// Who in this group, or in any, has to get something now: the chat, the person, and the
-/// date for it.
-pub(crate) fn waiting(chat: Option<&str>) -> Statement {
+/// Who has to get something now: the chat, the person, and the date for it.
+pub(crate) fn waiting() -> Statement {
     Statement::new(
-        "SELECT chat, reader, max(at) FROM older_ready WHERE ?1 IS NULL OR chat = ?1
-         GROUP BY chat, reader",
-        [chat.map_or(Value::Null, Value::from)],
+        "SELECT chat, reader, max(at) FROM older_ready GROUP BY chat, reader",
+        [],
     )
 }
 
@@ -145,14 +143,11 @@ impl Core {
         self.relays.give_older(number, event, ids, self.now, out);
     }
 
-    /// Nobody has to send the messages in this packet any more. Looks what is left.
+    /// Nobody has to send the messages in this packet any more.
     pub(crate) fn older_done(&mut self, packet: &Packet, out: &mut Outside) {
-        let mut batch = vec![packet.remove(), waiting(tag(&packet.event, "group"))];
-        batch.extend(views(&[], ""));
+        let batch = [packet.remove()].into_iter().chain(views(&[], ""));
         let name = format!("{} {}", packet.event.id, packet.reader);
-        let mut write = Write::new(name, batch);
-        write.then = Then::Older;
-        self.keep(write, out);
+        self.keep(Write::new(name, batch.collect()), out);
     }
 }
 

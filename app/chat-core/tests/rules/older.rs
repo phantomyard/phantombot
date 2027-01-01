@@ -2,7 +2,7 @@
 //! before it goes out (GRP-043, DEL-065). Anna is the admin, and Ben was it before her.
 use nostr::Event;
 use phantomyard_chat_core::store::Row;
-use phantomyard_chat_core::{Command, State};
+use phantomyard_chat_core::{Command, Input, State};
 use phantomyard_chat_protocol::crypto::unwrap_nip17;
 use serde_json::{json, Value};
 
@@ -425,6 +425,7 @@ fn grp_043_del_080_it_says_what_is_there_when_it_goes_out() {
             let mut sent = it.sent_since(line, "dora");
             sent.dedup();
             assert_eq!(sent, expected, "{name} {restarts}");
+            assert_eq!(it.rows(), [""; 0], "{name} {restarts}");
             it.is_done();
         }
     }
@@ -556,8 +557,6 @@ fn grp_043_msg_020_several_envelopes_lose_nothing() {
             let mut got = it.got("dora");
             got.dedup();
             assert!(got == expected, "{fails} {stop}");
-            it.world.wait(LONG);
-            it.restart_if(true);
             assert_eq!(it.count("SELECT id FROM outgoing"), 0);
             assert_eq!(it.rows(), [""; 0]);
         }
@@ -582,7 +581,8 @@ fn grp_043_msg_020_a_late_yes_is_for_what_was_in_it() {
         it.refuses();
         it.shows(0);
         it.world.wait(60_000);
-        it.connects();
+        it.world.relays[0].refuses = false;
+        it.world.wait(LONG);
         let mut got = it.got("dora");
         got.dedup();
         assert_eq!(got, ["after 0", "before 0", "hidden 0"], "{yes_ms}");
@@ -609,40 +609,43 @@ fn grp_043_del_065_what_goes_for_good_does_not_wait() {
 /// The relay has it, the store cannot note that, and Dora goes and comes back meanwhile.
 #[test]
 fn grp_043_045_a_late_note_takes_nothing_from_who_is_added_again() {
-    let mut it = harbour(1);
-    it.world.store_is_stuck(it.anna, true);
-    it.adds(0, &["dora"]);
-    let mut noted = false;
-    for _ in 0..50 {
-        if !it.world.is_storing(it.anna) {
-            it.world.wait(100);
-            continue;
-        }
-        if it.got("dora").is_empty() || noted {
-            it.world.step_store(it.anna);
-        } else {
-            // All that waits for the store is about what the relay has now.
-            while it.world.is_storing(it.anna) {
-                it.world.fail_store(it.anna);
+    for restarts in [false, true] {
+        let mut it = harbour(1);
+        it.world.store_is_stuck(it.anna, true);
+        it.adds(0, &["dora"]);
+        let mut noted = false;
+        for _ in 0..50 {
+            if !it.world.is_storing(it.anna) {
+                it.world.wait(100);
+                continue;
             }
-            noted = true;
-            break;
+            if it.got("dora").is_empty() || noted {
+                it.world.step_store(it.anna);
+            } else {
+                // All that waits for the store is about what the relay has now.
+                while it.world.is_storing(it.anna) {
+                    it.world.fail_store(it.anna);
+                }
+                noted = true;
+                break;
+            }
+            it.world.settle();
         }
-        it.world.settle();
+        assert!(noted);
+        it.world.store_is_stuck(it.anna, false);
+        it.world.relays[0].refuses = true;
+        let (group, member) = (it.groups[0].clone(), id("dora"));
+        it.command(Command::RemoveMember { group, member });
+        it.adds(0, &["dora"]);
+        it.world.wait(20_000);
+        assert_eq!(it.rows().len(), 3);
+        it.restart_if(restarts);
+        it.connects();
+        let twice = [
+            "after 0", "after 0", "before 0", "before 0", "hidden 0", "hidden 0",
+        ];
+        assert_eq!(it.got("dora"), twice);
     }
-    assert!(noted);
-    it.world.store_is_stuck(it.anna, false);
-    it.world.relays[0].refuses = true;
-    let (group, member) = (it.groups[0].clone(), id("dora"));
-    it.command(Command::RemoveMember { group, member });
-    it.adds(0, &["dora"]);
-    it.world.wait(20_000);
-    it.restart_if(true);
-    it.connects();
-    let twice = [
-        "after 0", "after 0", "before 0", "before 0", "hidden 0", "hidden 0",
-    ];
-    assert_eq!(it.got("dora"), twice);
 }
 
 #[test]
@@ -784,11 +787,12 @@ fn grp_043_045_what_is_too_large_and_who_is_added_again() {
 }
 
 /// Anna writes something that no relay takes, and adds Dora. It has failed when the older
-/// ones go: nobody has it, so Dora does not get it either, until it is sent.
+/// ones go: nobody has it, so Dora does not get it either, until somebody has it. Then it
+/// goes by itself.
 #[test]
-fn grp_043_msg_020_a_failed_message_goes_when_it_is_sent() {
+fn grp_043_msg_020_a_failed_message_goes_when_somebody_has_it() {
     for restarts in [false, true] {
-        for end in ["try again", "a tick", "deleted"] {
+        for end in ["try again", "ticks", "a tick, and Ben goes", "deleted"] {
             let mut it = harbour(1);
             it.refuses();
             let chat = it.groups[0].clone();
@@ -805,16 +809,22 @@ fn grp_043_msg_020_a_failed_message_goes_when_it_is_sent() {
             assert_eq!(it.got("dora"), ["after 0", "before 0", "hidden 0"]);
             assert_eq!(it.rows(), std::slice::from_ref(&mine));
             it.reads_no_more();
+            let tags: [&[&str]; 2] = [&["e", &mine], &["receipt-type", "delivery"]];
+            let tick = |who| by_hand(who, "anna", "", &tags, it.world.now());
+            let (bens, carls) = (tick("ben"), tick("carl"));
             match end {
                 "try again" => it.command(Command::Retry { id: mine }),
-                "a tick" => {
-                    let tags: [&[&str]; 2] = [&["e", &mine], &["receipt-type", "delivery"]];
-                    for who in ["ben", "carl"] {
-                        it.hears(by_hand(who, "anna", "", &tags, it.world.now()));
-                    }
-                    it.restart_if(true);
+                "ticks" => {
+                    it.hears(carls);
+                    assert_eq!(it.rows().len(), 1);
+                    it.hears(bens);
                 }
-                _ => it.deletes(vec![mine]),
+                "deleted" => it.deletes(vec![mine]),
+                _ => {
+                    it.hears(carls);
+                    let (group, member) = (chat, id("ben"));
+                    it.command(Command::RemoveMember { group, member });
+                }
             }
             it.world.wait(LONG);
             let mut expected = ["after 0", "before 0", "hidden 0"].to_vec();
@@ -827,27 +837,130 @@ fn grp_043_msg_020_a_failed_message_goes_when_it_is_sent() {
     }
 }
 
-/// The app gives up after a day, and not for good.
+/// Nobody has it, and then nobody is left who could confirm it. It has still failed.
 #[test]
-fn grp_043_msg_020_what_no_relay_took_for_a_day_goes_later() {
-    for starts in [false, true] {
+fn grp_009_msg_020_what_nobody_has_stays_failed_when_they_go() {
+    for who in [["ben", "carl"], ["carl", "ben"]] {
+        let mut it = harbour(1);
+        it.refuses();
+        let chat = it.groups[0].clone();
+        it.world.write(it.anna, &chat, "mine");
+        it.world.wait(26 * 3_600_000);
+        for who in who {
+            let (group, member) = (chat.clone(), id(who));
+            it.command(Command::RemoveMember { group, member });
+        }
+        let state = it.world.sql(
+            it.anna,
+            "SELECT state FROM message WHERE text = 'mine'",
+            &[],
+        );
+        assert_eq!(state[0].integer(0), Ok(State::Failed as i64));
+    }
+}
+
+/// The app gave up on one reader, and a relay takes it for another one after that.
+#[test]
+fn grp_043_msg_020_a_late_yes_brings_a_failed_message_to_a_new_member() {
+    let mut it = harbour(1);
+    let (group, member) = (it.groups[0].clone(), id("ben"));
+    it.command(Command::RemoveMember { group, member });
+    it.refuses();
+    let chat = it.groups[0].clone();
+    it.world.write(it.anna, &chat, "mine");
+    it.world.settle();
+    it.adds(0, &["dora"]);
+    // As it is when the app gives up on a reader.
+    it.count("UPDATE message SET state = -1 WHERE text = 'mine' AND state = 0 RETURNING 1");
+    it.world.relays[0].refuses = false;
+    it.world.relays[0].refuses_for = Some("carl".into());
+    it.world.wait(LONG);
+    assert_eq!(it.got("dora"), ["after 0", "before 0", "hidden 0"]);
+    assert_eq!(it.rows().len(), 1);
+    it.world.relays[0].refuses_for = None;
+    it.world.wait(LONG);
+    assert_eq!(it.got("dora"), ["after 0", "before 0", "hidden 0", "mine"]);
+    assert_eq!(it.rows(), [""; 0]);
+}
+
+/// Ben sent on a message of Carl. Later Anna hears that he had handed over before that, and
+/// was admin again only after it. Then Carl's own copy comes, which counts.
+#[test]
+fn grp_043_044_the_own_copy_of_what_is_out_of_sight_goes_to_a_new_member() {
+    for restarts in [false, true] {
+        let mut it = harbour(1);
+        let (group, start) = (it.groups[0].clone(), it.start);
+        let hands_over = |from, to, at| {
+            let proof = handed(from, to, &group, start + at);
+            control(from, "anna", &group, proof, start + at)
+        };
+        it.hears(hands_over("ben", "carl", 5_000));
+        it.hears(hands_over("carl", "ben", 6_000));
+        let own = it.carls(0, "own", 2_500);
+        let items = [(&*rumor(&own), "carl", start + 2_500, "false")];
+        it.hears(it.news(0, history("anna", &items), 4_000));
+        it.refuses();
+        it.adds(0, &["dora"]);
+        assert_eq!(it.rows().len(), 4);
+        it.hears(hands_over("ben", "carl", 3_000));
+        assert_eq!(it.count("SELECT 1 FROM outside"), 1);
+        it.connects();
+        assert_eq!(it.got("dora"), ["after 0", "before 0", "hidden 0"]);
+        assert_eq!(it.rows(), [rumor(&own)]);
+        it.restart_if(restarts);
+        it.hears(own);
+        it.world.wait(LONG);
+        assert_eq!(it.got("dora"), ["after 0", "before 0", "hidden 0", "own 0"]);
+        assert_eq!(it.rows(), [""; 0]);
+    }
+}
+
+/// After a day without a relay that takes it: once an hour, and at once if one connects.
+#[test]
+fn grp_043_msg_020_what_no_relay_took_for_a_day_still_goes() {
+    for connects in [false, true] {
         let mut it = harbour(1);
         it.refuses();
         it.adds(0, &["dora"]);
         it.world.wait(26 * 3_600_000);
-        assert_eq!(it.rows().len(), 3);
-        it.connects();
-        assert!(it.got("dora").is_empty());
-        if starts {
-            it.restart_if(true);
+        let line = it.world.log.len();
+        it.world.wait(5 * 3_600_000);
+        assert_eq!(it.sent_since(line, "dora").len(), 3 * 5);
+        if connects {
+            it.world.relay_goes_away(0);
+            it.world.relays[0].refuses = false;
+            it.world.relay_comes_back(0);
+            it.world.wait(1_000);
         } else {
-            let (chat, name) = (it.groups[0].clone(), "Port".into());
-            it.command(Command::Rename { chat, name });
+            it.world.relays[0].refuses = false;
+            it.world.wait(3_600_000);
         }
-        it.world.wait(LONG);
         assert_eq!(it.got("dora"), ["after 0", "before 0", "hidden 0"]);
         assert_eq!(it.rows(), [""; 0]);
     }
+}
+
+/// In the background it neither stays connected for that nor sends it with each look. It
+/// goes when the person comes back to the app.
+#[test]
+fn grp_043_rel_028_what_no_relay_takes_costs_little_in_the_background() {
+    let mut it = harbour(1);
+    it.refuses();
+    it.adds(0, &["dora"]);
+    // The invitation is given up after a day. Until then it stays connected for that.
+    it.world.wait(26 * 3_600_000);
+    it.world.give(it.anna, Input::Visible(false));
+    it.world.wait(600_000);
+    assert!(!it.world.is_connected(it.anna, 0));
+    let line = it.world.log.len();
+    it.world.wait(5 * 3_600_000);
+    let sent = it.sent_since(line, "dora").len() / 3;
+    assert!(sent <= 5, "{sent}");
+    it.world.relays[0].refuses = false;
+    it.world.give(it.anna, Input::Visible(true));
+    it.world.wait(1_000);
+    assert_eq!(it.got("dora"), ["after 0", "before 0", "hidden 0"]);
+    assert_eq!(it.rows(), [""; 0]);
 }
 
 /// Anna keeps 400 messages from before her time. One that has to go for newer ones does not
@@ -875,7 +988,8 @@ fn grp_043_044_what_the_limit_takes_does_not_wait() {
     let gone = "SELECT 1 FROM message WHERE id = printf('%064d', 0)";
     assert_eq!(it.count(gone), 0);
     it.connects();
-    it.restart_if(true);
     assert_eq!(it.got("dora"), ["after 0", "before 0", "hidden 0"]);
+    // Nothing is left that could go. At the next start the row goes too.
+    it.restart_if(true);
     assert_eq!(it.rows(), [""; 0]);
 }
