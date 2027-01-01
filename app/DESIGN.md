@@ -247,7 +247,7 @@ What you press around an icon is 40, 44 on touch. The text is `field` in `text`;
   From left to right, all inside the block: the bar of 3 in `accent-text`, over the full height; 8; `reply` or `pencil` 20 in `accent-text`; 8; one line in `second-line`;
   8; `x` 20 in `control`, in a place of 40 by 40, 44 by 44 on touch, against the right edge.
   The line is the name at 600 in `accent-text`, 4, then the words in `text`, ending in "…". Changing: "Change message" stands in the place of the name.
-  With a block the box is 102 high on a computer and 98 on a phone.
+  With a block the box is 8 + the block + the row with the text: 102 on a computer, 106 on a computer with touch, 98 on a phone.
 - **Chosen files** (FIL-001): a list inside the box, one row for each file, in the order they will go. From top to bottom: the answer block, the files, the row with the text; 8 between the block and the files.
   They never share a row, so an answer and five files can stand there together.
   - A row is 48 high, 8 from the edges of the box, with no edge of its own. From left to right: a place of 40, corners `row`; 8; two lines; `x` 20 in `control`, in a place of 40, 44 on touch.
