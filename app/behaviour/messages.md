@@ -341,9 +341,9 @@ Sending or receiving puts the chat on top, below pinned chats. An older message 
 ## Edit, reply and forward
 
 ### MSG-100 You can change your own text
-Within 48 hours, everyone in the chat sees the new text, marked as edited, at the same place. Only the author can do it. An edit works offline as well and is sent later. If two edits come in the wrong order, the newest wins. An edit that arrives before its message is kept and used when the message comes.
+Within 48 hours, everyone in the chat sees the new text, marked as edited, at the same place. Only the author can do it. An edit works offline as well and is sent later. If two edits come in the wrong order, the newest wins. An edit that arrives before its message is kept and used when the message comes. An edit changes a message only in the chat in which the edit was sent.
 - Bug: none reported.
-- Test: edit a text in a direct chat and in a group, online and offline, and swap the order of two edits. All devices end with the newest text. An edit from someone else is ignored.
+- Test: edit a text in a direct chat and in a group, online and offline, and swap the order of two edits. All devices end with the newest text. An edit from someone else is ignored, and so is one that names a message in another chat, whichever of the two comes first.
 - Old app: an edit of a direct message changes only the copy on that device. It does not reach the other person or your other devices, an edit made offline is never sent, and an older edit can replace a newer one.
 - Sources: Cd61c9fe, Cb931de4, C840dd45, F:fcfcdec0, R:virtual-mtproto-middleware-rules-11, R:virtual-mtproto-middleware-rules-12, T:phantomchat/edit-message, T:e2e/e2e-p2p-edit
 

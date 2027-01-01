@@ -20,14 +20,26 @@ CREATE TABLE contact (
 -- Groups and tasks. The entry says which of the two, and nothing else does.
 CREATE TABLE group_chat (
   id TEXT PRIMARY KEY,
-  entry TEXT NOT NULL -- a deleted or left group stays, as a deleted entry
+  entry TEXT NOT NULL, -- a deleted or left group stays, as a deleted entry
+  facts TEXT NOT NULL DEFAULT '{}', -- the changes the entry is made from
+  -- Made from them too: who was not in it, and who was admin, each with when.
+  absent TEXT NOT NULL DEFAULT '[]',
+  admins TEXT NOT NULL DEFAULT '[]'
+) STRICT;
+
+-- What people say about themselves, contacts or only members of a group.
+CREATE TABLE profile (
+  id TEXT PRIMARY KEY,
+  at INTEGER NOT NULL, -- seconds, the date of the event
+  name TEXT NOT NULL,
+  phantom INTEGER NOT NULL
 ) STRICT;
 
 -- A chat that is in the list. The id is the contact's key or the group's id.
 -- NULL is "never set", 0 is "switched off on purpose".
 CREATE TABLE chat (
   id TEXT PRIMARY KEY,
-  muted_at INTEGER,
+  muted_until INTEGER,
   -- For a direct chat only: a group has these two in its entry.
   pinned_at INTEGER,
   unread_mark_at INTEGER,
@@ -49,25 +61,146 @@ CREATE TABLE message (
   edited_at INTEGER,
   -- NULL from others. -1 failed, 0 sending, 1 sent, 2 delivered, 3 read.
   state INTEGER,
-  unread INTEGER NOT NULL DEFAULT 0
+  unread INTEGER NOT NULL DEFAULT 0,
+  -- Of an older message for a new member: who sent it on, and when. It counts if they
+  -- were admin then (GRP-044).
+  given_by TEXT,
+  given_at INTEGER
 ) STRICT;
 CREATE INDEX message_order ON message (chat, written_at, id);
 CREATE INDEX message_unread ON message (chat, position) WHERE unread = 1;
 CREATE INDEX message_sending ON message (id) WHERE state = 0;
 CREATE INDEX message_answer ON message (reply_to) WHERE reply_to IS NOT NULL;
+CREATE INDEX message_given ON message (chat) WHERE given_by IS NOT NULL;
 
--- Ticks and edits of a message that is not here yet. One row for each sender,
--- because only the message itself will say whose tick or edit counts.
+-- Nothing is stored for a chat that is not there or was deleted, also when that was
+-- a moment ago or the write is one that failed before (MSG-046, DEL-005, DEL-020).
+CREATE VIEW live (id) AS
+  SELECT id FROM contact WHERE json_extract(entry, '$.deleted') IS NOT 1
+  UNION ALL SELECT id FROM group_chat WHERE json_extract(entry, '$.deleted') IS NOT 1;
+CREATE TRIGGER message_known BEFORE INSERT ON message
+WHEN NOT EXISTS (SELECT 1 FROM live WHERE id = new.chat) BEGIN SELECT RAISE(IGNORE); END;
+
+-- Who is in a live group, and everyone we know: those and the live contacts.
+CREATE VIEW member (chat, id) AS
+  SELECT group_chat.id, value FROM group_chat, json_each(entry, '$.data.members')
+  WHERE json_extract(entry, '$.deleted') IS NOT 1;
+CREATE VIEW known (id) AS SELECT id FROM live UNION ALL SELECT id FROM member;
+CREATE TRIGGER profile_known BEFORE INSERT ON profile
+WHEN NOT EXISTS (SELECT 1 FROM known WHERE id = new.id) BEGIN SELECT RAISE(IGNORE); END;
+-- Every change of a contact or a group is written as a whole new row.
+CREATE TRIGGER contact_written AFTER INSERT ON contact BEGIN
+  DELETE FROM profile WHERE id = new.id AND NOT EXISTS (SELECT 1 FROM known WHERE id = new.id);
+  DELETE FROM outside WHERE new.id IN (sender, given_by) AND new.entry ->> '$.deleted';
+END;
+CREATE TRIGGER group_written AFTER INSERT ON group_chat BEGIN
+  DELETE FROM profile WHERE id NOT IN (SELECT id FROM known);
+  DELETE FROM early WHERE what = 'tick' AND sender NOT IN (SELECT id FROM known);
+  DELETE FROM older WHERE chat = new.id AND reader NOT IN (SELECT id FROM member WHERE chat = new.id);
+END;
+
+-- When somebody was not in a group: from `since` until just before `until`.
+CREATE VIEW away (chat, who, since, until) AS
+  SELECT group_chat.id, value ->> 0, value ->> 1, value ->> 2 FROM group_chat, json_each(absent);
+-- And when somebody was admin.
+CREATE VIEW reign (chat, who, since, until) AS
+  SELECT group_chat.id, value ->> 0, value ->> 1, value ->> 2 FROM group_chat, json_each(admins);
+-- What was written by somebody who was away then, or sent on by somebody who was not
+-- admin, or so it seems now: an older change to the group may still come, and then it goes
+-- back to `message`. Nothing of it is shown, counted or found.
+CREATE TABLE outside (
+  id TEXT PRIMARY KEY,
+  chat TEXT NOT NULL,
+  sender TEXT NOT NULL,
+  written_at INTEGER NOT NULL,
+  position INTEGER NOT NULL,
+  text TEXT NOT NULL,
+  folded TEXT,
+  file TEXT,
+  reply_to TEXT,
+  edited_at INTEGER,
+  state INTEGER,
+  unread INTEGER NOT NULL,
+  given_by TEXT,
+  given_at INTEGER,
+  kept_since INTEGER -- set at the next start of the app
+) STRICT;
+CREATE INDEX outside_chat ON outside (chat);
+CREATE TRIGGER message_outside BEFORE INSERT ON message
+WHEN EXISTS (SELECT 1 FROM away WHERE chat = new.chat AND who = new.sender
+    AND new.written_at >= since AND new.written_at < until)
+  OR new.given_by IS NOT NULL AND NOT EXISTS (SELECT 1 FROM reign WHERE chat = new.chat
+    AND who = new.given_by AND new.given_at >= since AND new.given_at < until)
+BEGIN
+  INSERT INTO outside (id, chat, sender, written_at, position, text, folded, file,
+    reply_to, edited_at, state, unread, given_by, given_at)
+  VALUES (new.id, new.chat, new.sender, new.written_at, new.position, new.text, new.folded,
+    new.file, new.reply_to, new.edited_at, new.state, new.unread, new.given_by, new.given_at) ON CONFLICT DO NOTHING;
+  SELECT RAISE(IGNORE);
+END;
+CREATE TRIGGER outside_known BEFORE INSERT ON outside
+WHEN EXISTS (SELECT 1 FROM contact WHERE id IN (new.sender, new.given_by) AND entry ->> '$.deleted')
+BEGIN SELECT RAISE(IGNORE); END;
+-- What comes from the writer takes the place of what somebody else sent in their name,
+-- wherever that is. Ticks and edits are still in `early` for it. It has to run before
+-- `message_outside`, and does because it stands below it.
+CREATE TRIGGER message_first_hand BEFORE INSERT ON message WHEN new.given_by IS NULL BEGIN
+  DELETE FROM message WHERE id = new.id AND given_by IS NOT NULL;
+  -- What waits about it goes on with the own copy, so this is not for good.
+  UPDATE outside SET given_by = '' WHERE id = new.id AND given_by IS NOT NULL;
+  DELETE FROM outside WHERE id = new.id AND given_by = '';
+END;
+-- The id of what was sent on is only what the sender says, and may be that of a message in
+-- another chat. So it takes the place of none. This too has to run before `message_outside`.
+CREATE TRIGGER message_given BEFORE INSERT ON message WHEN new.given_by IS NOT NULL
+  AND (EXISTS (SELECT 1 FROM message WHERE id = new.id)
+    OR EXISTS (SELECT 1 FROM outside WHERE id = new.id AND chat != new.chat))
+BEGIN SELECT RAISE(IGNORE); END;
+
+-- The members who have to confirm an own message in a group. When all have, the
+-- message is delivered and the rows go.
+CREATE TABLE unconfirmed (
+  message TEXT NOT NULL,
+  reader TEXT NOT NULL,
+  has INTEGER NOT NULL,
+  PRIMARY KEY (message, reader)
+) STRICT, WITHOUT ROWID;
+CREATE INDEX unconfirmed_reader ON unconfirmed (reader);
+CREATE TRIGGER unconfirmed_member BEFORE INSERT ON unconfirmed
+WHEN NOT EXISTS (SELECT 1 FROM message JOIN member USING (chat)
+    WHERE message.id = new.message AND member.id = new.reader)
+BEGIN SELECT RAISE(IGNORE); END;
+
+-- Ticks, edits and deletes of a message that is not here yet, or only as somebody else
+-- sent it on: then an edit is carried out, and stays for the writer's own copy. One row
+-- for each sender, because only the message itself will say whose tick or edit counts. A
+-- delete stays: it keeps the message out.
 CREATE TABLE early (
   message TEXT NOT NULL,
-  what TEXT NOT NULL CHECK (what IN ('tick', 'edit')),
+  what TEXT NOT NULL CHECK (what IN ('tick', 'edit', 'delete')),
   sender TEXT NOT NULL,
-  chat TEXT NOT NULL,
-  rank INTEGER NOT NULL, -- the highest wins: the state, or the time of the edit
+  chat TEXT NOT NULL, -- where it was sent: an edit or delete counts only there
+  -- The highest wins: the state, or the time of the edit. Of a delete: 1 if it counts
+  -- whoever wrote the message, and in a group its time, for it counts also if they were
+  -- admin then.
+  rank INTEGER NOT NULL,
   text TEXT,
   folded TEXT,
-  PRIMARY KEY (message, what, sender)
+  PRIMARY KEY (message, chat, what, sender)
 ) STRICT, WITHOUT ROWID;
+
+CREATE TRIGGER message_edited AFTER INSERT ON message BEGIN
+  UPDATE message SET text = early.text, folded = early.folded, edited_at = rank FROM early
+  WHERE message.id = new.id AND early.message = new.id AND what = 'edit'
+    AND early.chat = new.chat AND early.sender = new.sender AND rank <= written_at + 172800000
+    AND (edited_at IS NULL OR edited_at < rank);
+  DELETE FROM early WHERE message = new.id AND what = 'edit' AND new.given_by IS NULL;
+END;
+
+CREATE INDEX early_delete ON early (chat) WHERE what = 'delete';
+CREATE VIEW deleted_by_admin (message, chat, at) AS
+  SELECT message, early.chat, rank FROM early JOIN reign ON reign.chat = early.chat
+    AND who = sender AND rank >= since AND rank < until WHERE what = 'delete';
 
 -- May be here before its message. One that was taken back stays, so that an older
 -- copy does not bring it back.
@@ -78,25 +211,39 @@ CREATE TABLE reaction (
   chat TEXT NOT NULL, -- where it was made; it counts only if the message is there too
   at INTEGER NOT NULL,
   removed INTEGER NOT NULL,
-  PRIMARY KEY (message, sender, emoji)
+  PRIMARY KEY (message, chat, sender, emoji)
 ) STRICT, WITHOUT ROWID;
+
+CREATE TRIGGER reaction_known BEFORE INSERT ON reaction
+WHEN NOT EXISTS (SELECT 1 FROM live WHERE id = new.chat) BEGIN SELECT RAISE(IGNORE); END;
+-- A tick may be from a member of a group who is no contact.
+CREATE TRIGGER early_known BEFORE INSERT ON early
+WHEN NOT EXISTS (SELECT 1 FROM live WHERE id = new.chat)
+  AND NOT (new.what = 'tick' AND EXISTS (SELECT 1 FROM known WHERE id = new.chat))
+BEGIN SELECT RAISE(IGNORE); END;
 
 -- Kept for ever. Deleting a chat adds the chat and each of its messages.
 CREATE TABLE deleted (
   what TEXT NOT NULL CHECK (what IN ('chat', 'message')),
   id TEXT NOT NULL,
+  chat TEXT NOT NULL DEFAULT '', -- of a message: in another chat this says nothing
   at INTEGER NOT NULL,
-  PRIMARY KEY (what, id)
+  PRIMARY KEY (what, id, chat)
 ) STRICT, WITHOUT ROWID;
 -- Whoever deletes does not have to think of these.
 CREATE TRIGGER deleted_chat AFTER INSERT ON deleted WHEN new.what = 'chat' BEGIN
   DELETE FROM early WHERE chat = new.id;
   DELETE FROM reaction WHERE chat = new.id;
+  DELETE FROM outside WHERE chat = new.id;
 END;
 CREATE TRIGGER deleted_message AFTER INSERT ON deleted WHEN new.what = 'message' BEGIN
-  DELETE FROM early WHERE message = new.id;
-  DELETE FROM reaction WHERE message = new.id;
+  DELETE FROM message WHERE id = new.id;
+  DELETE FROM early WHERE message = new.id AND (what = 'tick' OR chat = new.chat);
+  DELETE FROM reaction WHERE message = new.id AND chat = new.chat;
+  DELETE FROM older WHERE message = new.id AND chat = new.chat;
+  DELETE FROM unconfirmed WHERE message = new.id;
   DELETE FROM outgoing WHERE about = new.id;
+  DELETE FROM outside WHERE id = new.id;
 END;
 
 -- Apart from the chat, because it can arrive before the chat does. `chat` is the
@@ -122,9 +269,35 @@ CREATE TABLE outgoing (
   id TEXT NOT NULL,
   reader TEXT NOT NULL,
   event TEXT NOT NULL,
-  about TEXT NOT NULL, -- the message it is, changes or confirms
+  about TEXT NOT NULL, -- the message it is, changes or confirms, or nothing
   UNIQUE (id, reader)
 ) STRICT;
+CREATE INDEX outgoing_about ON outgoing (about);
+-- While a message is in `outside`, what waits about it stays here and is not sent. When
+-- it goes from there for good, and not back to `message`, that goes too.
+CREATE TRIGGER outside_gone AFTER DELETE ON outside
+WHEN old.given_by IS NOT '' AND NOT EXISTS (SELECT 1 FROM message WHERE id = old.id) BEGIN
+  DELETE FROM outgoing WHERE about = old.id;
+  DELETE FROM older WHERE message = old.id AND chat = old.chat;
+  DELETE FROM unconfirmed WHERE message = old.id;
+END;
+
+-- The older messages that a new member still has to get from us (GRP-043). Never the text:
+-- that is read from `message` when it goes out. So what was deleted or is out of sight by
+-- then does not go, and what comes back does.
+CREATE TABLE older (
+  chat TEXT NOT NULL,
+  reader TEXT NOT NULL,
+  message TEXT NOT NULL,
+  at INTEGER NOT NULL, -- when they were added: the date of what is sent
+  PRIMARY KEY (chat, reader, message)
+) STRICT, WITHOUT ROWID;
+CREATE INDEX older_message ON older (message);
+-- Those that can go now. An own message that failed goes when it is sent: nobody has it.
+CREATE VIEW older_ready (chat, reader, at, id, sender, text, written_at, reply_to) AS
+  SELECT older.chat, reader, at, m.id, sender, text, written_at, reply_to
+  FROM older JOIN message AS m ON m.id = older.message AND m.chat = older.chat
+  WHERE state IS NULL OR state >= 0;
 
 -- Envelopes that need no second look.
 CREATE TABLE handled (event TEXT PRIMARY KEY) STRICT, WITHOUT ROWID;
@@ -136,10 +309,14 @@ CREATE TABLE unread (
   number INTEGER PRIMARY KEY,
   id TEXT NOT NULL UNIQUE,
   spare INTEGER NOT NULL,
+  chat TEXT, -- that it waits for, if it could be opened
+  control_by TEXT, -- who sent it, if it changes a group
   bytes INTEGER NOT NULL AS (length(CAST(event AS BLOB))) STORED,
   event TEXT NOT NULL
 ) STRICT;
 CREATE INDEX unread_size ON unread (spare, number, bytes);
+CREATE INDEX unread_chat ON unread (chat, number);
+CREATE INDEX unread_control ON unread (control_by) WHERE control_by IS NOT NULL;
 CREATE TRIGGER was_read AFTER INSERT ON handled BEGIN
   DELETE FROM unread WHERE id = new.event;
 END;

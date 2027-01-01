@@ -205,6 +205,15 @@ impl App {
         }
     }
 
+    fn knows(&self, other: u8) {
+        self.running.tell(Input::Command(Command::AddContact {
+            address: keys(other).public_key().to_hex(),
+            name: String::new(),
+            role: None,
+            muted: false,
+        }));
+    }
+
     fn send(&self, to: u8, text: &str) {
         let chat = keys(to).public_key().to_hex();
         let text = text.into();
@@ -246,6 +255,8 @@ fn rel_042_two_people_talk_and_stopping_closes_everything() {
     let relays = [Does::Work, Does::Work].map(|does| relay(does, kept.clone()));
     let all = relays.each_ref();
     let [anna, ben] = [1, 2].map(|number| app(number, &all, NO_LIST));
+    anna.knows(2);
+    ben.knows(1);
     anna.send(2, "Hello");
     ben.until(|change| is_text(change, "Hello"));
     anna.until(is_sent);
@@ -283,6 +294,7 @@ fn rel_011_a_relay_that_sends_too_much_is_closed_and_does_not_stop_the_others() 
     let private = keys(3).public_key().to_hex();
     assert!(!format!("{seen:?}").contains(&private[..8]));
     wait_until(|| *odd.connections.lock().unwrap() == 1);
+    anna.knows(4);
     anna.send(4, "Hello");
     anna.until(is_sent);
     // Rubbish is no reason to leave.

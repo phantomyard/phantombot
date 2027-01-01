@@ -51,6 +51,19 @@ pub struct Group {
     pub unknown: Map<String, Value>,
 }
 
+impl Group {
+    /// Once a task, always a task, whichever version wrote it (GRP-025).
+    pub(crate) fn is_task(&self) -> bool {
+        let number = self.unknown.get("peerId").and_then(Value::as_i64);
+        self.kind.as_deref() == Some("session")
+            || self
+                .unknown
+                .get("tags")
+                .is_some_and(|tags| tags[0] == "session")
+            || number.is_some_and(|number| number <= -12_000_000_000_000_000)
+    }
+}
+
 /// A folder, a chat in it, an order or the archive mark of one group.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct CatalogEntry {

@@ -206,21 +206,22 @@ A delete from anyone else is ignored. The admin's key is part of the group's id,
 - Sources: P184, P189, I182, I188, T:phantomchat/group-management
 
 ### DEL-063 A delete that arrives before its group waits
-Messages can arrive in the wrong order. A delete for an unknown group is kept in memory for up to 24 hours, writes nothing permanent, and counts only if the group then turns out to belong to that sender.
+Messages can arrive in the wrong order. A delete for an unknown group waits in the store with everything that cannot be read yet, so it is still there after a restart. It deletes nothing by itself, and counts only if the group then turns out to belong to that sender. The group may be in the list for a moment before the delete is applied.
 - Bug: acting at once let strangers delete; dropping it brought back groups that were really deleted.
 - Test: delete first, then create: from the admin the group does not appear; from someone else it does.
+- Old app: it waits in memory only, for up to 24 hours.
 - Sources: P184, P192, P191, I182, I190, T:phantomchat/group-management
 
 ### DEL-064 A flood of fake deletes cannot push out a real one
-The waiting list has a limit per sender and in total, and a repeat does not extend the 24 hours. Deletes that can never count are not kept at all.
+The waiting list has a limit per sender and in total. Deletes that can never count are not kept at all.
 - Bug: 512 fake deletes were enough to push out a real one.
 - Test: flood from one sender and from sixteen senders, with one real delete in between. The real one still counts.
 - Sources: P192, P194, I193
 
 ### DEL-065 Someone removed from a group is not put back by an old message
-A removal wins over any addition with the same or an earlier time, whatever order they arrive in. Only the admin can add or remove members. A newer addition works.
+A removal wins over any addition with the same or an earlier time, whatever order they arrive in. Only the admin can add or remove members. A newer addition works. What the person wrote before the removal stays, what they wrote after it goes. If they turn out to have been added again, what they wrote from then on is there, as read or unread as it was. What you deleted yourself stays deleted. For that, the app keeps what goes for 30 days, out of sight. This holds for your own messages too: what is out of sight is not sent, and if it turns out to count, it still goes out to whoever did not get it.
 - Bug: a late copy of an earlier member list put removed people back.
-- Test: remove, then deliver older additions, the same-second one and a full member list. Still removed. A newer addition works.
+- Test: remove, then deliver older additions, the same-second one and a full member list. Still removed. A newer addition works. A message that was read and goes at a late removal comes back as read, without a notification, when the newer addition arrives. Write while you are offline, hear that you were out of the group at that time, and start the app again: nothing goes out. Hear that you were in it after all: it goes out once.
 - Sources: P507, I505, T:phantomchat/group-membership-authz-resurrection
 
 ### DEL-066 The admin sees Delete, members see Leave
@@ -239,15 +240,15 @@ It leaves the open chat, the chat list preview and the store, and is still gone 
 - Sources: P544, Cdc00df2, T:phantomchat/delete-messages-p2p, T:e2e/e2e-deletion-and-extras, F:0ed3a22c, F:676d365a, Cb1b3c44
 
 ### DEL-081 "Also delete for" really deletes on the other side
-In a direct chat the box is shown for a phantom and for a person. For a phantom it is ticked beforehand, so that a pasted password also leaves its memory; for a person it is not. Ticked, the other side removes the message too. Cleared, only your copy goes.
+In a direct chat the box is shown for a phantom and for a person. For a phantom it is ticked beforehand, so that a pasted password also leaves its memory; for a person it is not. Ticked, the other side removes the message too. Cleared, only your copy goes. In a direct chat either side may delete any message on both sides, also one that the other wrote. Today's app allows the same.
 - Bug: the choice was lost on the way, and phantoms never got the box.
 - Test: delete with and without the tick, to a phantom and to a person, and check both stores.
 - Sources: P544, C529f1c5, T:phantomchat/delete-for-phantom, T:e2e/e2e-phantom-delete-and-secret
 
 ### DEL-082 In a group you can delete your own messages for everyone, the admin any message
-You choose between "for me" and "for everyone". "For everyone" is only offered for your own messages, and to the admin for every message. It is gone on all devices of all members, and like every delete it stays gone. Each app checks who asks: a delete by anyone else is ignored. A member who uses an old app keeps their copy.
+You choose between "for me" and "for everyone". "For everyone" is only offered for your own messages, and to the admin for every message. It is gone on all devices of all members, and like every delete it stays gone. Each app checks who asks: a delete by anyone else is ignored. The admin is who was it at the time of the delete, also when the hand-over is heard of later. A member who uses an old app keeps their copy.
 - Bug: none reported.
-- Test: with an admin and two members, one offline: delete your own message for everyone, and one for yourself only. The admin deletes a message of someone else. The offline member comes back and the relays send the messages again: they stay gone. A member who is not admin sends a false delete for the message of another: nothing happens. The same for someone who was removed from the group.
+- Test: with an admin and two members, one offline: delete your own message for everyone, and one for yourself only. The admin deletes a message of someone else. The offline member comes back and the relays send the messages again: they stay gone. A member who is not admin sends a false delete for the message of another: nothing happens. The same for someone who was removed from the group. Hand the group over, and deliver a delete by the earlier admin from before it and one by the new admin from after it, in every order: both work.
 - Old app: it can offer "Delete for all members", and then removes only your own copy.
 - Sources: P544
 

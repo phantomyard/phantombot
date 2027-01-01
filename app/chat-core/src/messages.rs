@@ -4,11 +4,13 @@ use nostr::PublicKey;
 use phantomyard_chat_protocol::crypto::{create_rumor, Rumor};
 use phantomyard_chat_protocol::group_control::rumor_instant;
 use phantomyard_chat_protocol::numbers::message_position;
-use serde_json::json;
+use serde_json::{json, Value as Json};
 
+use crate::records::{Entry, Group};
 use crate::relays::Packet;
+use crate::room::{is_old, UNNAMED};
 use crate::store::{Answer, Row, Statement, StoreError, Value};
-use crate::{receiving, sending, unread, Change, Core, Outside};
+use crate::{history, receiving, sending, unread, Change, Core, Outside};
 
 /// How far an own message got. It only moves forward.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -66,6 +68,29 @@ pub struct Chat {
     pub id: String,
     pub last: Option<Message>,
     pub unread: i64,
+    /// What gives it its place, below what is pinned: when the last message was written,
+    /// or the chat was made.
+    pub at: i64,
+    pub is_pinned: bool,
+    /// Marked as unread by the person.
+    pub is_marked: bool,
+    /// Muted until this time, if that is still to come.
+    pub muted_until: i64,
+    /// `None` for a direct chat.
+    pub group: Option<GroupInfo>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct GroupInfo {
+    /// `None` for a task without a name.
+    pub name: Option<String>,
+    pub is_task: bool,
+    pub admin: String,
+    /// All of them, by their keys.
+    pub members: Vec<String>,
+    pub is_archived: bool,
+    /// Made by an older app, and so only to read (GRP-084).
+    pub is_old: bool,
 }
 
 /// Which part of a chat's history. A place need not be that of a message.
@@ -103,7 +128,10 @@ macro_rules! columns {
          m.edited_at, m.reply_to, q.sender, q.written_at, q.text,
          (SELECT json_group_array(json_object('emoji', emoji, 'sender', sender)) FROM (
              SELECT emoji, sender FROM reaction
-             WHERE message = m.id AND chat = m.chat AND removed = 0 ORDER BY at, sender))"
+             WHERE message = m.id AND chat = m.chat AND removed = 0 AND NOT EXISTS (
+                 SELECT 1 FROM away WHERE away.chat = reaction.chat AND who = sender
+                     AND at >= since AND at < until)
+             ORDER BY at, sender))"
     };
 }
 macro_rules! messages {
@@ -120,9 +148,16 @@ macro_rules! chats {
     () => {
         concat!(
             "SELECT chat.id,
-                 (SELECT count(*) FROM message WHERE chat = chat.id AND unread = 1), ",
+                 (SELECT count(*) FROM message WHERE chat = chat.id AND unread = 1),
+                 coalesce(m.written_at, json_extract(g.entry, '$.data.createdAt'),
+                     (SELECT json_extract(entry, '$.data.addedAt') FROM contact
+                      WHERE id = chat.id), 0) AS at,
+                 coalesce(json_extract(g.entry, '$.data.pinnedAt'), pinned_at, 0) > 0 AS pinned,
+                 coalesce(json_extract(g.entry, '$.data.unreadMarkAt'), unread_mark_at, 0),
+                 coalesce(muted_until, 0), g.entry, ",
             $crate::messages::columns!(),
-            " FROM chat LEFT JOIN message AS m ON m.id = (
+            " FROM chat LEFT JOIN group_chat AS g ON g.id = chat.id
+             LEFT JOIN message AS m ON m.id = (
                  SELECT id FROM message WHERE message.chat = chat.id
                  ORDER BY written_at DESC, id DESC LIMIT 1)
              LEFT JOIN message AS q ON q.id = m.reply_to AND q.chat = m.chat "
@@ -132,7 +167,10 @@ macro_rules! chats {
 pub(crate) use {columns, messages};
 
 pub(crate) fn chats() -> Statement {
-    Statement::new(concat!(chats!(), "ORDER BY m.written_at DESC, chat.id"), [])
+    Statement::new(
+        concat!(chats!(), "ORDER BY pinned DESC, at DESC, chat.id"),
+        [],
+    )
 }
 
 /// The row of one chat.
@@ -144,10 +182,11 @@ pub(crate) fn chat_list(rows: &[Row]) -> Change {
     Change::Chats(rows.iter().filter_map(|row| Chat::read(row).ok()).collect())
 }
 
-/// What the screen needs after a write, always the last two statements of the
+/// What the screen needs after a write, always the last three statements of the
 /// batch: these messages with every answer to them, and the row of the chat that
-/// `of` is in.
-pub(crate) fn views(ids: &[&str], of: &str) -> [Statement; 2] {
+/// `of` is in. The third is for new members: whatever the write did, it may be that
+/// something can go to them now.
+pub(crate) fn views(ids: &[&str], of: &str) -> [Statement; 3] {
     let messages = Statement::new(
         concat!(
             messages!(),
@@ -163,7 +202,14 @@ pub(crate) fn views(ids: &[&str], of: &str) -> [Statement; 2] {
         ),
         [of.into()],
     );
-    [messages, chat]
+    [messages, chat, history::waiting()]
+}
+
+/// The same after something that is about the chat as a whole.
+pub(crate) fn views_in(ids: &[String], chat: &str) -> [Statement; 3] {
+    let ids: Vec<&str> = ids.iter().map(String::as_str).collect();
+    let [messages, _, older] = views(&ids, "");
+    [messages, row(chat), older]
 }
 
 /// The text in small letters, if SQLite's LIKE needs help with it.
@@ -182,11 +228,33 @@ fn optional(text: Option<&str>) -> Value {
 
 impl Chat {
     pub(crate) fn read(row: &Row) -> Result<Self, StoreError> {
+        let entry = row.text(6).ok();
+        let entry = entry.and_then(|entry| serde_json::from_str::<Entry<Group>>(entry).ok());
         Ok(Self {
             id: row.text(0)?.into(),
             unread: row.integer(1)?,
-            last: Message::read(&row.0[2..]).ok(),
+            at: row.integer(2)?,
+            is_pinned: row.integer(3)? != 0,
+            is_marked: row.integer(4)? != 0,
+            muted_until: row.integer(5)?,
+            group: entry.and_then(|entry| entry.data).map(GroupInfo::new),
+            last: Message::read(&row.0[7..]).ok(),
         })
+    }
+}
+
+impl GroupInfo {
+    fn new(group: Group) -> Self {
+        let is_task = group.is_task();
+        let archived_at = group.unknown.get("archivedAt").and_then(Json::as_i64);
+        Self {
+            name: Some(group.name).filter(|name| !is_task || name != UNNAMED),
+            is_task,
+            admin: group.admin_pubkey,
+            members: group.members,
+            is_archived: archived_at > Some(0),
+            is_old: is_old(&group.group_id),
+        }
     }
 }
 
@@ -203,7 +271,13 @@ impl Message {
             text,
             state,
             edited_at: None,
-            reply_to: rumor.tags.iter().find(answers).map(|tag| tag[1].clone()),
+            reply_to: match tag(rumor, "group") {
+                None => rumor.tags.iter().find(answers).map(|tag| tag[1].clone()),
+                Some(_) => {
+                    let content: Json = serde_json::from_str(&rumor.content).unwrap_or_default();
+                    content["replyToRumorId"].as_str().map(str::to_owned)
+                }
+            },
             quote: None,
             reactions: Vec::new(),
         }
@@ -244,17 +318,33 @@ impl Message {
     /// check. The first statement returns a row only when it was new; the others
     /// put the chat in the list and use what came before the message. `sent_at` is
     /// the time a delete of the chat is compared with: for a part of a long text
-    /// that of the first part, so that all parts are saved or none.
-    pub(crate) fn save(&self, rumor: &Rumor, sent_at: i64) -> [Statement; 5] {
+    /// that of the first part, so that all parts are saved or none. `readers` have to
+    /// confirm an own message in a group. `given` is who sent on an older message, and
+    /// when; such a one counts as read, and so does the writer's own copy after it, unless
+    /// it says something else.
+    pub(crate) fn save(
+        &self,
+        position: i64,
+        sent_at: i64,
+        readers: &[String],
+        given: Option<(&str, i64)>,
+    ) -> Vec<Statement> {
         let state = self.state.map_or(Value::Null, |s| Value::Integer(s as i64));
         let id = || Vec::from([(&*self.id).into()]);
         let insert = Statement::new(
             "INSERT INTO message
-                 (id, chat, sender, written_at, text, state, position, folded, reply_to, unread)
-             SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?6 IS NULL AND ?7 > coalesce(
-                 (SELECT elsewhere FROM read_position WHERE chat = ?2), 0)
-             WHERE NOT EXISTS (SELECT 1 FROM deleted WHERE what = 'message' AND id = ?1)
+                 (id, chat, sender, written_at, text, state, position, folded, reply_to, unread,
+                  given_by, given_at)
+             SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?6 IS NULL AND ?11 IS NULL AND
+                 ?7 > coalesce((SELECT elsewhere FROM read_position WHERE chat = ?2), 0)
+                 AND NOT EXISTS (SELECT 1 FROM message WHERE id = ?1 AND chat = ?2 AND sender = ?3
+                     AND (text = ?5 OR edited_at IS NOT NULL)), ?11, ?12
+             WHERE NOT EXISTS (SELECT 1 FROM deleted
+                   WHERE what = 'message' AND id = ?1 AND chat = ?2)
                AND NOT EXISTS (SELECT 1 FROM deleted WHERE what = 'chat' AND id = ?2 AND at >= ?10)
+               AND NOT EXISTS (SELECT 1 FROM early WHERE message = ?1 AND what = 'delete'
+                   AND chat = ?2 AND (rank = 1 OR sender = ?3))
+               AND NOT EXISTS (SELECT 1 FROM deleted_by_admin WHERE message = ?1 AND chat = ?2)
              ON CONFLICT DO NOTHING RETURNING 1",
             [
                 (&*self.id).into(),
@@ -263,10 +353,12 @@ impl Message {
                 self.written_at.into(),
                 (&*self.text).into(),
                 state,
-                position(rumor).into(),
+                position.into(),
                 folded(&self.text),
                 optional(self.reply_to.as_deref()),
                 sent_at.into(),
+                optional(given.map(|(by, _)| by)),
+                given.map_or(Value::Null, |(_, at)| at.into()),
             ],
         );
         let list = Statement::new(
@@ -279,29 +371,50 @@ impl Message {
                AND early.sender = message.chat",
             id(),
         );
-        let edit = Statement::new(
-            "UPDATE message SET text = early.text, folded = early.folded, edited_at = rank
-             FROM early
-             WHERE message.id = ?1 AND early.message = ?1 AND what = 'edit'
-               AND early.sender = message.sender AND rank <= written_at + 172800000",
-            id(),
-        );
         let used = Statement::new(
             "DELETE FROM early
-             WHERE message = ?1 AND EXISTS (SELECT 1 FROM message WHERE id = ?1)",
+             WHERE message = ?1 AND what != 'delete'
+                 AND EXISTS (SELECT 1 FROM message WHERE id = ?1 AND given_by IS NULL)",
             id(),
         );
-        [insert, list, tick, edit, used]
+        let mut batch = vec![insert, list, tick];
+        if !readers.is_empty() {
+            batch.extend(awaited(&self.id, &json!(readers).to_string()));
+        }
+        batch.push(used);
+        batch
     }
+}
+
+/// Notes who has not confirmed an own message in a group. It can come twice, and after
+/// some of the ticks.
+fn awaited(id: &str, readers: &str) -> [Statement; 2] {
+    [
+        Statement::new(
+            "INSERT INTO unconfirmed (message, reader, has)
+             SELECT ?1, value, EXISTS (SELECT 1 FROM early
+                 WHERE message = ?1 AND what = 'tick' AND sender = value)
+             FROM json_each(?2) WHERE EXISTS (SELECT 1 FROM message WHERE id = ?1 AND state < 2)
+             ON CONFLICT DO NOTHING",
+            [id.into(), readers.into()],
+        ),
+        Statement::new(
+            "UPDATE message SET state = 2 WHERE id = ?1 AND state < 2
+                 AND EXISTS (SELECT 1 FROM unconfirmed WHERE message = ?1)
+                 AND NOT EXISTS (SELECT 1 FROM unconfirmed WHERE message = ?1 AND has = 0)",
+            [id.into()],
+        ),
+    ]
 }
 
 pub(crate) fn written_at(rumor: &Rumor) -> i64 {
     i64::try_from(rumor_instant(rumor)).unwrap_or(i64::MAX)
 }
 
-/// A place in a direct chat, for a read position.
-fn position(rumor: &Rumor) -> i64 {
-    let ms = tag(rumor, "ms").and_then(|ms| ms.parse().ok());
+/// A place in a chat, for a read position.
+pub(crate) fn position(rumor: &Rumor) -> i64 {
+    let ms = tag(rumor, "ms").filter(|_| tag(rumor, "group").is_none());
+    let ms = ms.and_then(|ms| ms.parse().ok());
     message_position(rumor.created_at, ms, &rumor.id)
 }
 
@@ -332,18 +445,19 @@ impl Core {
         self.last_written
     }
 
-    /// Something from this account to `reader`, and only to them.
+    /// Something from this account to these people, and only to them.
     pub(crate) fn rumor(
         &self,
-        reader: &PublicKey,
+        readers: &[PublicKey],
         content: String,
         tags: &[&[&str]],
         now: u64,
     ) -> Rumor {
-        let reader = reader.to_hex();
-        let to: [&[&str]; 1] = [&["p", &reader]];
-        let tags = to.iter().chain(tags);
-        let tags = tags.map(|tag| tag.iter().map(|&part| part.to_owned()).collect());
+        let to = readers.iter().map(|key| vec!["p".into(), key.to_hex()]);
+        let tags = tags
+            .iter()
+            .map(|tag| tag.iter().map(|&part| part.to_owned()).collect());
+        let tags = to.chain(tags);
         create_rumor(&self.keys, content, tags.collect(), now).expect("text is always JSON")
     }
 
@@ -356,7 +470,7 @@ impl Core {
         packets: Vec<Packet>,
         out: &mut Outside,
     ) -> bool {
-        let [before @ .., messages, chat] = rows else {
+        let [before @ .., messages, chat, older] = rows else {
             return false;
         };
         let saved = before[before.len() - packets.len()..].iter().zip(packets);
@@ -365,6 +479,7 @@ impl Core {
         // The switch may have gone off while it was being saved.
         let (saved, gone) = saved.partition(|p| self.shows_activity || !p.tells_read());
         self.relays.add(saved, self.now);
+        self.older_waits(older);
         self.forget(gone, out);
         if before.first().is_none_or(Vec::is_empty) {
             return false;
@@ -387,6 +502,11 @@ impl Core {
             self.changes.push(Change::Chat(chat));
         }
         true
+    }
+
+    pub(crate) fn show_row(&mut self, rows: Option<&Vec<Row>>) {
+        let row = rows.and_then(|rows| Chat::read(rows.first()?).ok());
+        self.changes.extend(row.map(Change::Chat));
     }
 
     /// The newest messages without a `page`.

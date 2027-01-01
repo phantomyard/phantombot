@@ -1,6 +1,6 @@
 //! What was recorded from today's app comes in as it should.
 use nostr::Event;
-use phantomyard_chat_core::{Change, State};
+use phantomyard_chat_core::{Change, Command, Message, State};
 use serde_json::Value;
 
 use crate::world::World;
@@ -14,24 +14,32 @@ fn recordings() -> [Value; 2] {
 }
 
 /// A new device of `name` that has the other two as contacts and gets everything
-/// that was recorded, in this order or the other way round.
+/// that was recorded, in this order or the other way round, except the deletes.
 fn device_of(recorded: &Value, name: &str, backwards: bool) -> (World, usize) {
+    device_with(recorded, name, backwards, |name| {
+        !name.starts_with("delete-")
+    })
+}
+
+fn device_with(
+    recorded: &Value,
+    name: &str,
+    backwards: bool,
+    wanted: fn(&str) -> bool,
+) -> (World, usize) {
     let account = |name: &str, field: &str| {
         let account = &recorded["accounts"][name];
         account[field].as_str().unwrap().to_owned()
     };
     let mut world = World::new();
     let me = nostr::Keys::parse(&account(name, "secretKey")).unwrap();
-    let device = world.device_with(me);
-    world.settle();
-    for other in ["alex", "nova", "mira"].iter().filter(|n| **n != name) {
-        let add = "INSERT INTO contact (id, entry) VALUES (?1, '{}')";
-        world.sql(device, add, &[&account(other, "publicKey")]);
-    }
-    world.restart(device);
+    let others = ["alex", "nova", "mira"].into_iter().filter(|n| *n != name);
+    let others: Vec<String> = others.map(|name| account(name, "publicKey")).collect();
+    let device = world.device_that_knows(me, &others);
     world.settle();
     let events = recorded["events"].as_array().unwrap().iter();
     let mut events: Vec<Event> = events
+        .filter(|entry| wanted(entry["name"].as_str().unwrap()))
         .map(|entry| serde_json::from_value(entry["event"].clone()).unwrap())
         .collect();
     if backwards {
@@ -90,29 +98,52 @@ fn texts_answers_edits_and_ticks_of_todays_app_are_read() {
     assert_eq!(chat(&mut world, alex, recorded, "nova")[1]["id"], reply);
 }
 
-/// MSG-043: a contact that is added later, and then the relay sends it again.
+/// MSG-043, CNT-003: a contact that is added later brings in what is here already, at
+/// once and after the relay has forgotten it.
 #[test]
 fn an_envelope_from_someone_who_is_a_contact_later_is_not_lost() {
     let recorded = &recordings()[0];
-    let (mut world, nova) = device_of(recorded, "nova", false);
-    world.sql(nova, "DELETE FROM contact", &[]);
-    world.sql(nova, "DELETE FROM message", &[]);
-    world.sql(nova, "DELETE FROM handled", &[]);
-    world.restart(nova);
+    let account = |name: &str, field: &str| recorded["accounts"][name][field].as_str().unwrap();
+    let mut world = World::new();
+    let me = nostr::Keys::parse(account("nova", "secretKey")).unwrap();
+    let nova = world.device_that_knows(me, &[]);
+    world.settle();
+    for entry in recorded["events"].as_array().unwrap() {
+        if !entry["name"].as_str().unwrap().starts_with("delete-") {
+            world.deliver(serde_json::from_value(entry["event"].clone()).unwrap());
+        }
+    }
     world.settle();
     assert!(chat(&mut world, nova, recorded, "alex").is_empty());
-    // By then the relay has forgotten them.
+    assert!(world.sql(nova, "SELECT 1 FROM group_chat", &[]).is_empty());
     world.relays[0].events.clear();
-    let alex = recorded["accounts"]["alex"]["publicKey"].as_str().unwrap();
-    let add = "INSERT INTO contact (id, entry) VALUES (?1, ?2)";
-    world.sql(nova, add, &[alex, r#"{"deleted":true}"#]);
-    world.restart(nova);
-    world.settle();
-    assert!(chat(&mut world, nova, recorded, "alex").is_empty());
-    world.sql(nova, "UPDATE contact SET entry = '{}'", &[]);
-    world.restart(nova);
+    world.changes(nova);
+    let add = Command::AddContact {
+        address: account("alex", "publicKey").into(),
+        name: String::new(),
+        role: None,
+        muted: false,
+    };
+    world.command(nova, add);
     world.settle();
     assert_eq!(chat(&mut world, nova, recorded, "alex").len(), 2);
+    // And the groups he had put her in.
+    assert_eq!(world.sql(nova, "SELECT 1 FROM group_chat", &[]).len(), 2);
+}
+
+/// DEL-081: also when it comes before what it deletes.
+#[test]
+fn a_delete_of_todays_app_deletes() {
+    let recorded = &recordings()[0];
+    for backwards in [false, true] {
+        let one = |name: &str| name != "delete-chat";
+        let (mut world, nova) = device_with(recorded, "nova", backwards, one);
+        let left = chat(&mut world, nova, recorded, "alex");
+        assert_eq!(left.len(), 1);
+        assert_eq!(left[0]["text"], "That suits me.");
+        let (mut world, nova) = device_with(recorded, "nova", backwards, |_| true);
+        assert!(chat(&mut world, nova, recorded, "alex").is_empty());
+    }
 }
 
 #[test]
@@ -120,27 +151,28 @@ fn msg_048_nothing_of_the_recorded_control_traffic_shows() {
     let allowed = [EDITED, "That suits me.", BACK];
     for recorded in &recordings() {
         for name in ["alex", "nova", "mira"] {
-            let (mut world, device) = device_of(recorded, name, false);
+            let (mut world, device) = device_with(recorded, name, false, |_| true);
             let mut shown = 0;
             for change in world.changes(device) {
                 if let Change::Chat(chat) = change {
-                    let text = chat.last.unwrap().text;
+                    shown += i32::from(chat.group.is_none());
+                    let Some(Message { text, .. }) = chat.last else {
+                        continue;
+                    };
                     let known = allowed.contains(&&*text) || text.starts_with("Hello Nova.");
-                    assert!(known, "{text}");
-                    shown += 1;
+                    assert!(known || chat.group.is_some(), "{text}");
+                    assert!(!text.contains('{'), "{text}");
                 }
             }
             let is_first = recorded["files"].is_object();
             assert_eq!(shown > 0, is_first && name != "mira", "{name}");
-            // Later parts will read the rest, so it must not count as handled: here
-            // all but texts, edits and ticks.
+            // What this version cannot read is not lost for a later one, and no change
+            // to a group is left over.
             let handled = world.sql(device, "SELECT 1 FROM handled", &[]).len();
-            let expected = match (is_first, name) {
-                (true, "alex") => 3,
-                (true, "nova") => 4,
-                _ => 0,
-            };
-            assert_eq!(handled, expected, "{name}");
+            let waiting = "SELECT 1 FROM unread WHERE control_by IS NOT NULL";
+            // How Alex made his groups was recorded only as the others got it.
+            let left = world.sql(device, waiting, &[]).len();
+            assert_eq!(left > 0, is_first && name == "alex", "{name}");
             let unread = world.sql(device, "SELECT 1 FROM unread", &[]).len();
             let me = &recorded["accounts"][name]["publicKey"];
             let events = recorded["events"].as_array().unwrap().iter();

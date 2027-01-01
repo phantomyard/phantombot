@@ -1,0 +1,229 @@
+//! What a new member gets to see of the conversation (GRP-043, GRP-044).
+use nostr::PublicKey;
+use phantomyard_chat_protocol::group_control::rumor_instant;
+use phantomyard_chat_protocol::numbers::message_position;
+use serde_json::{json, Value as Json};
+
+use crate::groups::{text, AHEAD_MS};
+use crate::messages::{tag, views, Message, State};
+use crate::relays::Packet;
+use crate::room::{key, Room};
+use crate::store::{Answer, Row, Statement};
+use crate::{After, Core, Outside, Write};
+
+const MOST: usize = 400;
+const MOST_TEXT: usize = 32 * 1024;
+/// In bytes, as it stands in the event. The envelope around it makes it up to 1.8 times
+/// as large, and takes no more than 65,535.
+const PART: usize = 34_000;
+
+/// Which are the last messages of the people who are in the group now, newest first, with
+/// their size.
+pub(crate) fn last(room: &Room) -> Statement {
+    Statement::new(
+        "SELECT id, length(CAST(text AS BLOB)) FROM message
+         WHERE chat = ?1 AND sender IN (SELECT value FROM json_each(?2))
+             AND (state IS NULL OR state >= 0)
+         ORDER BY written_at DESC, id DESC LIMIT ?3",
+        [
+            (&*room.entry.id).into(),
+            (&*json!(room.members()).to_string()).into(),
+            (MOST as i64).into(),
+        ],
+    )
+}
+
+/// The ids of as many of these as a new member gets.
+pub(crate) fn newest(rows: &[Row]) -> Vec<String> {
+    let mut total = 0;
+    let fits = rows.iter().take_while(|row| {
+        total += row.integer(1).unwrap_or(0) as usize;
+        total <= MOST_TEXT
+    });
+    let ids = fits.filter_map(|row| Some(row.text(0).ok()?.to_owned()));
+    ids.collect()
+}
+
+/// The name of the write that notes what is done for a new member.
+fn done(chat: &str, reader: &str) -> String {
+    format!("older {chat} {reader}")
+}
+
+/// Who has to get something now: the chat, the person, and the date for it.
+pub(crate) fn waiting() -> Statement {
+    Statement::new(
+        "SELECT chat, reader, max(at) FROM older_ready GROUP BY chat, reader",
+        [],
+    )
+}
+
+/// As much as fits in an envelope of the messages in `rows` for `new`, and their ids. Also
+/// of those that fit in none: they must not hold up the others.
+fn part(rows: &[Row], new: &PublicKey) -> (Json, Vec<String>) {
+    let (mut items, mut ids, mut size, mut total) = (Vec::new(), Vec::new(), 0, 0);
+    for row in rows {
+        let (Ok(id), Ok(sender), Ok(words), Ok(at)) =
+            (row.text(0), row.text(1), row.text(2), row.integer(3))
+        else {
+            continue;
+        };
+        let item = json!({
+            "rumorId": id, "senderPubkey": sender, "createdAt": at / 1000,
+            "payload": text(words, row.text(4).ok(), at as u64),
+        });
+        // It is a text in a text there.
+        let bytes = json!(item.to_string()).to_string().len();
+        if bytes <= PART && words.len() <= MOST_TEXT {
+            size += bytes;
+            total += words.len();
+            if size > PART || total > MOST_TEXT {
+                break;
+            }
+            items.push(item);
+        }
+        ids.push(id.to_owned());
+    }
+    let content = json!({
+        "type": "group_history_backfill", "historyTargetPubkey": new.to_hex(),
+        "historyItems": items,
+    });
+    (content, ids)
+}
+
+impl Core {
+    /// Something for a new member that waits, without what it will say.
+    pub(crate) fn older(&self, chat: &str, to: PublicKey, ids: Vec<String>, at: u64) -> Packet {
+        let event = self.group_control(chat, &[to], json!({}), at);
+        Packet::new(event, to, "").older(ids)
+    }
+
+    /// Takes over what [`waiting`] found.
+    pub(crate) fn older_waits(&mut self, rows: &[Row]) {
+        let packets = rows.iter().filter_map(|row| {
+            let (chat, reader) = (row.text(0).ok()?, row.text(1).ok()?);
+            // Some of these are done. That write looks again when the store has it.
+            let name = done(chat, reader);
+            if self.writing.contains_key(&name) || self.failed.contains_key(&name) {
+                return None;
+            }
+            let at = row.integer(2).ok()? as u64;
+            Some(self.older(chat, key(reader)?, Vec::new(), at))
+        });
+        self.relays.add(packets.collect(), self.now);
+    }
+
+    /// Their turn has come: reads what there is for them at this moment.
+    pub(crate) fn read_older(&mut self, out: &mut Outside) {
+        for (number, packet) in std::mem::take(&mut self.relays.to_read) {
+            let chat = tag(&packet.event, "group").unwrap_or_default();
+            let read = Statement::new(
+                "SELECT id, sender, text, written_at, reply_to FROM older_ready
+                 WHERE chat = ?1 AND reader = ?2 ORDER BY written_at DESC, id DESC",
+                [chat.into(), (&*packet.reader.to_hex()).into()],
+            );
+            self.submit(vec![read], After::Older(number, packet), out);
+        }
+    }
+
+    /// Sends it in this step, so the text never waits.
+    pub(crate) fn older_found(
+        &mut self,
+        (number, packet): (u64, Packet),
+        answer: Answer,
+        out: &mut Outside,
+    ) {
+        // If it failed: at the next attempt.
+        let Ok(rows) = answer else { return };
+        let (content, ids) = part(&rows[0], &packet.reader);
+        if content["historyItems"] == json!([]) {
+            self.relays.withdraw(|n, _| n == number);
+            // These can never go.
+            if !ids.is_empty() {
+                self.older_done(&packet.older(ids), out);
+            }
+            return;
+        }
+        let chat = tag(&packet.event, "group").unwrap_or_default();
+        let at = rumor_instant(&packet.event);
+        let event = self.group_control(chat, &[packet.reader], content, at);
+        self.relays.give_older(number, event, ids, self.now, out);
+    }
+
+    /// Nobody has to send the messages in this packet any more.
+    pub(crate) fn older_done(&mut self, packet: &Packet, out: &mut Outside) {
+        let batch = [packet.remove()].into_iter().chain(views(&[], ""));
+        let chat = tag(&packet.event, "group").unwrap_or_default();
+        let name = done(chat, &packet.reader.to_hex());
+        self.keep(Write::new(name, batch.collect()), out);
+    }
+}
+
+/// Saves what the admin sent, if it is for `me` and could be true. It counts as read.
+/// Returns the ids, the batch, and whether every writer is or was a member, as far as we
+/// know: if not, that may still be on its way.
+pub(crate) fn take_in(
+    room: &Room,
+    said: &Json,
+    (by, sent_at): (&str, i64),
+    me: &str,
+    now: u64,
+) -> (Vec<String>, Vec<Statement>, bool) {
+    let chat = &*room.entry.id;
+    // The first statement says that there is something to show.
+    let mut batch = vec![Statement::new("SELECT 1", [])];
+    let (mut ids, mut all_known) = (Vec::new(), true);
+    let items = said["historyItems"].as_array().into_iter().flatten();
+    let for_me = said["historyTargetPubkey"] == *me;
+    let mut size = 0;
+    for item in items.take(MOST).filter(|_| for_me) {
+        let words = |from: &Json, field: &str| from[field].as_str().map(str::to_owned);
+        let (Some(id), Some(sender)) = (words(item, "rumorId"), words(item, "senderPubkey")) else {
+            continue;
+        };
+        let payload = words(item, "payload").unwrap_or_default();
+        let payload: Json = serde_json::from_str(&payload).unwrap_or_default();
+        let seconds = item["createdAt"].as_u64().unwrap_or(u64::MAX);
+        let text = words(&payload, "content").unwrap_or_default();
+        size += text.len();
+        // The time to the millisecond, if it is that of the message.
+        let exact = payload["timestamp"].as_u64();
+        let exact = exact.filter(|at| at / 1000 == seconds);
+        let at = exact.unwrap_or(seconds.saturating_mul(1000));
+        // An id is a hash, as a key is.
+        let fits = id.len() == 64 && payload["type"] == "text" && size <= MOST_TEXT;
+        if !fits || at > now + AHEAD_MS || key(&sender).is_none() {
+            continue;
+        }
+        if !room.state.knows(&sender) {
+            all_known = false;
+            continue;
+        }
+        let message = Message {
+            state: (sender == me).then_some(State::Sent),
+            id,
+            chat: chat.into(),
+            sender,
+            written_at: at as i64,
+            text,
+            edited_at: None,
+            reply_to: words(&payload, "replyToRumorId"),
+            quote: None,
+            reactions: Vec::new(),
+        };
+        let position = message_position(seconds, None, &message.id);
+        batch.extend(message.save(position, message.written_at, &[], Some((by, sent_at))));
+        ids.push(message.id);
+    }
+    // However many of these somebody sends.
+    batch.push(Statement::new(
+        "DELETE FROM message WHERE chat = ?1 AND written_at < ?2 AND id NOT IN (
+             SELECT id FROM message WHERE chat = ?1 AND written_at < ?2
+             ORDER BY written_at DESC LIMIT ?3)",
+        [
+            chat.into(),
+            (room.start().0 as i64).into(),
+            (MOST as i64).into(),
+        ],
+    ));
+    (ids, batch, all_known)
+}

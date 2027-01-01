@@ -294,6 +294,10 @@ fn msg_049_a_thousand_messages_in_twenty_chats() {
     world.settle();
     let now = world.now();
     let names: Vec<String> = (0..20).map(|n| format!("person{n}")).collect();
+    for name in &names {
+        world.knows(anna, name, None);
+    }
+    world.changes(anna);
     for n in 0..1_000 {
         let from = &names[n % 20];
         world.deliver(by_hand(from, "anna", &n.to_string(), &[], now + n as u64));

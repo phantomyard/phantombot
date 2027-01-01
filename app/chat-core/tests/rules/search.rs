@@ -4,7 +4,7 @@ use phantomyard_chat_core::{Change, Command, Kind, Message, Place, Search};
 use crate::direct::delete_chat;
 use crate::world::{id, World};
 
-fn find(world: &mut World, device: usize, search: Search) -> (i64, Vec<Message>) {
+pub fn find(world: &mut World, device: usize, search: Search) -> (i64, Vec<Message>) {
     world.changes(device);
     world.command(device, Command::Search(search));
     world.settle();
@@ -15,7 +15,7 @@ fn find(world: &mut World, device: usize, search: Search) -> (i64, Vec<Message>)
     (count, messages)
 }
 
-fn words(words: &str) -> Search {
+pub fn words(words: &str) -> Search {
     Search {
         words: words.into(),
         ..Search::default()
@@ -28,6 +28,8 @@ fn texts(found: &(i64, Vec<Message>)) -> Vec<&str> {
 
 /// A message straight into the store, written by `sender` in `chat`.
 fn put(world: &mut World, device: usize, chat: &str, sender: &str, at: i64, text: &str) {
+    let group = "INSERT OR IGNORE INTO group_chat (id, entry) VALUES (?1, '{}')";
+    world.sql(device, group, &[chat]);
     world.sql(
         device,
         "INSERT INTO message (id, chat, sender, written_at, position, text)

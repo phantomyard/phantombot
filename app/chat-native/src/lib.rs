@@ -1,6 +1,6 @@
 //! What the chat core (#1283) needs from a computer or phone: the database and the
 //! clock are here, the connections in `sockets.rs`, the loop that drives a core in
-//! `run.rs` and the account key in `keychain.rs`.
+//! `run.rs`, the account key in `keychain.rs`, and how all of it goes in `wipe.rs`.
 use std::path::Path;
 use std::sync::mpsc::{channel, Sender};
 use std::thread::JoinHandle;
@@ -15,8 +15,12 @@ use rusqlite::{params_from_iter, Connection, ToSql, TransactionBehavior};
 pub mod keychain;
 mod run;
 mod sockets;
+#[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
+mod wipe;
 
 pub use run::{Running, RELAY_LIST};
+#[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
+pub use wipe::wipe;
 
 pub struct SystemClock;
 

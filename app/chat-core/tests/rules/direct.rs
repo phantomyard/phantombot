@@ -1,5 +1,5 @@
 //! A text between two people, from the press on Send to the other screen.
-use phantomyard_chat_core::{Change, Page, Place, State};
+use phantomyard_chat_core::{Change, Command, Page, Place, State};
 
 use crate::world::{id, keys, World};
 
@@ -125,6 +125,7 @@ fn msg_030_a_yes_that_is_saved_later_changes_nothing_newer() {
 
     yes_but_not_saved(&mut world);
     delete_chat(&mut world, anna, "ben");
+    world.changes(anna);
     world.wait(3_600_000);
     assert_eq!(world.changes(anna), []);
     assert!(world.sql(anna, "SELECT 1 FROM message", &[]).is_empty());
@@ -288,16 +289,17 @@ fn msg_041_a_restart_while_a_write_waits_loses_nothing() {
 fn del_001_a_message_deleted_before_it_could_be_saved_stays_away() {
     let mut world = World::new();
     let [anna, ben] = ["anna", "ben"].map(|name| world.device(name));
+    world.send(anna, "ben", "Hi");
     world.settle();
     world.store_fails(ben, 2);
     world.send(anna, "ben", "Hello");
     world.settle();
-    world.changes(ben);
     delete_chat(&mut world, ben, "anna");
+    world.changes(ben);
     world.relay_goes_away(0);
     world.wait(3_600_000);
     assert_eq!(world.changes(ben), []);
-    assert_eq!(world.sql(ben, "SELECT 1 FROM handled", &[]).len(), 1);
+    assert_eq!(world.sql(ben, "SELECT 1 FROM handled", &[]).len(), 2);
 }
 
 #[test]
@@ -434,7 +436,7 @@ fn del_001_a_deleted_chat_does_not_come_back() {
     assert_eq!(world.changes(ben), [Change::Chats(vec![])]);
 
     // DEL-002: a really new one starts a fresh chat.
-    world.wait(1);
+    world.wait(1_000);
     world.send(anna, "ben", "new");
     world.settle();
     world.open(ben, "anna");
@@ -462,6 +464,7 @@ fn del_003_a_deleted_message_is_known_by_its_id_whatever_its_date() {
 fn del_005_a_save_that_races_a_delete_loses() {
     let mut world = World::new();
     let [anna, ben] = ["anna", "ben"].map(|name| world.device(name));
+    world.send(anna, "ben", "older");
     world.settle();
     world.store_is_stuck(ben, true);
     world.send(anna, "ben", "old");
@@ -470,7 +473,9 @@ fn del_005_a_save_that_races_a_delete_loses() {
     world.store_is_stuck(ben, false);
     world.changes(ben);
     world.settle();
-    assert_eq!(world.changes(ben), []);
+    let chat = id("anna");
+    let by_admin = false;
+    assert_eq!(world.changes(ben), [Change::Gone { chat, by_admin }]);
     assert!(world.sql(ben, "SELECT 1 FROM chat", &[]).is_empty());
 }
 
@@ -478,8 +483,10 @@ fn del_005_a_save_that_races_a_delete_loses() {
 fn msg_007_what_a_later_delete_record_refuses_is_not_sent_either() {
     let mut world = World::new();
     let [anna, ben] = ["anna", "ben"].map(|name| world.device(name));
+    world.send(ben, "anna", "Hi");
     world.settle();
     delete_chat(&mut world, anna, "ben");
+    world.relays[0].events.clear();
     // The clock was wrong when the chat was deleted.
     world.sql(anna, "UPDATE deleted SET at = at + 86400000", &[]);
     world.changes(anna);
@@ -493,7 +500,7 @@ fn msg_007_what_a_later_delete_record_refuses_is_not_sent_either() {
     world.restart(anna);
     world.wait(3_600_000);
     assert!(world.relays[0].events.is_empty());
-    assert!(world.shown(ben, "anna").is_empty());
+    assert_eq!(world.shown(ben, "anna"), ["Hi"]);
 }
 
 fn end() -> Place {
@@ -503,17 +510,9 @@ fn end() -> Place {
     }
 }
 
-/// What part 4 will do in one batch, as another window would.
 pub fn delete_chat(world: &mut World, device: usize, chat: &str) {
-    let chat = id(chat);
-    for sql in [
-        "INSERT INTO deleted SELECT 'chat', ?1, 1798761600000",
-        "INSERT INTO deleted SELECT 'message', id, written_at FROM message WHERE chat = ?1",
-        "DELETE FROM message WHERE chat = ?1",
-        "DELETE FROM chat WHERE id = ?1",
-    ] {
-        world.sql(device, sql, &[&chat]);
-    }
+    world.command(device, Command::DeleteChat { chat: id(chat) });
+    world.settle();
 }
 
 #[test]

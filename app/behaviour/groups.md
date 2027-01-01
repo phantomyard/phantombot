@@ -206,27 +206,27 @@ A new name, member list or admin from anyone else is ignored by every member.
 - Sources: I281, P138, T:phantomchat/group-chat-api
 
 ### GRP-042 A new member gets the group, whatever arrives first
-The invitation, the member list, a new name and the older messages can come in any order. What comes too early waits until the group is there.
+The invitation, the member list, a new name and the older messages can come in any order. What comes too early waits until the group is there. The same goes for a hand-over: the older messages from who was admin when they sent them are there, also if the new member hears of the new admin first.
 - Bug: a new member got nothing, or the group with its first name.
-- Test: deliver these messages in every order to a new member. The result is always the same: right name, right members, right messages.
+- Test: deliver these messages in every order to a new member. The result is always the same: right name, right members, right messages. Do it also with a hand-over right after the invitation.
 - Sources: P367, I376, T:phantomchat/group-history-backfill-cold-join, T:phantomchat/group-add-member-convergence
 
 ### GRP-043 A new member sees the last part of the conversation
-The admin's app sends the newest messages to that person: up to 32 KB of text and at most 400 messages, with writer, time, answers and files. Messages of people who have left are not included. They come in without an unread number, a sound or a notification.
+The admin's app sends the newest messages to that person: up to 32 KB of text and at most 400 messages, with writer, time, answers and files. Messages of people who have left are not included. They come in without an unread number, a sound or a notification. If the writer's own copy of one comes too, it takes its place: what the writer changed, the reactions and the answers stay, and what was read stays read. What counts is the moment it goes out: a message that was deleted or does not count any more by then (DEL-065) is not sent, an edited one goes with its new text, and the others go all the same. A message that counts again is sent too. An own message that could not be sent goes to the new member when it is sent to the others. Somebody who is taken out again before that gets nothing.
 - Bug: a new member saw an empty chat. An earlier limit cut off the newest messages and not the oldest.
-- Test: add someone to a group with 1,000 messages. The latest are there, in order, and count as read. A photo opens.
+- Test: add someone to a group with 1,000 messages. The latest are there, in order, and count as read. A photo opens. Add someone while no relay takes anything. Then delete a message, edit one, let late news say that the writer of one was out, take the new member out again, each with and without a restart. Connect and look at what is sent.
 - Sources: P367, T:phantomchat/group-history-backfill, T:phantomchat/group-history-backfill-api
 
 ### GRP-044 Nobody can plant old messages
-Older messages are only accepted from the admin, only by the new member they are meant for, only if written by a member, and not with a date in the future. The receiver has its own limit.
+Older messages are only accepted from who was admin when they sent them, only by the new member they are meant for, only if the writer was a member at that time, and not with a date in the future. The receiver has its own limit.
 - Bug: any member could have made up messages in someone else's name.
-- Test: send such a packet as a member, to the wrong person, with a stranger as writer, with a future date and far too large. Nothing wrong appears.
+- Test: send such a packet as a member, to the wrong person, with a stranger as writer, with a message a member wrote after they were removed, with a future date and far too large. Send one as the earlier admin after a hand-over, and one as the new admin from before it, and deliver them before and after the hand-over. Nothing wrong appears. What they wrote while they were a member is there, whether the removal arrives before or after it.
 - Sources: P367, T:phantomchat/group-history-backfill, T:phantomchat/group-history-backfill-api
 
 ### GRP-045 Removing and inviting again works, also after days offline
-What counts is when each was sent and not when it arrived. If they have the same second, the removal wins.
+What counts is when each was sent and not when it arrived. If they have the same second, the removal wins. The same goes for messages: what somebody wrote while they were in the group is there in the end, and what they wrote in between is not.
 - Bug: someone who had been offline missed the new invitation, and then the admin saw a member who had no group.
-- Test: remove and invite again while that person is offline, then deliver in every order. They are in the group.
+- Test: remove and invite again while that person is offline, then deliver in every order. They are in the group. Do the same with another member offline, and with a message of that person from before, from in between and from after: that member has the first and the last.
 - Sources: I369, T:phantomchat/group-reinvite-ordering
 
 ### GRP-050 Someone you remove is told
@@ -237,14 +237,14 @@ The group goes away for that person, with a short message that they were removed
 - Sources: CODE
 
 ### GRP-046 The admin can hand over
-"Make Admin" asks first, then the other person is admin on every device. The new admin can do everything the old one could, and the old one cannot any more.
+"Make Admin" asks first, then the other person is admin on every device. The new admin can do everything the old one could, and the old one cannot any more. Whoever leaves, is added or gets removed around that moment, and every new name, reaches all members, also those whom its sender did not know, and also if that is the new admin. Each is told once, and nothing that was changed after it is undone.
 - Bug: the button's message was understood by everyone but never sent.
-- Test: hand over, then let the new admin rename, add, remove and delete, and let the old one try. Someone the new admin adds really gets the group.
+- Test: hand over, then let the new admin rename, add, remove and delete, and let the old one try. Someone the new admin adds really gets the group. Let Ben leave without knowing Dora, and let the new admin hear that before the hand-over: Dora does not have Ben in her list, and what she writes does not go to him. If Ben was added again since, he stays. Let Ben leave right after Dora became admin, before he has heard of her: the same. What he wrote to her from another device before he left stays, and what he wrote after it goes, in every order.
 - Old app: a new member accepts an invitation only from the person who made the group. After a hand-over the others see a new member who never got it.
 - Sources: P138, T:phantomchat/group-chat-api
 
 ### GRP-047 A group always has an admin who is in it
-If an admin leaves in another way, every member's app chooses the same new one without asking.
+If an admin leaves in another way, every member's app chooses the same new one without asking: the member with the lowest public key, compared as hex. Today's app does the same.
 - Bug: the group kept an admin who was gone, and nobody could change it any more.
 - Test: let an old app leave as admin. All others show the same new admin.
 - Sources: Cc2ba660, T:fuzz/invariants/groups
@@ -256,7 +256,7 @@ It shows at once in the list, at the top and in the pane, for all members. An ol
 - Sources: P360, Ce3c1e89, I365, F:3f07bfd3, T:phantomchat/group-name-revert-replay, T:phantomchat/vmt-edit-chat-title
 
 ### GRP-049 A wrong date cannot freeze a group
-A change with a date more than a minute in the future is ignored, so it cannot block all later ones.
+A change with a date more than a minute in the future does not count yet, so it cannot block all later ones. It waits, and is looked at again when the group changes or the app starts. It counts from then on if its date has come.
 - Bug: one false message would have locked the member list for ever.
 - Test: send a member change dated next year. It does nothing, and a normal change after it works.
 - Sources: T:phantomchat/group-chat-api

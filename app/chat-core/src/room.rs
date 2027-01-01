@@ -1,0 +1,626 @@
+//! What a group is. Every member keeps the changes that counted and works out from
+//! them, in the order of their dates, what the group is now. So it does not matter in
+//! which order they arrive (GRP-040, GRP-042, GRP-045, GRP-048).
+use std::collections::BTreeMap;
+
+use nostr::{Event, JsonUtil, PublicKey};
+use phantomyard_chat_protocol::crypto::HAND_OVER;
+use phantomyard_chat_protocol::numbers::group_number;
+use serde::{de::Error, Deserialize, Deserializer, Serialize};
+use serde_json::{json, Value as Json};
+
+use crate::groups::usable_name;
+use crate::people::json;
+use crate::records::{Entry, Group};
+use crate::store::{Row, Statement};
+
+/// As far as a number in the store goes.
+const ALWAYS: u64 = i64::MAX as u64;
+/// The name of a task that has none. Shown as "New task" (GRP-022).
+pub(crate) const UNNAMED: &str = "New session";
+
+/// One change, by someone who may make it.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub(crate) struct Fact {
+    /// Milliseconds.
+    pub(crate) at: u64,
+    pub(crate) by: String,
+    #[serde(flatten)]
+    pub(crate) what: What,
+}
+
+/// As it is sent to the members.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all_fields = "camelCase")]
+pub(crate) enum What {
+    /// The whole group, for a new one and for a new member.
+    #[serde(rename = "group_create")]
+    Start {
+        #[serde(deserialize_with = "a_name")]
+        group_name: String,
+        /// When it got that name; 0 is at this moment.
+        #[serde(default)]
+        group_name_at: u64,
+        #[serde(default)]
+        auto: bool,
+        #[serde(deserialize_with = "keys")]
+        member_pubkeys: Vec<String>,
+        /// `session` for a task.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        group_kind: Option<String>,
+        /// The old-style group it replaces.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        supersedes_group_id: Option<String>,
+        /// The hand-overs since the admin whose key is in the id, each signed by the
+        /// admin of that time.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        admin_proofs: Vec<Json>,
+    },
+    #[serde(rename = "group_add_member")]
+    Add {
+        #[serde(deserialize_with = "a_key")]
+        target_pubkey: String,
+        /// When it was changed, if the admin only passes it on here. What was changed after
+        /// that still counts.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        as_of: Option<u64>,
+    },
+    #[serde(rename = "group_remove_member")]
+    Remove {
+        #[serde(deserialize_with = "a_key")]
+        target_pubkey: String,
+        /// May also be later than this news: then they left after the time in which its
+        /// sender was admin.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        as_of: Option<u64>,
+        /// The date of such news, if the admin of now passes it on. It still undoes nothing
+        /// that was changed after that.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        said_at: Option<u64>,
+    },
+    #[serde(rename = "group_leave")]
+    Leave {
+        /// Whom they told. Not sent: it is in the tags of the message.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        told: Vec<String>,
+    },
+    #[serde(rename = "group_info_update")]
+    Name {
+        #[serde(deserialize_with = "a_name")]
+        group_name: String,
+        #[serde(default)]
+        auto: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        as_of: Option<u64>,
+    },
+    #[serde(rename = "group_admin_transfer")]
+    Admin {
+        #[serde(deserialize_with = "a_key")]
+        admin_pubkey: String,
+        #[serde(default)]
+        proof: Option<Json>,
+    },
+    #[serde(rename = "group_delete")]
+    End,
+}
+
+/// A change with a key or a name that cannot be one is no change.
+fn a_key<'a, D: Deserializer<'a>>(from: D) -> Result<String, D::Error> {
+    let who = key(&String::deserialize(from)?).map(|key| key.to_hex());
+    who.ok_or_else(|| D::Error::custom("no key"))
+}
+
+fn keys<'a, D: Deserializer<'a>>(from: D) -> Result<Vec<String>, D::Error> {
+    let all = Vec::<String>::deserialize(from)?;
+    let all: Option<_> = all.iter().map(|who| Some(key(who)?.to_hex())).collect();
+    all.ok_or_else(|| D::Error::custom("no key"))
+}
+
+fn a_name<'a, D: Deserializer<'a>>(from: D) -> Result<String, D::Error> {
+    let name = usable_name(&String::deserialize(from)?);
+    let name = Some(name).filter(|name| !name.is_empty());
+    name.ok_or_else(|| D::Error::custom("no name"))
+}
+
+/// What `group_chat.facts` holds.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub(crate) struct Facts {
+    /// When it was deleted, or we left or were removed. Milliseconds. Only what is
+    /// later counts, and nothing before that is kept.
+    pub(crate) gone: u64,
+    /// By date.
+    pub(crate) list: Vec<Fact>,
+}
+
+/// The sum of the facts.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub(crate) struct State {
+    pub(crate) name: String,
+    pub(crate) named_at: u64,
+    /// Nobody chose the name.
+    pub(crate) auto: bool,
+    pub(crate) admin: String,
+    /// Who became admin, and when.
+    admins: Vec<(u64, String)>,
+    /// When each came and went, in order.
+    members: BTreeMap<String, Vec<(u64, bool)>>,
+    /// As of when each was last added or went, other than in a list of all members.
+    moved: BTreeMap<String, (u64, bool)>,
+    pub(crate) proofs: Vec<Json>,
+    /// When the admin deleted it.
+    over: Option<u64>,
+}
+
+#[derive(Clone)]
+pub(crate) struct Room {
+    pub(crate) entry: Entry<Group>,
+    pub(crate) facts: Facts,
+    pub(crate) state: State,
+}
+
+pub(crate) fn stored() -> Statement {
+    Statement::new("SELECT id, entry, facts FROM group_chat", [])
+}
+
+/// An id that does not contain the key of who made it (GRP-084).
+pub(crate) fn is_old(id: &str) -> bool {
+    id.len() == 32
+}
+
+/// The mark of a task.
+fn is_session(kind: &Option<String>) -> bool {
+    kind.as_deref() == Some("session")
+}
+
+/// Whether it is a group's id at all, and not that of a person.
+pub(crate) fn is_group(id: &str) -> bool {
+    group_number(id, false).is_some() && !id.contains(char::is_uppercase)
+}
+
+impl State {
+    /// Whether they came.
+    fn come(&mut self, who: &str, at: u64, as_of: u64) -> bool {
+        // In the same second, going wins (DEL-065).
+        let gone =
+            matches!(self.moved.get(who), Some((gone, false)) if gone / 1000 >= as_of / 1000);
+        if !gone {
+            self.note(who, at, true);
+        }
+        !gone
+    }
+
+    /// What was noted for later than this does not count any more: see [`Self::go`].
+    fn note(&mut self, who: &str, at: u64, here: bool) {
+        let times = self.members.entry(who.into()).or_default();
+        times.retain(|(time, _)| *time <= at);
+        times.push((at, here));
+    }
+
+    /// `left` may be later than the change that says so: then what they wrote until then
+    /// counts. For all else they are out as of the change.
+    fn go(&mut self, who: &str, (at, left): (u64, u64), as_of: u64) {
+        // Was added again since.
+        if matches!(self.moved.get(who), Some((came, true)) if came / 1000 > as_of / 1000) {
+            return;
+        }
+        let before = self.moved.get(who).map_or(0, |(time, _)| *time);
+        self.moved.insert(who.into(), (as_of.max(before), false));
+        self.note(who, left, false);
+        // Every app chooses the same new admin (GRP-047).
+        if self.admin == who {
+            let next = self.members().next();
+            self.crown(next.unwrap_or_default(), at);
+        }
+    }
+
+    fn crown(&mut self, who: String, at: u64) {
+        self.admins.push((at, who.clone()));
+        self.admin = who;
+    }
+
+    /// Whether they were admin at this time. Before the first we know of counts as then.
+    pub(crate) fn had_admin(&self, who: &str, at: u64) -> bool {
+        let last = self.admins.iter().rev().find(|(time, _)| *time <= at);
+        last.or(self.admins.first())
+            .is_some_and(|(_, admin)| admin == who)
+    }
+
+    /// Who was admin, from when, and until when.
+    fn reigns(&self) -> Vec<(&str, u64, u64)> {
+        let mut all: Vec<(&str, u64, u64)> = Vec::new();
+        for (at, who) in &self.admins {
+            let since = match all.last_mut() {
+                Some(before) => {
+                    before.2 = *at;
+                    *at
+                }
+                None => 0,
+            };
+            all.push((who, since, ALWAYS));
+        }
+        all
+    }
+
+    /// As of when `me` can say that `by` left, if it is for us: for the last admin whom they
+    /// told. Later ones may not know it, and believe us for the time when we were admin.
+    /// This is the state at that time, and `at` its date.
+    pub(crate) fn tells(&self, me: &str, by: &str, told: &[String], at: u64) -> Option<u64> {
+        let mut reigns = self.reigns().into_iter().rev();
+        let knows = |who: &str| told.iter().any(|one| one == who) && self.has(who);
+        let last = reigns.find(|(who, ..)| *who == me || *who == by || knows(who));
+        let (_, _, until) = last.filter(|(who, ..)| *who == me)?;
+        Some(at.min(until.saturating_sub(1)))
+    }
+
+    pub(crate) fn has(&self, who: &str) -> bool {
+        let last = self.members.get(who).and_then(|times| times.last());
+        last.is_some_and(|(_, here)| *here)
+    }
+
+    fn members(&self) -> impl Iterator<Item = String> + '_ {
+        self.members.keys().filter(|who| self.has(who)).cloned()
+    }
+
+    /// Whether they were a member at this time, as far as we know. A clock may be a bit
+    /// behind, so before they first came counts as after it.
+    pub(crate) fn had(&self, who: &str, at: u64) -> bool {
+        let times = self.members.get(who).map_or(&[][..], |times| times);
+        let last = times.iter().rev().find(|(time, _)| *time <= at);
+        last.or(times.first()).is_some_and(|(_, here)| *here)
+    }
+
+    /// When they were last invited, if that was after this time.
+    pub(crate) fn came_after(&self, who: &str, at: u64) -> Option<u64> {
+        let times = self.members.get(who)?.iter().rev();
+        let mut came = times.filter(|(_, here)| *here).map(|(time, _)| *time);
+        came.next().filter(|time| *time > at)
+    }
+
+    /// Whether they ever were a member, as far as we know.
+    pub(crate) fn knows(&self, who: &str) -> bool {
+        self.members.contains_key(who)
+    }
+
+    /// Who was not a member, from when, and until when: the times for which
+    /// [`Self::had`] says no.
+    fn absent(&self) -> Vec<(&str, u64, u64)> {
+        let mut all = Vec::new();
+        for (who, times) in &self.members {
+            let mut since = times.first().filter(|(_, here)| !here).map(|_| 0);
+            for (at, here) in times {
+                if !here {
+                    since = since.or(Some(*at));
+                } else if let Some(since) = since.take() {
+                    all.push((&**who, since, *at));
+                }
+            }
+            all.extend(since.map(|since| (&**who, since, ALWAYS)));
+        }
+        all
+    }
+
+    /// When each of those who are not in it any more went.
+    pub(crate) fn went(&self) -> BTreeMap<&str, u64> {
+        let gone = self.members.iter().filter_map(|(who, times)| {
+            let (at, here) = times.last()?;
+            (!here).then_some((&**who, *at))
+        });
+        gone.collect()
+    }
+
+    fn call(&mut self, name: &str, auto: bool, at: u64) {
+        // What a person chose always wins (GRP-023).
+        if (!auto || self.auto) && at >= self.named_at {
+            (self.name, self.auto, self.named_at) = (name.into(), auto, at);
+        }
+    }
+
+    fn add(&mut self, fact: &Fact) {
+        let is_admin = self.admin == fact.by;
+        let since = |as_of: &Option<u64>| as_of.map_or(fact.at, |as_of| as_of.min(fact.at));
+        match &fact.what {
+            What::Start {
+                group_name,
+                group_name_at,
+                auto,
+                member_pubkeys,
+                group_kind,
+                admin_proofs,
+                ..
+            } => {
+                if self.admin.is_empty() {
+                    self.crown(fact.by.clone(), fact.at);
+                    self.auto = true;
+                    self.proofs = admin_proofs.clone();
+                } else if !is_admin {
+                    return;
+                }
+                for who in member_pubkeys {
+                    self.come(who, fact.at, fact.at);
+                }
+                let auto = *auto || is_session(group_kind) && group_name == UNNAMED;
+                let named_at = Some(*group_name_at).filter(|at| *at > 0);
+                self.call(group_name, auto, named_at.unwrap_or(fact.at));
+            }
+            What::Leave { .. } => self.go(&fact.by, (fact.at, fact.at), fact.at),
+            // Without an admin it is from the second in which we were invited.
+            What::Remove {
+                target_pubkey,
+                as_of,
+                said_at,
+            } if is_admin || *target_pubkey == fact.by || self.admin.is_empty() => {
+                let left = as_of.unwrap_or(0).max(fact.at);
+                let since = since(as_of).min(said_at.unwrap_or(ALWAYS));
+                self.go(target_pubkey, (fact.at, left), since);
+            }
+            _ if !is_admin => {}
+            What::Add {
+                target_pubkey,
+                as_of,
+            } => {
+                if self.come(target_pubkey, fact.at, since(as_of)) {
+                    let moved = (since(as_of), true);
+                    self.moved.insert(target_pubkey.clone(), moved);
+                }
+            }
+            What::Name {
+                group_name,
+                auto,
+                as_of,
+            } => self.call(group_name, *auto, since(as_of)),
+            What::Admin {
+                admin_pubkey,
+                proof,
+            } if self.has(admin_pubkey) => {
+                self.crown(admin_pubkey.clone(), fact.at);
+                self.proofs.extend(proof.clone());
+            }
+            What::End => self.over = Some(fact.at),
+            _ => {}
+        }
+    }
+}
+
+impl Facts {
+    pub(crate) fn until(&self, at: u64) -> State {
+        let mut state = State::default();
+        let facts = self.list.iter().take_while(|fact| fact.at <= at);
+        facts.for_each(|fact| state.add(fact));
+        state
+    }
+
+    /// Whether whoever made this change could make it at that time.
+    pub(crate) fn allows(&self, fact: &Fact) -> bool {
+        let first = self
+            .list
+            .iter()
+            .find(|fact| matches!(fact.what, What::Start { .. }));
+        let at = fact.at.max(first.map_or(0, |fact| fact.at));
+        let state = self.until(at);
+        match &fact.what {
+            What::Leave { .. } => state.had(&fact.by, at),
+            What::Remove { target_pubkey, .. } if *target_pubkey == fact.by => {
+                state.had(&fact.by, at)
+            }
+            _ => state.admin == fact.by,
+        }
+    }
+
+    pub(crate) fn add(&mut self, fact: Fact) {
+        self.list.push(fact);
+        // A list of all members first: the rest of that moment changes it.
+        self.list.sort_by_cached_key(|fact| {
+            let is_start = matches!(fact.what, What::Start { .. });
+            (fact.at, !is_start, json(&fact.what))
+        });
+    }
+}
+
+/// Who is admin after these hand-overs, if each was signed by the one before.
+pub(crate) fn admin_after(id: &str, proofs: &[Json]) -> Option<String> {
+    let mut admin = id.get(..64)?.to_owned();
+    for proof in proofs {
+        let proof = Event::from_json(proof.to_string()).ok()?;
+        let tags = serde_json::to_value(&proof.tags).ok()?;
+        let signed = proof.kind.as_u16() == HAND_OVER && proof.verify().is_ok();
+        if !signed || proof.pubkey.to_hex() != admin || proof.content != id {
+            return None;
+        }
+        admin = tags[0][1].as_str()?.to_owned();
+    }
+    Some(admin)
+}
+
+/// A key that can be one: half of all damaged ones cannot (GRP-003).
+pub(crate) fn key(text: &str) -> Option<PublicKey> {
+    PublicKey::from_hex(text)
+        .ok()
+        .filter(|key| text.len() == 64 && key.xonly().is_ok())
+}
+
+impl Room {
+    pub(crate) fn new(id: &str) -> Self {
+        Self {
+            entry: Entry::deleted(id, 0),
+            facts: Facts::default(),
+            state: State::default(),
+        }
+    }
+
+    pub(crate) fn read(row: &Row) -> Option<Self> {
+        let facts: Facts = serde_json::from_str(row.text(2).ok()?).ok()?;
+        Some(Self {
+            entry: serde_json::from_str(row.text(1).ok()?).ok()?,
+            state: facts.until(u64::MAX),
+            facts,
+        })
+    }
+
+    pub(crate) fn save(&self) -> Statement {
+        Statement::new(
+            "INSERT OR REPLACE INTO group_chat (id, entry, facts, absent, admins)
+             VALUES (?1, ?2, ?3, ?4, ?5) RETURNING 1",
+            [
+                (&*self.entry.id).into(),
+                (&*json(&self.entry)).into(),
+                (&*json(&self.facts)).into(),
+                (&*json(&self.state.absent())).into(),
+                (&*json(&self.state.reigns())).into(),
+            ],
+        )
+    }
+
+    pub(crate) fn is_live(&self) -> bool {
+        !self.entry.deleted
+    }
+
+    pub(crate) fn is_old(&self) -> bool {
+        is_old(&self.entry.id)
+    }
+
+    pub(crate) fn is_archived(&self) -> bool {
+        self.number("archivedAt") > 0
+    }
+
+    pub(crate) fn is_task(&self) -> bool {
+        self.entry.data.as_ref().is_some_and(Group::is_task)
+    }
+
+    pub(crate) fn number(&self, field: &str) -> i64 {
+        let data = self.entry.data.as_ref();
+        let number = data.and_then(|data| data.unknown.get(field)?.as_i64());
+        number.unwrap_or(0)
+    }
+
+    pub(crate) fn admin(&self) -> &str {
+        &self.state.admin
+    }
+
+    /// Nobody, once it is gone.
+    pub(crate) fn members(&self) -> Vec<String> {
+        self.state.members().collect()
+    }
+
+    /// When we came in, whether it was a task then, and which group it replaces.
+    pub(crate) fn start(&self) -> (u64, bool, Option<&str>) {
+        let starts = self.facts.list.iter().filter_map(|fact| match &fact.what {
+            What::Start {
+                group_kind,
+                supersedes_group_id,
+                ..
+            } => Some((
+                fact.at,
+                is_session(group_kind),
+                supersedes_group_id.as_deref(),
+            )),
+            _ => None,
+        });
+        starts.min().unwrap_or_default()
+    }
+
+    /// All that a new member has to know.
+    pub(crate) fn whole(&self) -> What {
+        What::Start {
+            group_name: self.state.name.clone(),
+            group_name_at: self.state.named_at,
+            auto: self.state.auto,
+            member_pubkeys: self.members(),
+            group_kind: self.is_task().then(|| "session".into()),
+            supersedes_group_id: None,
+            admin_proofs: self.state.proofs.clone(),
+        }
+    }
+
+    /// As another device of this account has it. `None` if `me` is not in it.
+    pub(crate) fn learned(entry: Entry<Group>, me: &str) -> Option<Self> {
+        let mut room = Self::new(&entry.id);
+        let end = entry.updated_at.saturating_mul(1000);
+        let Some(data) = entry.data.as_ref().filter(|_| !entry.deleted) else {
+            room.entry.updated_at = entry.updated_at;
+            room.facts.gone = end + 999;
+            return Some(room);
+        };
+        let more = |field: &str| data.unknown.get(field);
+        let named = more("infoUpdatedAt").and_then(|info| info["name"].as_u64());
+        let proofs = more("adminProofs").and_then(Json::as_array);
+        let is_task = data.is_task();
+        room.facts.list = vec![Fact {
+            at: more("updatedAt").and_then(Json::as_u64).unwrap_or(end),
+            by: data.admin_pubkey.clone(),
+            what: What::Start {
+                group_name: data.name.clone(),
+                group_name_at: named.unwrap_or(0) * 1000,
+                auto: is_task && more("autoName").is_none_or(|name| *name == *data.name),
+                member_pubkeys: data.members.clone(),
+                group_kind: is_task.then(|| "session".into()),
+                supersedes_group_id: None,
+                admin_proofs: proofs.cloned().unwrap_or_default(),
+            },
+        }];
+        room.state = room.facts.until(u64::MAX);
+        // The entry says itself when it changed.
+        room.entry = entry;
+        room.state.has(me).then_some(room)
+    }
+
+    /// What a member sees of it.
+    pub(crate) fn face(&self) -> (&str, &str, Vec<String>) {
+        (&self.state.name, &self.state.admin, self.members())
+    }
+
+    /// Works out what the group is now, for `me`. `now` in milliseconds.
+    pub(crate) fn settle(&mut self, me: &str, now: u64) {
+        self.state = self.facts.until(u64::MAX);
+        if self.state.over.is_some() || !self.state.has(me) {
+            let went = self.state.went().get(me).copied();
+            let gone = self.state.over.or(went).unwrap_or(now);
+            // No name, key or anything else of it stays, unless something later came
+            // first: that is for when we are invited again.
+            self.facts.list.retain(|fact| fact.at > gone);
+            self.facts.gone = gone;
+            let seconds = (gone / 1000).max(self.entry.updated_at);
+            self.entry = Entry::deleted(&self.entry.id, seconds);
+            self.state = State::default();
+            return;
+        }
+        let last = self.facts.list.last().map_or(now, |fact| fact.at);
+        let (start, task, old) = self.start();
+        let old = old.map(str::to_owned);
+        let mut data = self.entry.data.take().unwrap_or_else(|| Group {
+            group_id: self.entry.id.clone(),
+            name: String::new(),
+            admin_pubkey: String::new(),
+            members: Vec::new(),
+            kind: Some(if task { "session" } else { "group" }.into()),
+            unknown: Default::default(),
+        });
+        data.name = self.state.name.clone();
+        data.admin_pubkey = self.state.admin.clone();
+        data.members = self.state.members().collect();
+        let more = &mut data.unknown;
+        more.entry("createdAt").or_insert(start.into());
+        more.entry("peerId")
+            .or_insert(group_number(&self.entry.id, task).into());
+        more.insert("updatedAt".into(), last.into());
+        if self.entry.deleted {
+            // Somebody added us on purpose, so it wins from an earlier delete.
+            self.entry.deliberate_add_at = Some(start / 1000);
+            more.insert("deliberateAddAt".into(), start.into());
+        }
+        let info = more.entry("infoUpdatedAt").or_insert(json!({}));
+        info["name"] = (self.state.named_at / 1000).into();
+        if self.state.auto {
+            more.insert("autoName".into(), self.state.name.clone().into());
+        }
+        if let Some(old) = old {
+            more.insert("supersededGroupIds".into(), json!([old]));
+        }
+        if !self.state.proofs.is_empty() {
+            more.insert("adminProofs".into(), json!(self.state.proofs));
+        }
+        self.entry.deleted = false;
+        self.entry.updated_at = self.entry.updated_at.max(last / 1000);
+        self.entry.data = Some(data);
+    }
+}

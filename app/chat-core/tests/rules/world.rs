@@ -44,6 +44,8 @@ pub struct Relay {
     pub refuses: bool,
     /// Says no to envelopes for this account only.
     pub refuses_for: Option<String>,
+    /// Gives what it has and never says that this was all.
+    pub never_ends: bool,
     /// Stays connected, and does nothing with an event, not even answer.
     pub silent: bool,
     /// Delivers everything twice.
@@ -152,7 +154,9 @@ impl Relay {
                     out.push((from, serde_json::from_str(&text).unwrap()));
                     self.fetched += 1;
                 }
-                out.push((from, json!(["EOSE", id])));
+                if !self.never_ends {
+                    out.push((from, json!(["EOSE", id])));
+                }
                 connection.asked.extend(only.asked);
             }
             "CLOSE" => {
@@ -246,6 +250,7 @@ struct Running {
     changes: Vec<Change>,
     networks: Vec<Network>,
     notes: Vec<String>,
+    people: Vec<Person>,
     /// What the changes so far add up to on the screen.
     screen: BTreeMap<Place, Message>,
     rows: BTreeMap<String, Chat>,
@@ -302,15 +307,25 @@ impl World {
         }
     }
 
-    /// Starts a new, empty device of this account and connects it.
+    /// Starts a new device of this account and connects it. Anna, Ben, Carl and Dora
+    /// have each other as contacts, and nothing else.
     pub fn device(&mut self, name: &str) -> usize {
-        self.device_with(keys(name))
+        let friends = ["anna", "ben", "carl", "dora"].into_iter();
+        let friends: Vec<String> = friends.filter(|f| *f != name).map(id).collect();
+        self.device_that_knows(keys(name), &friends)
     }
 
-    pub fn device_with(&mut self, keys: Keys) -> usize {
+    pub fn device_that_knows(&mut self, keys: Keys, contacts: &[String]) -> usize {
         let device = self.devices.len();
         let file = self.folder.path().join(format!("{device}.sqlite"));
-        let running = self.run(keys, file);
+        let mut running = self.run(keys, file);
+        let contact = |id: &String| {
+            let entry = json!({"id": id, "updatedAt": 1, "data": {"pubkey": id, "addedAt": 1}});
+            let values = [(&**id).into(), (&*entry.to_string()).into()];
+            Statement::new("INSERT INTO contact (id, entry) VALUES (?1, ?2)", values)
+        };
+        let contacts: Vec<Statement> = contacts.iter().map(contact).collect();
+        running.database.run(&contacts).unwrap();
         self.devices.push(running);
         self.start(device);
         device
@@ -331,6 +346,7 @@ impl World {
             changes: Vec::new(),
             networks: Vec::new(),
             notes: Vec::new(),
+            people: Vec::new(),
             screen: BTreeMap::new(),
             rows: BTreeMap::new(),
             clock_off: 0,
@@ -550,15 +566,96 @@ impl World {
         changes.remove(0)
     }
 
-    /// Makes `name` a contact, as part 4 will, and starts the app again.
-    pub fn knows(&mut self, device: usize, name: &str, kind: &str) {
-        self.sql(
-            device,
-            "INSERT INTO contact (id, entry, kind) VALUES (?1, '{}', nullif(?2, ''))",
-            &[&id(name), kind],
-        );
-        self.restart(device);
+    /// Makes `name` a contact, with this name.
+    pub fn knows(&mut self, device: usize, name: &str, role: Option<Role>) {
+        let command = Command::AddContact {
+            address: id(name),
+            name: name.into(),
+            role,
+            muted: false,
+        };
+        self.command(device, command);
         self.settle();
+    }
+
+    /// Makes a group with these people and returns its id.
+    pub fn group(&mut self, device: usize, name: &str, members: &[&str]) -> String {
+        self.changes(device);
+        let command = Command::NewGroup {
+            name: name.into(),
+            members: members.iter().map(|name| id(name)).collect(),
+        };
+        self.command(device, command);
+        self.settle();
+        self.added(device)
+    }
+
+    /// The chat that the device said to go to.
+    pub fn added(&mut self, device: usize) -> String {
+        let changes = self.changes(device);
+        let mut added = changes.iter().filter_map(|change| match change {
+            Change::Added { chat } => Some(chat.clone()),
+            _ => None,
+        });
+        let chat = added.next();
+        assert!(added.next().is_none(), "only one was added");
+        chat.unwrap_or_else(|| panic!("nothing was added: {changes:?}"))
+    }
+
+    /// In a group, or anywhere by the id of the chat.
+    pub fn write(&mut self, device: usize, chat: &str, text: &str) {
+        let command = Command::Send {
+            chat: chat.into(),
+            text: text.into(),
+            reply_to: None,
+        };
+        self.command(device, command);
+    }
+
+    /// The texts that the store of this device has for a chat, oldest first.
+    pub fn stored(&mut self, device: usize, chat: &str) -> Vec<String> {
+        let texts = "SELECT text FROM message WHERE chat = ?1 ORDER BY written_at, id";
+        let rows = self.sql(device, texts, &[chat]);
+        rows.iter()
+            .map(|row| row.text(0).unwrap().to_owned())
+            .collect()
+    }
+
+    /// Every table with what is in it, as text.
+    pub fn tables(&mut self, device: usize) -> Vec<(String, String)> {
+        let tables = "SELECT name FROM sqlite_schema WHERE type = 'table'";
+        let names = self.sql(device, tables, &[]);
+        let names = names.iter().map(|row| row.text(0).unwrap().to_owned());
+        let names: Vec<String> = names.collect();
+        let mut all = Vec::new();
+        for name in names {
+            let select = format!("SELECT * FROM \"{name}\"");
+            let rows = self.sql(device, select.leak(), &[]);
+            all.push((name, format!("{rows:?}")));
+        }
+        all
+    }
+
+    /// The tables that have this text anywhere.
+    pub fn tables_with(&mut self, device: usize, text: &str) -> Vec<String> {
+        let mut tables = self.tables(device);
+        tables.retain(|(_, rows)| rows.contains(text));
+        tables.into_iter().map(|(name, _)| name).collect()
+    }
+
+    /// Everyone this device can name.
+    pub fn people(&self, device: usize) -> &[Person] {
+        &self.devices[device].people
+    }
+
+    /// What a command did not do, and why.
+    pub fn failures(&mut self, device: usize) -> Vec<String> {
+        let changes = self.changes(device).into_iter();
+        let failed = |change| match change {
+            Change::Failed(why) => Some(why),
+            _ => None,
+        };
+        changes.filter_map(failed).collect()
     }
 
     pub fn now(&self) -> u64 {
@@ -573,11 +670,29 @@ impl World {
         self.relays[0].events.push(event);
     }
 
+    /// Whether the store has something to do.
+    pub fn is_storing(&self, device: usize) -> bool {
+        !self.devices[device].queue.0.is_empty()
+    }
+
+    /// The next batch the store has to do.
+    pub fn to_store(&self, device: usize) -> &[Statement] {
+        let next = self.devices[device].queue.0.front();
+        next.map_or(&[], |(_, batch)| batch)
+    }
+
     /// The store works off one batch.
     pub fn step_store(&mut self, device: usize) {
         let running = &mut self.devices[device];
         let (ticket, batch) = running.queue.0.pop_front().unwrap();
         let answer = running.database.run(&batch);
+        self.give(device, Input::Stored { ticket, answer });
+    }
+
+    /// The store does not do the next batch.
+    pub fn fail_store(&mut self, device: usize) {
+        let (ticket, _) = self.devices[device].queue.0.pop_front().unwrap();
+        let answer = Err(StoreError("the disk is full".into()));
         self.give(device, Input::Stored { ticket, answer });
     }
 
@@ -598,13 +713,18 @@ impl World {
 
     /// The row of this chat as it is on screen now.
     pub fn row(&self, device: usize, chat: &str) -> Option<&Chat> {
-        self.devices[device].rows.get(&id(chat))
+        self.chat(device, &id(chat))
+    }
+
+    /// The same by the id of a chat, for a group.
+    pub fn chat(&self, device: usize, chat: &str) -> Option<&Chat> {
+        self.devices[device].rows.get(chat)
     }
 
     /// The chats in the list, from top to bottom.
     pub fn list(&self, device: usize) -> Vec<&str> {
         let mut rows: Vec<&Chat> = self.devices[device].rows.values().collect();
-        rows.sort_by_key(|row| row.last.as_ref().map(|m| std::cmp::Reverse(m.written_at)));
+        rows.sort_by_key(|row| std::cmp::Reverse((row.is_pinned, row.at)));
         rows.iter().map(|row| &*row.id).collect()
     }
 
@@ -625,6 +745,7 @@ impl World {
             match change {
                 Change::Log(line) => running.notes.push(line),
                 Change::Network(network) => running.networks.push(network),
+                Change::People(people) => running.people = people,
                 change => {
                     running.show(&change);
                     running.changes.push(change);
@@ -812,6 +933,13 @@ impl Running {
                 return;
             }
             Change::NotSent { id } => return self.screen.retain(|place, _| place.id != *id),
+            Change::Deleted { ids } => {
+                return self.screen.retain(|place, _| !ids.contains(&place.id));
+            }
+            Change::Gone { chat, .. } => {
+                self.rows.remove(chat);
+                return self.screen.retain(|_, message| message.chat != *chat);
+            }
             _ => return,
         };
         for message in messages {

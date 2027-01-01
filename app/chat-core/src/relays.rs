@@ -4,6 +4,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use nostr::{Event, EventId, Filter, Keys, Kind, PublicKey, RelayUrl, Timestamp};
 use phantomyard_chat_protocol::crypto::{envelope, Rumor};
+use phantomyard_chat_protocol::group_control::rumor_instant;
 use phantomyard_chat_protocol::relay::{Conversation, Heard, Incoming, Progress, Publication};
 use phantomyard_chat_protocol::relay_health::RelayHealthTracker;
 use serde_json::{json, Value as Json};
@@ -38,8 +39,9 @@ const THEN_AFTER_MS: &[u64] = &[12_000, 25_000];
 const CHECK_AFTER: u64 = 2_000;
 const HOUR: u64 = 3_600_000;
 
-/// The names of our subscriptions. Only the first stays open.
+/// The names of our subscriptions. Only the first two stay open.
 const INBOX: &str = "inbox";
+const PEOPLE: &str = "people";
 pub(crate) const LOOK: &str = "look";
 pub(crate) const OLDER: [&str; 2] = ["older 1", "older 2"];
 const CHECK: &str = "check";
@@ -54,6 +56,12 @@ pub(crate) fn wait_ms(attempts: u32) -> u64 {
 pub(crate) struct Packet {
     pub(crate) event: Rumor,
     pub(crate) reader: PublicKey,
+    /// The message it is, changes or confirms. Empty if it goes out whatever becomes of
+    /// any message: a change to a group, or a delete.
+    pub(crate) about: String,
+    /// Older messages for a new member: which. It is in the store as that, and `event`
+    /// says nothing until it goes out ([`crate::Core::read_older`]).
+    older: Option<Vec<String>>,
     course: Course,
     /// With a connection, and with the whole wait after it.
     attempts: u32,
@@ -71,14 +79,25 @@ enum Course {
 }
 
 impl Packet {
-    pub(crate) fn new(event: Rumor, reader: PublicKey) -> Self {
+    pub(crate) fn new(event: Rumor, reader: PublicKey, about: &str) -> Self {
         Self {
             event,
             reader,
+            about: about.into(),
+            older: None,
             course: Course::Stored,
             attempts: 0,
             next_at: 0,
         }
+    }
+
+    pub(crate) fn older(self, ids: Vec<String>) -> Self {
+        let older = Some(ids);
+        Self { older, ..self }
+    }
+
+    pub(crate) fn is_older(&self) -> bool {
+        self.older.is_some()
     }
 
     pub(crate) fn repeat(self, now: u64) -> Self {
@@ -95,6 +114,10 @@ impl Packet {
         tag(&self.event, "receipt-type") == Some("read")
     }
 
+    pub(crate) fn is_about_a_message(&self) -> bool {
+        !self.about.is_empty() || self.is_older()
+    }
+
     pub(crate) fn secret(self, now: u64) -> Self {
         Self {
             course: Course::Secret,
@@ -103,9 +126,17 @@ impl Packet {
         }
     }
 
-    /// Not a receipt or a repeat: those send themselves.
+    /// Not a receipt or a repeat: those send themselves. And not older messages that no relay
+    /// takes: it does not stay connected for those.
     pub(crate) fn is_from_person(&self) -> bool {
-        !matches!(self.course, Course::Repeat(_)) && tag(&self.event, "receipt-type").is_none()
+        let itself = matches!(self.course, Course::Repeat(_)) || self.is_rare();
+        !itself && tag(&self.event, "receipt-type").is_none()
+    }
+
+    /// Older messages for a new member never fail. After so many attempts they have one
+    /// every hour and one with each connection, while the app is visible.
+    fn is_rare(&self) -> bool {
+        self.is_older() && self.attempts >= HOPELESS_ATTEMPTS
     }
 
     /// Whether to stay connected in the background for it. A receipt gets one
@@ -118,27 +149,51 @@ impl Packet {
         self.course == Course::Stored
     }
 
-    /// `about` is the message it is or belongs to, `edited` the time of an edit.
-    /// Comes after those in the batch. Saves nothing, and returns no row, if they
-    /// were refused.
-    pub(crate) fn save(&self, about: &str, edited: Option<u64>) -> Statement {
+    /// Comes in the batch after what it is about, for an edit the one of the time
+    /// `edited`. Saves nothing, and returns no row, if that was refused.
+    pub(crate) fn save(&self, edited: Option<u64>) -> Statement {
+        if let Some(ids) = &self.older {
+            return Statement::new(
+                "INSERT OR REPLACE INTO older (chat, reader, message, at)
+                 SELECT chat, ?2, id, ?4 FROM message
+                 WHERE chat = ?1 AND id IN (SELECT value FROM json_each(?3)) RETURNING 1",
+                [
+                    tag(&self.event, "group").unwrap_or_default().into(),
+                    (&*self.reader.to_hex()).into(),
+                    (&*json!(ids).to_string()).into(),
+                    (rumor_instant(&self.event) as i64).into(),
+                ],
+            );
+        }
         let event = serde_json::to_string(&self.event).expect("an event is always JSON");
         Statement::new(
             "INSERT INTO outgoing (id, reader, event, about)
-             SELECT ?1, ?2, ?3, ?4 WHERE EXISTS (
+             SELECT ?1, ?2, ?3, ?4 WHERE ?4 = '' OR EXISTS (
                  SELECT 1 FROM message WHERE id = ?4 AND (?5 IS NULL OR edited_at = ?5))
              ON CONFLICT DO NOTHING RETURNING 1",
             [
                 (&*self.event.id).into(),
                 (&*self.reader.to_hex()).into(),
                 (&*event).into(),
-                about.into(),
+                (&*self.about).into(),
                 edited.map_or(Value::Null, |at| (at as i64).into()),
             ],
         )
     }
 
     pub(crate) fn remove(&self) -> Statement {
+        if let Some(ids) = &self.older {
+            return Statement::new(
+                "DELETE FROM older WHERE chat = ?1 AND reader = ?2 AND at <= ?4
+                     AND message IN (SELECT value FROM json_each(?3))",
+                [
+                    tag(&self.event, "group").unwrap_or_default().into(),
+                    (&*self.reader.to_hex()).into(),
+                    (&*json!(ids).to_string()).into(),
+                    (rumor_instant(&self.event) as i64).into(),
+                ],
+            );
+        }
         Statement::new(
             "DELETE FROM outgoing WHERE id = ?1 AND reader = ?2",
             [(&*self.event.id).into(), (&*self.reader.to_hex()).into()],
@@ -150,7 +205,7 @@ impl Packet {
         let event = serde_json::from_str(row.text(1)?).map_err(damaged)?;
         let reader = PublicKey::from_hex(row.text(0)?);
         let reader = reader.map_err(|_| StoreError("a waiting event has no reader".into()))?;
-        Ok(Self::new(event, reader))
+        Ok(Self::new(event, reader, row.text(2)?))
     }
 
     /// Whether to stop trying. `date` is what the clock says: only that compares with
@@ -160,20 +215,24 @@ impl Packet {
         let hopeless = self.attempts >= HOPELESS_ATTEMPTS && date > written + HOPELESS_MS;
         self.next_at <= now
             && if self.is_stored() {
-                hopeless
+                hopeless && !self.is_older()
             } else {
                 self.attempts > 0
             }
     }
 }
 
-/// All that waits, except what has failed: that waits for "try again".
-fn outgoing() -> Statement {
+/// All that waits, except what has failed: that waits for "try again". And except what is
+/// about a message that is out of sight. With `back`, only what is about the messages of
+/// this group that are in `message` again, and not yet out of `outside`.
+pub(crate) fn outgoing(back: Option<&str>) -> Statement {
     Statement::new(
-        "SELECT reader, event FROM outgoing WHERE NOT EXISTS (
+        "SELECT reader, event, about FROM outgoing WHERE NOT EXISTS (
              SELECT 1 FROM message WHERE message.id = outgoing.id AND state = -1)
+             AND (about = '' OR EXISTS (SELECT 1 FROM message WHERE message.id = about))
+             AND (?1 IS NULL OR about IN (SELECT id FROM outside WHERE chat = ?1))
          ORDER BY number",
-        [],
+        [back.map_or(Value::Null, Value::from)],
     )
 }
 
@@ -286,9 +345,21 @@ impl Relay {
     }
 
     pub(crate) fn request(&mut self, url: &str, id: &str, filter: Filter, out: &mut Outside) {
-        // It cannot fail: the names are ours, and there are five.
+        // It cannot fail: the names are ours, and there are six.
         if let Ok(request) = self.conversation.request(id, vec![filter]) {
             out.sockets.send(url, request.frame().to_string());
+            let _ = self.conversation.subscribed(request);
+        }
+    }
+
+    /// Asks for what these people say about themselves, now and at every connection.
+    fn follow(&mut self, url: &str, people: &[PublicKey], out: &mut Outside) {
+        let filter = Filter::new().kind(Kind::Metadata).authors(people.to_vec());
+        if people.is_empty() {
+            self.conversation.unsubscribe(PEOPLE);
+        } else if self.is_open() {
+            self.request(url, PEOPLE, filter, out);
+        } else if let Ok(request) = self.conversation.request(PEOPLE, vec![filter]) {
             let _ = self.conversation.subscribed(request);
         }
     }
@@ -327,6 +398,8 @@ pub(crate) struct News {
 pub(crate) struct Relays {
     keys: Keys,
     pub(crate) inbox: Filter,
+    /// Whose profiles to ask for.
+    people: Vec<PublicKey>,
     /// The list that came with the app.
     shipped: String,
     pub(crate) relays: BTreeMap<String, Relay>,
@@ -334,6 +407,8 @@ pub(crate) struct Relays {
     /// Oldest first.
     pub(crate) packets: BTreeMap<u64, Packet>,
     numbers: u64,
+    /// Older messages for a new member that are due. The text has to be read first.
+    pub(crate) to_read: Vec<(u64, Packet)>,
     /// How many times the last connection went away, and whether there was one when
     /// we last counted.
     losses: u64,
@@ -390,11 +465,13 @@ impl Relays {
         let mut relays = Self {
             keys: keys.clone(),
             inbox: Filter::new().kind(Kind::GiftWrap).pubkey(keys.public_key()),
+            people: Vec::new(),
             shipped: list(&urls),
             relays: BTreeMap::new(),
             health,
             packets: BTreeMap::new(),
             numbers: 0,
+            to_read: Vec::new(),
             losses: 0,
             was_connected: false,
             online: true,
@@ -415,7 +492,7 @@ impl Relays {
     /// What [`Self::read`] needs from the store.
     pub(crate) fn stored(&self) -> [Statement; 3] {
         [
-            outgoing(),
+            outgoing(None),
             // A list from before an update does not win from the one in the update.
             Statement::new(
                 "SELECT relays FROM relay_list WHERE shipped = ?1",
@@ -470,6 +547,18 @@ impl Relays {
             }
         }
         self.replace(urls);
+        for (url, relay) in &mut self.relays {
+            relay.follow(url, &self.people, out);
+        }
+    }
+
+    pub(crate) fn follow(&mut self, people: Vec<PublicKey>, out: &mut Outside) {
+        if self.people != people {
+            self.people = people;
+            for (url, relay) in &mut self.relays {
+                relay.follow(url, &self.people, out);
+            }
+        }
     }
 
     fn replace(&mut self, urls: Vec<String>) {
@@ -488,10 +577,19 @@ impl Relays {
     }
 
     pub(crate) fn add(&mut self, packets: Vec<Packet>, now: u64) {
-        if packets.iter().any(Packet::is_from_person) {
-            self.open_to_send(now);
-        }
         for packet in packets {
+            let same = |p: &Packet| {
+                let group = |p: &Packet| tag(&p.event, "group").map(str::to_owned);
+                p.is_older() && p.reader == packet.reader && group(p) == group(&packet)
+            };
+            // One for each new member: it takes all there is for them. This comes with every
+            // write, so it must change nothing, not even the connection.
+            if packet.is_older() && self.packets.values().any(same) {
+                continue;
+            }
+            if packet.is_from_person() {
+                self.open_to_send(now);
+            }
             self.numbers += 1;
             let next_at = packet.next_at.max(now);
             let packet = Packet { next_at, ..packet };
@@ -510,7 +608,8 @@ impl Relays {
         if std::mem::replace(&mut self.was_connected, connected) && !connected {
             self.losses += 1;
             // Being offline is no attempt.
-            for packet in self.packets.values_mut().filter(|p| p.is_stored()) {
+            let counts = |p: &&mut Packet| p.is_stored() && !p.is_rare();
+            for packet in self.packets.values_mut().filter(counts) {
                 packet.attempts = 0;
             }
         }
@@ -559,7 +658,10 @@ impl Relays {
     /// No packet waits any longer for its next attempt. A repeat does: it waits for
     /// the other device, not for a relay.
     fn all_due(&mut self, now: u64) {
-        for packet in self.packets.values_mut().filter(|p| p.is_stored()) {
+        // A look in the background, every two minutes, is not for the rare ones.
+        let looks = self.hidden.is_some();
+        let waits = |p: &&mut Packet| p.is_stored() && !(looks && p.is_rare());
+        for packet in self.packets.values_mut().filter(waits) {
             packet.next_at = now;
             // This cuts the last wait short, so that attempt does not count.
             packet.attempts = packet.attempts.min(HOPELESS_ATTEMPTS).saturating_sub(1);
@@ -593,7 +695,7 @@ impl Relays {
     pub(crate) fn next_wake(&self) -> Option<u64> {
         let open = || self.relays.values().filter(|relay| relay.is_open());
         let connected = self.is_connected();
-        let ends = |p: &&Packet| connected || p.attempts > 0;
+        let ends = |p: &&Packet| connected || p.attempts > 0 && !p.is_older();
         let packets = self.packets.values().filter(ends);
         let unanswered = open().flat_map(|relay| relay.unanswered.values());
         let questions = open().flat_map(|relay| {
@@ -687,9 +789,45 @@ impl Relays {
             packet.next_at = now + wait;
             packet.course = Course::Repeat(rest);
         } else {
-            packet.next_at = now + wait_ms(packet.attempts);
+            let wait = if packet.is_rare() {
+                HOUR
+            } else {
+                wait_ms(packet.attempts)
+            };
+            packet.next_at = now + wait;
             packet.attempts += 1;
         }
+        let packet = packet.clone();
+        if packet.is_older() {
+            // Until it is read, a late yes to the last attempt still counts.
+            for relay in self.relays.values_mut() {
+                if let Some(last) = relay.unanswered.get_mut(&number) {
+                    last.packet.next_at = packet.next_at;
+                }
+            }
+            self.to_read.push((number, packet));
+        } else {
+            self.give(number, &packet, now, out);
+        }
+    }
+
+    /// The attempt goes on, now that it is known what these older messages say.
+    pub(crate) fn give_older(
+        &mut self,
+        number: u64,
+        event: Rumor,
+        ids: Vec<String>,
+        now: u64,
+        out: &mut Outside,
+    ) {
+        // Not if it was withdrawn since.
+        if let Some(packet) = self.packets.get(&number).cloned() {
+            let packet = Packet { event, ..packet };
+            self.give(number, &packet.older(ids), now, out);
+        }
+    }
+
+    fn give(&mut self, number: u64, packet: &Packet, now: u64, out: &mut Outside) {
         let (keys, date) = (&self.keys, out.clock.now_ms());
         let made = envelope(&mut out.random, &packet.event, keys, &packet.reader, date);
         // It fails for a text that is too long, and `send` keeps those out.
@@ -708,6 +846,10 @@ impl Relays {
                 out.sockets.send(url, publication.frame().to_string());
                 let before = relay.unanswered.remove(&number);
                 let mut envelopes = before.map_or(Vec::new(), |last| last.envelopes);
+                if packet.is_older() {
+                    // Another attempt may say something else.
+                    envelopes.clear();
+                }
                 if envelopes.len() == REMEMBERED {
                     envelopes.remove(0);
                 }
@@ -740,12 +882,17 @@ impl Relays {
         };
         let mut send = |frame: &Json| out.sockets.send(url, frame.to_string());
         frames.iter().for_each(&mut send);
-        let mut arrived = Vec::new();
+        let (mut arrived, mut again) = (Vec::new(), Vec::new());
         relay.unanswered.retain(|number, last| {
             let progress = last.publication.heard(&heard, &relay.conversation);
             // Too late is for the next attempt, if there is one: the wake-up is due.
             if progress == Progress::SendAgain && now < last.packet.next_at {
-                send(last.publication.frame());
+                if !last.packet.is_older() {
+                    send(last.publication.frame());
+                } else if matches!(heard, Heard::SignedIn) {
+                    // The text may be gone since.
+                    again.push(*number);
+                }
             }
             let yes = match &heard {
                 Heard::Answer {
@@ -755,7 +902,9 @@ impl Relays {
                 } if last.envelopes.contains(event_id) => event_id,
                 _ => return true,
             };
-            arrived.push(*number);
+            // Of older messages it says which, and there may be more.
+            let what = Some(&last.packet).filter(|packet| packet.is_older());
+            arrived.push((*number, what.cloned()));
             // A relay may keep the other person's copy from us, so our own says
             // whether it really has what it took.
             let own = last.packet.reader == self.keys.public_key();
@@ -767,8 +916,16 @@ impl Relays {
         });
         // A repeat goes on, unless this was the last.
         let goes_on = |packet: &Packet| !packet.is_stored() && packet.attempts == 0;
-        arrived.retain(|n| self.packets.get(n).is_some_and(|p| !goes_on(p)));
-        let arrived = arrived.iter().filter_map(|n| self.packets.remove(n));
+        arrived.retain(|(n, _)| self.packets.get(n).is_some_and(|p| !goes_on(p)));
+        for number in again {
+            if let Some(packet) = self.packets.get_mut(&number) {
+                packet.next_at = now;
+            }
+        }
+        let arrived = arrived.into_iter().filter_map(|(n, what)| {
+            let packet = self.packets.remove(&n)?;
+            Some(what.unwrap_or(packet))
+        });
         news.confirmed.extend(arrived);
         let (subscription, event, refused) = match heard {
             Heard::Incoming(Incoming::Event {
@@ -810,6 +967,10 @@ impl Relays {
                 }
                 send(&relay.conversation.unsubscribe(CHECK));
                 relay.check_at = Some(now);
+            }
+            (PEOPLE, _) => {
+                news.event = event;
+                return news;
             }
             (_, None) if refused => {
                 // After 5, 10, 20 seconds and so on, at the longest 5 minutes.

@@ -140,6 +140,22 @@ fn signed<R: Rng + CryptoRng>(
         .map_err(|_| Error::InvalidEvent)
 }
 
+/// For [`hand_over`]: data of one app (NIP-78). It is never published.
+pub const HAND_OVER: u16 = 78;
+
+/// The proof that an admin made `to` the admin of a group. A new member needs it: the
+/// id of the group names only the first admin.
+pub fn hand_over<R: Rng + CryptoRng>(
+    random: &mut R,
+    admin: &Keys,
+    group: &str,
+    to: &PublicKey,
+    now_ms: u64,
+) -> Result<Event> {
+    let tags = vec![vec!["p".into(), to.to_hex()]];
+    signed(random, admin, HAND_OVER, group.into(), tags, now_ms)
+}
+
 /// `sendTyping` / `sendRecording`: who is told, and in which group. Relays pass
 /// it on without storing it, so it is signed but not encrypted.
 pub fn typing_event(

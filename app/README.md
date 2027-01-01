@@ -14,7 +14,7 @@ the same API the Electron app exposed, so the PWA runs unchanged.
 | `src-tauri/` | Rust shell (the Electron main process): window, tray, start at login, permission prompts, the bridge to the engine, diagnostics log. `src/api.js` injects `window.phantomchatDesktop`. |
 | `chat-protocol/` | What a phantom and the chat app must do the same way: encryption, message envelope, group rules, relay conversation. No files, sockets or clock; it also runs in a browser (#1283). |
 | `chat-core/` | The rules of the new chat app (#1283): what to store, send and show, for desktop, phone and browser. Its [README](chat-core/README.md) says how it runs. Not in the app yet. |
-| `chat-native/` | What `chat-core` needs from a computer or phone. The SQLite file, the connections, the account key in the system's keychain and the loop that drives one core. On Linux it needs `libdbus-1-dev` to build. |
+| `chat-native/` | What `chat-core` needs from a computer or phone. The SQLite file, the connections, the account key in the system's keychain, the loop that drives one core, and log out, which removes all of it. On Linux it needs `libdbus-1-dev` to build. |
 | `engine/` | The phantombot engine: every command, plus the desktop services Electron main ran (Decision Model, Embeddings, Voice models, Local tools, Scan) in `engine/src/desktop/`. |
 | `scripts/` | Release helpers: macOS DMG notarization, the fail-closed Windows signature check and its real-signature test. |
 | `console/` | `phantomyard-ai.com`, the Windows console launcher (built by `scripts/console-launcher.mjs` on Windows). |
