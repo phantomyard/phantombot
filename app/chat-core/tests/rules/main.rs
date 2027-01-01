@@ -10,6 +10,7 @@ mod history;
 mod members;
 mod model;
 mod old_groups;
+mod out_of_sight;
 mod relays;
 mod requests;
 mod search;

@@ -175,13 +175,17 @@ impl Packet {
     }
 }
 
-/// All that waits, except what has failed: that waits for "try again".
-fn outgoing() -> Statement {
+/// All that waits, except what has failed: that waits for "try again". And except what is
+/// about a message that is out of sight. With `back`, only what is about the messages of
+/// this group that are in `message` again, and not yet out of `outside`.
+pub(crate) fn outgoing(back: Option<&str>) -> Statement {
     Statement::new(
         "SELECT reader, event, about FROM outgoing WHERE NOT EXISTS (
              SELECT 1 FROM message WHERE message.id = outgoing.id AND state = -1)
+             AND (about = '' OR EXISTS (SELECT 1 FROM message WHERE message.id = about))
+             AND (?1 IS NULL OR about IN (SELECT id FROM outside WHERE chat = ?1))
          ORDER BY number",
-        [],
+        [back.map_or(Value::Null, Value::from)],
     )
 }
 
@@ -438,7 +442,7 @@ impl Relays {
     /// What [`Self::read`] needs from the store.
     pub(crate) fn stored(&self) -> [Statement; 3] {
         [
-            outgoing(),
+            outgoing(None),
             // A list from before an update does not win from the one in the update.
             Statement::new(
                 "SELECT relays FROM relay_list WHERE shipped = ?1",

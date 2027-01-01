@@ -106,6 +106,10 @@ up with the same group, and a change from someone who was not admin at that mome
   - What is kept: the text with its writer and time, in the same file as all messages.
   - How long: until 30 days after the next start of the app. It goes at once with the group, with the contact who wrote it, and when the message is deleted.
   - How much: 1,000,000 characters of each person in each group, where a message counts as 200 more than its text. The newest stay.
+  - What waits to be sent about it, such as the message itself, an edit, a reaction or a receipt, stays in `outgoing` and is not sent: `relays::outgoing` leaves it out, also at a start.
+    When the message comes back, the same batch hands it to `Relays` again, for who did not get it yet. So it goes out by itself and not by "try again": the store has
+    all that is needed, and the person never saw that it was stopped. Only what had failed before comes back as failed. When the message goes for good, a trigger takes the rows.
+    A delete for everyone is about no message in there, and always goes out: others may have what it deletes.
   - Ticks go when a message goes, and an edit stays in the text. A reaction stays where it is, and shows if it was made by a member.
 - **Older messages and deletes by the admin** count if they are from who was admin at the time of sending (GRP-044, DEL-082), also when we hear of a
   hand-over later. `message.given_by` and `given_at` say who sent an older message on, and `group_chat.admins` who was admin when. `sort_out` moves
@@ -278,6 +282,7 @@ A message that has failed is not in memory any more; only "try again" brings it 
   who hears of the removal first keeps the old one. To undo the edit, the earlier text of every edited message would have to be kept.
 - Someone who was removed and added again while they were offline: if their own app hears of the removal first, the group goes from it with
   everything in it (DEL-060), also what they wrote and no relay has yet. They get the earlier conversation from the admin, as any new member.
+- A reaction that waits, to an older message that the admin sent on and that is out of sight: if the writer's own copy comes then, the reaction goes out after the next start only.
 - Someone who takes a reaction back or gives it again while they are not in the group: the earlier one does not come back.
 
 ## Search
@@ -307,7 +312,7 @@ relay, so a field we do not know survives, and a deleted one stays as a deleted 
 | `deleted` | DEL-001 to DEL-005, DEL-010, DEL-029, DEL-041, DEL-080, DEL-082 |
 | `read_position` | MSG-081, MSG-084, MSG-086, SYN-020. `chat` is the chat's own id, as in `chat.id` and `message.chat`; part 5 converts the keys of the read-state record where it reads and writes it |
 | `catalog` | GRP-060, SYN-010 to SYN-012, SYN-050, SYN-052, LST-001, LST-010 |
-| `outgoing` | MSG-020, MSG-021, GRP-019, DEL-044 |
+| `outgoing` | MSG-020, MSG-021, GRP-019, DEL-044, DEL-065 |
 | `handled` | MSG-041 to MSG-043, SYN-030 |
 | `unread` | REL-040, MSG-043, MSG-046, GRP-042, DEL-063, DEL-064 |
 | `relay` | REL-041, SEC-022 |

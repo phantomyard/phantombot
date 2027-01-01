@@ -54,7 +54,7 @@ fn delete(group: &str) -> Command {
     }
 }
 
-fn own_id(who: &str) -> String {
+pub fn own_id(who: &str) -> String {
     format!("{}{:032x}", id(who), 7)
 }
 
@@ -62,7 +62,7 @@ fn added(who: &str) -> Value {
     json!({"type": "group_add_member", "targetPubkey": id(who)})
 }
 
-fn removed(who: &str) -> Value {
+pub fn removed(who: &str) -> Value {
     json!({"type": "group_remove_member", "targetPubkey": id(who)})
 }
 
@@ -70,7 +70,7 @@ fn named(name: &str) -> Value {
     json!({"type": "group_info_update", "groupName": name})
 }
 
-fn handed(from: &str, to: &str, group: &str, at: u64) -> Value {
+pub fn handed(from: &str, to: &str, group: &str, at: u64) -> Value {
     let mut random = StdRng::seed_from_u64(at);
     let to = keys(to).public_key();
     let proof = hand_over(&mut random, &keys(from), group, &to, at).unwrap();
@@ -113,7 +113,7 @@ fn hears_between_restarts(world: &mut World, name: &str, events: &[Event]) -> us
 }
 
 /// Every order of these, up to the 120 of five. Of more, as many different ones.
-fn orders(events: &[Event]) -> Vec<Vec<Event>> {
+pub fn orders(events: &[Event]) -> Vec<Vec<Event>> {
     let mut random = StdRng::seed_from_u64(1);
     let count = (1..=events.len()).product::<usize>().min(120);
     let (mut all, mut seen) = (Vec::new(), BTreeSet::new());
@@ -540,7 +540,7 @@ fn grp_044_a_false_older_message_takes_the_place_of_none() {
 }
 
 /// The id of what is in this envelope for Dora.
-fn inner(event: &Event) -> String {
+pub fn inner(event: &Event) -> String {
     let rumor = phantomyard_chat_protocol::crypto::unwrap_nip17(event, &keys("dora"));
     rumor.unwrap().id
 }

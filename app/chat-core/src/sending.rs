@@ -369,9 +369,15 @@ impl Core {
         let id = &packet.event.id;
         let mut batch = vec![packet.remove()];
         if packet.reader != self.keys.public_key() || tag(&packet.event, "p").is_none() {
+            let sent = [(&**id).into(), (State::Sent as i64).into()];
+            // It may have gone out of sight since.
+            batch.push(Statement::new(
+                "UPDATE outside SET state = ?2 WHERE id = ?1 AND state < ?2",
+                sent.clone(),
+            ));
             let sent = Statement::new(
                 "UPDATE message SET state = ?2 WHERE id = ?1 AND state < ?2 RETURNING 1",
-                [(&**id).into(), (State::Sent as i64).into()],
+                sent,
             );
             batch.insert(0, sent);
         }

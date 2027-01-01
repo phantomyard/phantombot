@@ -145,7 +145,9 @@ BEGIN SELECT RAISE(IGNORE); END;
 -- `message_outside`, and does because it stands below it.
 CREATE TRIGGER message_first_hand BEFORE INSERT ON message WHEN new.given_by IS NULL BEGIN
   DELETE FROM message WHERE id = new.id AND given_by IS NOT NULL;
-  DELETE FROM outside WHERE id = new.id AND given_by IS NOT NULL;
+  -- What waits about it goes on with the own copy, so this is not for good.
+  UPDATE outside SET given_by = '' WHERE id = new.id AND given_by IS NOT NULL;
+  DELETE FROM outside WHERE id = new.id AND given_by = '';
 END;
 
 -- The members who have to confirm an own message in a group. When all have, the
@@ -262,6 +264,13 @@ CREATE TABLE outgoing (
   UNIQUE (id, reader)
 ) STRICT;
 CREATE INDEX outgoing_about ON outgoing (about);
+-- While a message is in `outside`, what waits about it stays here and is not sent. When
+-- it goes from there for good, and not back to `message`, that goes too.
+CREATE TRIGGER outside_gone AFTER DELETE ON outside
+WHEN old.given_by IS NOT '' AND NOT EXISTS (SELECT 1 FROM message WHERE id = old.id) BEGIN
+  DELETE FROM outgoing WHERE about = old.id;
+  DELETE FROM unconfirmed WHERE message = old.id;
+END;
 
 -- Envelopes that need no second look.
 CREATE TABLE handled (event TEXT PRIMARY KEY) STRICT, WITHOUT ROWID;

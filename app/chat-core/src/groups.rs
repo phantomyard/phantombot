@@ -7,7 +7,7 @@ use serde_json::{json, Value as Json};
 use crate::deletes::wipe;
 use crate::messages::views_in;
 use crate::receiving::{chat_of, handled};
-use crate::relays::Packet;
+use crate::relays::{outgoing, Packet};
 use crate::requests::Request;
 use crate::room::{key, Fact, Room, What, UNNAMED};
 use crate::store::{Answer, Row, Statement};
@@ -428,6 +428,8 @@ impl Core {
         let was_live = before.as_ref().is_some_and(Room::is_live);
         if live {
             let me = self.me();
+            // What waits about a message that is back. Not for those who went now.
+            self.relays.read_packets(&rows[6], self.now);
             self.relays.withdraw(|_, packet| {
                 let gone = after.went.contains(&packet.reader.to_hex());
                 gone && packet.is_about_a_message() && chat_of(&packet.event, &me) == id
@@ -502,8 +504,8 @@ macro_rules! columns {
 /// somebody who was not in the group then, or sent on by somebody who was not admin, and
 /// puts back what was taken out and does count, as the changes of the group are now. It is
 /// as read or unread as it was. The first returns the ids that are deleted, the third those
-/// that went, and the fourth those that are back.
-fn sort_out(group: &str) -> [Statement; 6] {
+/// that went, the fourth those that are back, and the fifth what waits to be sent about these.
+fn sort_out(group: &str) -> [Statement; 7] {
     let id = || Vec::from([group.into()]);
     let new = |sql| Statement::new(sql, id());
     [
@@ -536,6 +538,7 @@ fn sort_out(group: &str) -> [Statement; 6] {
                  WHERE read_position.chat = outside.chat), 0)
              FROM outside WHERE chat = ?1 ON CONFLICT DO NOTHING RETURNING id"
         )),
+        outgoing(Some(group)),
         new("DELETE FROM outside WHERE chat = ?1
                  AND EXISTS (SELECT 1 FROM message WHERE message.id = outside.id)"),
         // The newest of each, however much somebody sends.
@@ -549,30 +552,44 @@ fn sort_out(group: &str) -> [Statement; 6] {
     ]
 }
 
-/// What waits for those who leave, or are removed, goes. `went` is who and when, as JSON.
-fn without(group: &str, went: &str) -> [Statement; 3] {
-    let values = || [group.into(), went.into()];
-    [
-        // Nobody waits for them any more (GRP-009).
-        Statement::new(
-            "UPDATE message SET state = 2 WHERE state IN (0, 1) AND chat = ?1
-                 AND id IN (SELECT message FROM unconfirmed
-                     WHERE reader IN (SELECT key FROM json_each(?2)))
-                 AND NOT EXISTS (SELECT 1 FROM unconfirmed WHERE message = message.id AND has = 0
-                     AND reader NOT IN (SELECT key FROM json_each(?2)))",
-            values(),
-        ),
-        Statement::new(
-            "DELETE FROM unconfirmed WHERE reader IN (SELECT key FROM json_each(?2))
-                 AND message IN (SELECT id FROM message WHERE chat = ?1)",
-            values(),
-        ),
-        Statement::new(
-            "DELETE FROM outgoing WHERE reader IN (SELECT key FROM json_each(?2))
-                 AND about IN (SELECT id FROM message WHERE chat = ?1)",
-            values(),
-        ),
-    ]
+/// What waits for somebody, where the message is in this table.
+macro_rules! waits_in {
+    ($table:literal) => {
+        [
+            // Nobody waits for them any more (GRP-009).
+            concat!(
+                "UPDATE ",
+                $table,
+                " SET state = 2 WHERE state IN (0, 1) AND chat = ?1
+                     AND id IN (SELECT message FROM unconfirmed
+                         WHERE reader IN (SELECT key FROM json_each(?2)))
+                     AND NOT EXISTS (SELECT 1 FROM unconfirmed WHERE message = id AND has = 0
+                         AND reader NOT IN (SELECT key FROM json_each(?2)))"
+            ),
+            concat!(
+                "DELETE FROM unconfirmed WHERE reader IN (SELECT key FROM json_each(?2))
+                     AND message IN (SELECT id FROM ",
+                $table,
+                " WHERE chat = ?1)"
+            ),
+            concat!(
+                "DELETE FROM outgoing WHERE reader IN (SELECT key FROM json_each(?2))
+                     AND about IN (SELECT id FROM ",
+                $table,
+                " WHERE chat = ?1)"
+            ),
+        ]
+    };
+}
+
+/// What waits for those who leave, or are removed, goes, also of what is out of sight: it
+/// may come back. `went` is who and when, as JSON.
+fn without(group: &str, went: &str) -> impl Iterator<Item = Statement> {
+    let values = [group.into(), went.into()];
+    let all = [waits_in!("message"), waits_in!("outside")]
+        .into_iter()
+        .flatten();
+    all.map(move |sql| Statement::new(sql, values.clone()))
 }
 
 /// The text of a group message, as today's app writes it.
