@@ -144,8 +144,9 @@ up with the same group, and a change from someone who was not admin at that mome
   - **A date of its own for what is passed on.** The admin of now cannot sign for the time before, so `pass_on` sends the news with a later date, and `asOf` says when it was changed.
     Every app compares by `asOf`. So it undoes nothing that was changed in between, also if that comes later. Today's app does not know `asOf` and goes by the later date.
   - **From when messages count** is `asOf` too, for a leaving and for an addition, whoever passes it on. A leaving ends the stay of that time and no later one (`State::left_before`): that begins
-    when somebody is added again. A list in an invitation is no such addition, because its writer may not have known of the leaving. An `asOf` from before 2020, or from before the group
-    was made, is damaged: then the date of the news counts. The admin also passes on a leaving that they hear of after they removed that person.
+    when somebody is added again. A list in an invitation is no such addition, because its writer may not have known of the leaving. An older addition that comes late says that they were
+    there from then, and takes back neither a later addition nor a later removal. Who was added again is not told of the older removal (`catch_up`): their own device would leave. An `asOf`
+    from before 2020, or from before the group was made, is damaged: then the date of the news counts. The admin also passes on a leaving that they hear of after they removed that person.
 - **An old-style id** (GRP-084) has no key in it, so nobody can prove to be admin. Such a group can be read and deleted on the own
   devices, and every change to it is ignored. If its record is deleted while a live group of the same admin names it in
   `supersededGroupIds`, it was replaced and stays.

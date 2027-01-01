@@ -189,18 +189,18 @@ impl State {
         let out = self.moved.get(who).filter(|(_, here)| !here);
         // In the same second, going wins (DEL-065).
         let gone = out.is_some_and(|(gone, _)| gone / 1000 >= as_of / 1000);
-        if !gone {
-            if out.is_some() {
-                self.note(who, as_of, true);
-            } else {
-                // They are here. This may be about an earlier stay, which ended.
+        if out.is_none_or(|(gone, _)| gone / 1000 > as_of / 1000) {
+            // This may be about an earlier stay, which ended.
+            if !gone || is_sure {
                 let times = self.members.entry(who.into()).or_default();
                 let place = times.partition_point(|(time, _)| *time <= as_of);
                 times.insert(place, (as_of, true));
             }
-            if is_sure {
-                self.added.insert((who.into(), as_of));
-            }
+        } else if !gone {
+            self.note(who, as_of, true);
+        }
+        if is_sure {
+            self.added.insert((who.into(), as_of));
         }
         !gone
     }
@@ -360,7 +360,7 @@ impl State {
 
     fn call(&mut self, name: &str, auto: bool, at: u64) {
         // What a person chose always wins (GRP-023).
-        if (!auto || self.auto) && at >= self.named_at {
+        if !auto && self.auto || auto == self.auto && at >= self.named_at {
             (self.name, self.auto, self.named_at) = (name.into(), auto, at);
         }
     }
@@ -392,7 +392,7 @@ impl State {
                 }
                 let auto = *auto || is_session(group_kind) && group_name == UNNAMED;
                 let named_at = Some(*group_name_at).filter(|at| *at > 0);
-                self.call(group_name, auto, named_at.unwrap_or(fact.at));
+                self.call(group_name, auto, since(&named_at));
             }
             What::Leave { .. } => self.go(&fact.by, (fact.at, fact.at), fact.at),
             // Without an admin it is from the second in which we were invited.
@@ -411,7 +411,9 @@ impl State {
                 as_of,
             } => {
                 if self.come(target_pubkey, since(as_of), true) {
-                    let moved = (since(as_of), true);
+                    // An older addition does not take back a later one.
+                    let before = self.moved.get(target_pubkey).map_or(0, |(time, _)| *time);
+                    let moved = (since(as_of).max(before), true);
                     self.moved.insert(target_pubkey.clone(), moved);
                 }
             }

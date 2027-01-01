@@ -233,10 +233,18 @@ impl Core {
                 _ => continue,
             };
             let (then, seemed) = (room.facts.until(at), before.facts.until(at));
+            // Who is a member after all may not hear that they are out.
+            let about = match &what {
+                What::Remove { target_pubkey, .. } => target_pubkey,
+                _ => "",
+            };
             let mut missed = self.others(room);
             missed.retain(|who| {
                 let who = who.to_hex();
-                then.has(&who) && !(was_ours && seemed.has(&who)) && !told.contains(&who)
+                who != about
+                    && then.has(&who)
+                    && !(was_ours && seemed.has(&who))
+                    && !told.contains(&who)
             });
             if !missed.is_empty() {
                 packets.extend(self.say(room, &what, (&missed, &missed), at));
@@ -305,15 +313,17 @@ impl Core {
             // Who is not admin any more can only tell it as of then.
             None => tells.unwrap_or(fact.at),
         };
-        if let What::Add { as_of, .. } | What::Remove { as_of, .. } | What::Name { as_of, .. } =
-            &mut what
-        {
-            as_of.get_or_insert(fact.at);
-        }
-        if let What::Remove { as_of, said_at, .. } = &mut what {
-            if *as_of > Some(fact.at) {
-                said_at.get_or_insert(fact.at);
+        match &mut what {
+            // Nothing counts for later than it was said, whoever passes it on.
+            What::Add { as_of, .. } | What::Name { as_of, .. } => {
+                *as_of = Some(as_of.map_or(fact.at, |as_of| as_of.min(fact.at)));
             }
+            What::Remove { as_of, said_at, .. } => {
+                if *as_of.get_or_insert(fact.at) > fact.at {
+                    said_at.get_or_insert(fact.at);
+                }
+            }
+            _ => {}
         }
         know.extend(&missed);
         let packets = self.say(room, &what, (&missed, &know), at);

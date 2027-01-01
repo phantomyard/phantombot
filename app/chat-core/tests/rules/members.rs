@@ -2046,6 +2046,115 @@ fn del_065_grp_045_older_news_changes_nothing_about_a_later_stay() {
     in_every_order("gus", &events, ("anna", &WITH_BEN), &counting, 3);
 }
 
+/// An older addition comes late. It says that Ben was there from then, and takes back neither
+/// a later addition nor a later removal.
+#[test]
+fn del_065_grp_045_an_older_addition_takes_back_nothing_later() {
+    let whole = ("anna", create("Harbour", &WITH_BEN), 1_000);
+    let adds = ("anna", added("ben"), 25_000);
+    let older = ("anna", as_of(added("ben"), 10_000), 30_000);
+    let writes = [12_000, 21_000, 26_000];
+    let out = |at, date| ("anna", as_of(removed("ben"), at), date);
+    let news = [
+        whole.clone(),
+        adds.clone(),
+        older.clone(),
+        out(20_000, 31_000),
+    ];
+    let events = to_gus(&news, &writes);
+    in_every_order("gus", &events, ("anna", &WITH_BEN), &[12_000, 26_000], 2);
+    // This one is later than the last addition.
+    let news = [whole.clone(), adds, older.clone(), out(25_500, 31_000)];
+    let events = to_gus(&news, &writes);
+    in_every_order("gus", &events, ("anna", &WITHOUT), &writes[..2], 2);
+    // He left, was added and removed. Gus hears of the addition last.
+    let leave = ("ben", json!({"type": "group_leave"}), 5_000);
+    let news = [whole, leave, ("anna", removed("ben"), 20_000), older];
+    let events = to_gus(&news, &[6_000, 12_000, 21_000]);
+    in_every_order("gus", &events, ("anna", &WITHOUT), &[12_000], 1);
+}
+
+/// Ben was removed and added again, and after that the removal was passed on once more. In
+/// whatever order Anna's device hears it, it does not tell Ben that he is out.
+#[test]
+fn grp_045_046_who_is_a_member_after_all_does_not_hear_of_an_older_removal() {
+    let (group, now) = (own_id("anna"), World::new().now());
+    let whole = create("Harbour", &WITH_BEN);
+    let own = [
+        (whole.clone(), 0),
+        (removed("ben"), 5_000),
+        (added("ben"), 8_000),
+        (as_of(removed("ben"), 5_000), 12_000),
+    ];
+    let own = own.map(|(what, at)| control("anna", "anna", &group, what, now + at));
+    for order in orders(&own) {
+        let mut world = World::new();
+        world.sleep(40_000);
+        let news = [
+            (whole.clone(), 0),
+            (removed("ben"), 5_000),
+            (whole.clone(), 8_000),
+        ];
+        let news = news.map(|(what, at)| control("anna", "ben", &group, what, now + at));
+        let ben = hears(&mut world, "ben", &news);
+        let anna = hears_between_restarts(&mut world, "anna", &order);
+        world.wait(5_000);
+        for device in [anna, ben] {
+            assert_eq!(
+                face(&world, device, &group),
+                faced("Harbour", "anna", &WITH_BEN)
+            );
+        }
+    }
+}
+
+/// The chosen name is older than the automatic one, and comes late.
+#[test]
+fn grp_023_048_an_older_chosen_name_wins_from_an_automatic_one() {
+    let mut task = create("New session", &WITH_BEN);
+    task["groupKind"] = json!("session");
+    let mut auto = named("First words");
+    auto["auto"] = json!(true);
+    let chosen = ("anna", as_of(named("Pier"), 3_000), 9_000);
+    let events = to_gus(&[("anna", task, 1_000), ("anna", auto, 5_000), chosen], &[]);
+    for order in orders(&events) {
+        let mut world = World::new();
+        world.sleep(40_000);
+        let gus = hears_between_restarts(&mut world, "gus", &order);
+        assert_eq!(face(&world, gus, &own_id("anna")).unwrap().0, "Pier");
+    }
+}
+
+/// Anna was admin. Whatever date she gives, it does not count for later than she said it,
+/// also when Dora passes it on. Nor does the date of a name in a list.
+#[test]
+fn grp_046_049_a_false_date_wins_nothing_when_it_is_passed_on() {
+    let mut world = World::new();
+    let [dora, gus] = ["dora", "gus"].map(|who| world.device(who));
+    world.sleep(40_000);
+    let (group, now) = (own_id("anna"), World::new().now());
+    let mut whole = create("Harbour", &WITH_BEN);
+    whole["groupNameAt"] = (now + 90_000_000).into();
+    let hands_over = handed("anna", "dora", &group, now + 4_000);
+    for who in ["dora", "gus"] {
+        for (content, at) in [(&whole, 1_000), (&hands_over, 4_000)] {
+            world.deliver(control("anna", who, &group, content.clone(), now + at));
+        }
+    }
+    // Dora's other device gave it a name. Here she has not heard of that yet.
+    let newer = |who| control("dora", who, &group, named("Newer"), now + 10_000);
+    world.deliver(newer("gus"));
+    let older = as_of(named("Older"), 80_000_000);
+    world.deliver(names("anna", "dora", &group, older, &["dora"], now + 3_000));
+    world.wait(5_000);
+    assert_eq!(face(&world, dora, &group).unwrap().0, "Older");
+    world.deliver(newer("dora"));
+    world.wait(5_000);
+    for device in [dora, gus] {
+        assert_eq!(face(&world, device, &group).unwrap().0, "Newer");
+    }
+}
+
 /// Anna invites Gus and does not know that Ben has left. He gets the earlier conversation.
 #[test]
 fn del_065_grp_043_who_is_invited_after_a_leaving_keeps_what_was_before_it() {

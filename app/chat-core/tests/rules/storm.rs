@@ -408,6 +408,36 @@ fn storm(seed: u64) {
                     world.command(device, Command::AddMembers { group, members });
                 }
                 world.settle();
+                // The admin passes on once more how they came before that, and how they went.
+                let facts = facts(&mut world, device, &group);
+                let is_out = |fact: &&Value| {
+                    fact["type"] == "group_remove_member" && fact["targetPubkey"] == *member
+                };
+                let out = facts
+                    .iter()
+                    .rfind(is_out)
+                    .map_or(0, |fact| fact["at"].as_i64().unwrap());
+                let came = facts.iter().rfind(|fact| {
+                    let listed = fact["memberPubkeys"].as_array();
+                    fact["at"].as_i64().unwrap() < out
+                        && (fact["type"] == "group_add_member" && fact["targetPubkey"] == *member
+                            || listed.is_some_and(|all| all.contains(&json!(member))))
+                });
+                if let Some(came) = came.filter(|_| n % 2 == 0) {
+                    let parts = [
+                        ("group_add_member", &came["at"]),
+                        ("group_remove_member", &json!(out)),
+                    ];
+                    for (kind, as_of) in parts {
+                        world.wait(1_000);
+                        let what = json!({"type": kind, "targetPubkey": member, "asOf": as_of});
+                        // The app never tells it to the one it is about.
+                        for to in NAMES.iter().filter(|name| *name != other) {
+                            let now = world.now();
+                            world.deliver(control(NAMES[who], to, &group, what.clone(), now));
+                        }
+                    }
+                }
                 for relay in 0..2 {
                     world.relays[relay].announces_nothing = false;
                     world.relays[relay].events.shuffle(&mut random);
