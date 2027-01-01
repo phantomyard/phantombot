@@ -806,3 +806,37 @@ fn deletes_hold(seed: u64) {
         assert_eq!(after.len(), usize::from(!blocks), "{seed}");
     }
 }
+
+/// The clock of who wrote it was ahead, so its date is after the delete.
+#[test]
+fn del_003_a_deleted_message_is_known_by_its_id() {
+    let mut world = World::new();
+    let anna = world.device("anna");
+    world.settle();
+    let group = world.group(anna, "Harbour", &["ben", "carl"]);
+    let (now, ahead) = (world.now(), world.now() + 50_000);
+    world.deliver(by_hand("ben", "anna", "private", &[], ahead));
+    world.deliver(crate::groups::text(
+        "carl", "anna", &group, "private", ahead,
+    ));
+    world.settle();
+    for chat in [id("ben"), group.clone()] {
+        assert_eq!(world.stored(anna, &chat), ["private"]);
+    }
+    world.command(anna, delete_chat("ben"));
+    let all = world.sql(anna, "SELECT id FROM message WHERE chat = ?1", &[&group]);
+    world.command(anna, delete(&[all[0].text(0).unwrap()], false));
+    world.settle();
+    let at = world.sql(anna, "SELECT max(at) FROM deleted", &[])[0].integer(0);
+    assert!((now as i64..ahead as i64).contains(&at.unwrap()));
+    for _ in 0..2 {
+        world.sql(anna, "DELETE FROM handled", &[]);
+        world.replay(0);
+        world.wait(60_000);
+        assert!(world.tables_with(anna, "private").is_empty());
+        assert!(world.row(anna, "ben").is_none());
+        assert!(world.chat(anna, &group).unwrap().last.is_none());
+        world.restart(anna);
+        world.settle();
+    }
+}
