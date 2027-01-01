@@ -150,7 +150,7 @@ impl Core {
             let rumor = self.rumor(&readers, content, tags, now);
             let message = Message::new(&rumor, &chat, part.into(), Some(State::Sending));
             let sent_at = *sent_at.get_or_insert(message.written_at);
-            batch.extend(message.save(position(&rumor), sent_at, &awaited, false));
+            batch.extend(message.save(position(&rumor), sent_at, &awaited, None));
             self.changes.push(Change::Message(message));
             ids.push(rumor.id.clone());
             let id = rumor.id.clone();
@@ -215,7 +215,7 @@ impl Core {
             return self.failed("this secret is too long to send");
         }
         let message = Message::new(&rumor, &chat, text.clone(), Some(State::Sending));
-        let mut batch = message.save(position(&rumor), message.written_at, &[], false);
+        let mut batch = message.save(position(&rumor), message.written_at, &[], None);
         batch.extend(views(&[&rumor.id], &rumor.id));
         self.changes.push(Change::Message(message));
         let ids = vec![rumor.id.clone()];

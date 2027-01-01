@@ -5,12 +5,14 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use nostr::secp256k1::rand::{rngs::StdRng, seq::SliceRandom, Rng, SeedableRng};
 use phantomyard_chat_core::{Change, Command, Role};
+use phantomyard_chat_protocol::crypto::{create_rumor, envelope};
 use serde_json::{json, Value};
 
 use crate::groups::{control, face, text};
+use crate::members::history;
 use crate::old_groups::{learned, old, OLD};
 use crate::ticks::by_hand;
-use crate::world::{id, World};
+use crate::world::{id, keys, World};
 
 const NAMES: [&str; 4] = ["anna", "ben", "carl", "dora"];
 const SEEDS: u64 = 120;
@@ -21,6 +23,45 @@ struct Sent {
     by: usize,
     /// Who wrote it and who was to get it, as numbers in `NAMES`.
     members: Vec<usize>,
+}
+
+/// Somebody sends on an older message, or deletes one of somebody else for everyone.
+struct Claim {
+    text: String,
+    writer: usize,
+    group: String,
+    by: usize,
+    at: i64,
+    to: Vec<usize>,
+    deletes: bool,
+    /// Dated after the hand-over.
+    is_after: bool,
+}
+
+/// Who was admin at this time, or at the first we know. Worked out here once more, too.
+fn admin_then(facts: &[Value], at: i64) -> String {
+    let mut admin = String::new();
+    for (n, fact) in facts.iter().enumerate() {
+        let time = fact["at"].as_i64().unwrap();
+        if !admin.is_empty() && time > at {
+            break;
+        }
+        let is_in = |who: &String| was_in(&facts[..=n], who, time);
+        let by = fact["by"].as_str().unwrap();
+        match fact["type"].as_str().unwrap() {
+            "group_create" if admin.is_empty() => admin = by.to_owned(),
+            "group_admin_transfer" if by == admin => {
+                let heir = fact["adminPubkey"].as_str().unwrap().to_owned();
+                admin = Some(heir).filter(is_in).unwrap_or(admin);
+            }
+            // The lowest key is next (GRP-047).
+            "group_leave" if by == admin => {
+                admin = NAMES.map(id).into_iter().filter(is_in).min().unwrap();
+            }
+            _ => {}
+        }
+    }
+    admin
 }
 
 /// The changes of a group that this device knows, in the order of their dates.
@@ -105,6 +146,7 @@ fn storm(seed: u64) {
     // Who was once told to go, or went: for them a message may be missing.
     let mut went: BTreeSet<(String, usize)> = BTreeSet::new();
     let mut over: BTreeSet<String> = BTreeSet::new();
+    let mut claims: Vec<Claim> = Vec::new();
     for n in 0..70 {
         let who = random.gen_range(0..4);
         let device = devices[who];
@@ -118,7 +160,7 @@ fn storm(seed: u64) {
         let is_admin = group.as_ref().is_some_and(|g| {
             face(&world, device, g).is_some_and(|(_, admin, _)| admin == NAMES.map(id)[who])
         });
-        match (random.gen_range(0..21), group) {
+        match (random.gen_range(0..23), group) {
             (0, _) if groups.len() < 4 => {
                 let others = NAMES.iter().filter(|name| **name != NAMES[who]);
                 let some = random.gen_range(1..4);
@@ -275,6 +317,71 @@ fn storm(seed: u64) {
                     world.replay(relay);
                 }
             }
+            // The admin hands over. Both of them send on an older message and delete a text
+            // of the other, a second before and a second after it. Everybody may hear of
+            // the hand-over later than of these.
+            (21 | 22, Some(group)) if is_admin && *other != NAMES[who] => {
+                let heir = NAMES.iter().position(|name| name == other).unwrap();
+                let quiet = random.gen_bool(0.7);
+                for relay in &mut world.relays {
+                    relay.announces_nothing = quiet;
+                }
+                world.wait(3_000);
+                let to = members(&world, device, &group);
+                let chat = group.clone();
+                let member = id(other);
+                world.command(
+                    device,
+                    Command::MakeAdmin {
+                        group: chat,
+                        member,
+                    },
+                );
+                world.settle();
+                let last = facts(&mut world, device, &group).pop().unwrap();
+                let at = last["at"].as_u64().unwrap();
+                let is_done = last["adminPubkey"] == id(other) && at + 3_000 > world.now();
+                let both = [(who, heir), (heir, who)];
+                for (by, writer) in both.into_iter().filter(|_| is_done) {
+                    for (at, deletes) in [-1, 1].into_iter().flat_map(|side| {
+                        let at = at.saturating_add_signed(side * 1_000);
+                        [(at, false), (at, true)]
+                    }) {
+                        let words = format!("claim {n} {by} {at} {deletes}");
+                        let chat = vec!["group".to_owned(), group.clone()];
+                        let content = json!({"type": "text", "content": words}).to_string();
+                        let writes = keys(NAMES[writer]);
+                        let message =
+                            create_rumor(&writes, &content, vec![chat], at - 500).unwrap();
+                        for to in to.iter().map(|to| NAMES[*to]) {
+                            let content = if deletes {
+                                let to = keys(to).public_key();
+                                let own = envelope(&mut random, &message, &writes, &to, at);
+                                world.deliver(own.unwrap());
+                                json!({"type": "group_delete_message", "eventIds": [message.id]})
+                            } else {
+                                history(to, &[(&message.id, NAMES[writer], at - 500, &words)])
+                            };
+                            world.deliver(control(NAMES[by], to, &group, content, at));
+                        }
+                        claims.push(Claim {
+                            text: words,
+                            writer,
+                            group: group.clone(),
+                            by,
+                            at: at as i64,
+                            to: to.clone(),
+                            deletes,
+                            is_after: at > last["at"].as_u64().unwrap(),
+                        });
+                    }
+                }
+                for relay in 0..2 {
+                    world.relays[relay].announces_nothing = false;
+                    world.relays[relay].events.shuffle(&mut random);
+                    world.replay(relay);
+                }
+            }
             (15, _) => world.relays[random.gen_range(0..2)].doubles ^= true,
             _ => {}
         }
@@ -330,6 +437,21 @@ fn storm(seed: u64) {
                 }
                 let facts = facts(&mut world, *device, group);
                 let went = |who| went.contains(&(group.clone(), who));
+                for claim in claims.iter().filter(|claim| claim.group == *group) {
+                    if went(number) || !claim.to.contains(&number) || over.contains(group) {
+                        continue;
+                    }
+                    let counts = admin_then(&facts, claim.at) == id(NAMES[claim.by]);
+                    let written = was_in(&facts, &id(NAMES[claim.writer]), claim.at - 500);
+                    let has = stored.contains(&claim.text);
+                    // What somebody deletes who seems to be admin, and turns out not to have
+                    // been, is gone for who heard of the delete first.
+                    if counts || !(claim.deletes && claim.is_after) {
+                        let (name, words) = (NAMES[number], &claim.text);
+                        let expected = written && counts != claim.deletes;
+                        assert_eq!(has, expected, "seed {seed}: {name}, {words}");
+                    }
+                }
                 for sent in sent.iter().filter(|sent| sent.group == *group) {
                     let Some(at) = written.get(&sent.text) else {
                         continue;

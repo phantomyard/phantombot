@@ -418,8 +418,9 @@ impl Core {
                 let gone = after.went.contains(&packet.reader.to_hex());
                 gone && packet.is_about_a_message() && chat_of(&packet.event, &me) == id
             });
-            // What [`sort_out`] took out and put back.
-            let (gone, back) = (&rows[3], &rows[4]);
+            // What [`sort_out`] deleted, took out and put back.
+            let (deleted, gone, back) = (&rows[2], &rows[4], &rows[5]);
+            self.messages_gone(deleted);
             self.messages_gone(gone);
             let changed = !(gone.is_empty() && back.is_empty() && after.went.is_empty());
             if changed && self.is_open(&id) {
@@ -469,23 +470,34 @@ impl Core {
 
 macro_rules! written_away {
     () => {
-        "SELECT m.id FROM away JOIN message AS m ON m.chat = away.chat AND m.sender = who
-             AND m.written_at >= since AND m.written_at < until WHERE away.chat = ?1"
+        "SELECT m.id FROM away CROSS JOIN message AS m ON m.chat = away.chat AND m.sender = who
+             AND m.written_at >= since AND m.written_at < until WHERE away.chat = ?1
+         UNION ALL SELECT id FROM message AS m WHERE chat = ?1 AND given_by IS NOT NULL
+             AND NOT EXISTS (SELECT 1 FROM reign WHERE reign.chat = m.chat AND who = given_by
+                 AND given_at >= since AND given_at < until)"
     };
 }
 macro_rules! columns {
     () => {
-        "id, chat, sender, written_at, position, text, folded, file, reply_to, edited_at, state"
+        "id, chat, sender, written_at, position, text, folded, file, reply_to, edited_at, state,
+         given_by, given_at"
     };
 }
 
-/// Takes out what somebody wrote while they were not in the group, and puts back what was
-/// taken out and does count, as the changes of the group are now. It is as read or unread
-/// as it was. The second returns the ids that went, and the third those that are back.
-fn sort_out(group: &str) -> [Statement; 5] {
+/// Deletes what somebody deleted who was admin then, takes out what was written by
+/// somebody who was not in the group then, or sent on by somebody who was not admin, and
+/// puts back what was taken out and does count, as the changes of the group are now. It is
+/// as read or unread as it was. The first returns the ids that are deleted, the third those
+/// that went, and the fourth those that are back.
+fn sort_out(group: &str) -> [Statement; 6] {
     let id = || Vec::from([group.into()]);
     let new = |sql| Statement::new(sql, id());
     [
+        new("INSERT INTO deleted (what, id, at) SELECT 'message', message, at FROM deleted_by_admin AS d
+                 WHERE chat = ?1 AND EXISTS (
+                     SELECT 1 FROM message WHERE id = d.message AND chat = ?1
+                     UNION ALL SELECT 1 FROM outside WHERE id = d.message AND chat = ?1)
+                 ON CONFLICT DO NOTHING RETURNING id"),
         new(concat!(
             "INSERT INTO outside (",
             columns!(),
@@ -516,7 +528,7 @@ fn sort_out(group: &str) -> [Statement; 5] {
         Statement::new(
             "DELETE FROM outside WHERE id IN (SELECT id FROM (
                  SELECT id, sum(length(text) + 200) OVER (
-                     PARTITION BY sender ORDER BY written_at DESC, id) AS so_far
+                     PARTITION BY coalesce(given_by, sender) ORDER BY written_at DESC, id) AS so_far
                  FROM outside WHERE chat = ?1) WHERE so_far > ?2)",
             [group.into(), OUTSIDE.into()],
         ),

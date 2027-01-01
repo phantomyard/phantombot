@@ -50,7 +50,6 @@ impl Core {
             // Perhaps we do not know yet that they are a member, or that we are.
             return self.wait_for(event, rumor, out);
         };
-        let is_admin = room.admin() == by;
         let text = |field: &str| said[field].as_str().unwrap_or_default().to_owned();
         let target = text("targetEventId");
         match (kind, parse_envelope(&rumor.content)) {
@@ -69,17 +68,23 @@ impl Core {
             ("group_delete_message", _) if is_control => {
                 let ids = said["eventIds"].as_array().into_iter().flatten();
                 let ids = ids.filter_map(|id| Some(id.as_str()?.to_owned())).collect();
-                self.take_in_delete(envelope, ids, (&group, by, is_admin), out);
+                self.take_in_delete(envelope, ids, (&group, by, at as i64), out);
             }
             ("group_history_backfill", _) if is_control => {
-                if !is_admin {
+                // Not whether they are now: they may have handed over right after it (GRP-046).
+                if !room.state.had_admin(by, at) {
                     return self.wait_for(event, rumor, out);
                 }
-                let (ids, mut batch) =
-                    history::take_in(room, &said, &self.me(), out.clock.now_ms());
-                batch.push(handled(&envelope));
+                let (ids, mut batch, all_known) =
+                    history::take_in(room, &said, (by, at as i64), &self.me(), out.clock.now_ms());
+                if all_known {
+                    batch.push(handled(&envelope));
+                }
                 batch.extend(views_in(&ids, &group));
                 self.keep(Write::new(envelope, batch), out);
+                if !all_known {
+                    self.wait_for(event, rumor, out);
+                }
             }
             (_, Envelope::Plain(text) | Envelope::Text { content: text, .. }) if !is_control => {
                 self.take_in_text(envelope, rumor, group, text, out);

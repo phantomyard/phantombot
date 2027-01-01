@@ -85,7 +85,7 @@ in the schema look again at the moment of writing: for a write that failed befor
 | Table | Takes only |
 |---|---|
 | `message`, `reaction`, `early` | what is for a live contact or group; a tick also from a member |
-| `message` in a group | not what somebody wrote while they were not in the group: that goes into `outside` |
+| `message` in a group | not what somebody wrote while they were not in the group, and no older message that somebody sent on who was not admin then: that goes into `outside` |
 | `outside` | that, unless it is from a deleted contact |
 | `unconfirmed` | who is in the group |
 | `profile` | live contacts and members of live groups. When somebody is neither any more, it goes (`contact_written`, `group_written`) |
@@ -107,6 +107,11 @@ up with the same group, and a change from someone who was not admin at that mome
   - How long: until 30 days after the next start of the app. It goes at once with the group, with the contact who wrote it, and when the message is deleted.
   - How much: 1,000,000 characters of each person in each group, where a message counts as 200 more than its text. The newest stay.
   - Ticks go when a message goes, and an edit stays in the text. A reaction stays where it is, and shows if it was made by a member.
+- **Older messages and deletes by the admin** count if they are from who was admin at the time of sending (GRP-044, DEL-082), also when we hear of a
+  hand-over later. `message.given_by` and `given_at` say who sent an older message on, and `group_chat.admins` who was admin when. `sort_out` moves
+  such messages in the same way, and its limit counts them for who sent them on. If we do not know a writer yet, the others are taken in and the
+  envelope waits in `unread` too. What the writer sends directly takes the place of such a one. A delete by
+  somebody who was not admin then, as far as we know, waits in `early` and is carried out when that changes.
 - When we leave, are removed, or the group is deleted, the changes go and only their date stays, in `facts.gone`. What is not later
   than that second is old. An invitation that is later brings the group back.
 - An admin who leaves in an older app: the member with the lowest key becomes admin (GRP-047).
@@ -259,6 +264,11 @@ A message that has failed is not in memory any more; only "try again" brings it 
   conversation that the admin's app sends (GRP-043).
 - A new member has to trust the admin for the earlier conversation (GRP-043, GRP-044). Who wrote a message did not sign the copy that
   the admin sends, so a dishonest admin can change it or make one up, also in the name of the new member.
+- Somebody who was admin, does not know of the hand-over, and deletes a message of somebody else for everyone: who hears of the delete first has lost the
+  message, and who hears of the hand-over first keeps it. The same goes for a group that they delete, and for us if they remove us. The content is gone then.
+- Somebody leaves and does not know the newest member yet, and the new admin hears of that before they hear that they are the admin: nobody tells the
+  newest member, who keeps the one who left in the list.
+- Somebody who was admin and sends on a false older message with the id of a real one that the new admin sends on too: the real one may be missing.
 - Someone who is removed and edits an older message of their own before they hear of it: who hears of the edit first keeps the new text, and
   who hears of the removal first keeps the old one. To undo the edit, the earlier text of every edited message would have to be kept.
 - Someone who was removed and added again while they were offline: if their own app hears of the removal first, the group goes from it with
@@ -285,7 +295,7 @@ relay, so a field we do not know survives, and a deleted one stays as a deleted 
 | `group_chat` | GRP-004, GRP-025, GRP-040 to GRP-049, GRP-061, GRP-084, DEL-060 to DEL-065, SYN-014, SYN-015 |
 | `chat` | DEL-008, DEL-009, NTF-002, SYN-001, SYN-002, LST-032, LST-043 |
 | `message` | MSG-002, MSG-004, MSG-031, MSG-060 to MSG-062, MSG-070, MSG-071, MSG-080, MSG-100, MSG-101, FIL-015, SRC-003 to SRC-005 |
-| `outside` | DEL-065, GRP-013, GRP-045 |
+| `outside` | DEL-065, GRP-013, GRP-044, GRP-045 |
 | `unconfirmed` | GRP-009 |
 | `early` | ticks, edits and deletes that came before their message: MSG-030, MSG-034, MSG-100, DEL-081, DEL-082 |
 | `reaction` | CMP-040 to CMP-046 |

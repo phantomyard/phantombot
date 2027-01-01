@@ -206,9 +206,9 @@ A new name, member list or admin from anyone else is ignored by every member.
 - Sources: I281, P138, T:phantomchat/group-chat-api
 
 ### GRP-042 A new member gets the group, whatever arrives first
-The invitation, the member list, a new name and the older messages can come in any order. What comes too early waits until the group is there.
+The invitation, the member list, a new name and the older messages can come in any order. What comes too early waits until the group is there. The same goes for a hand-over: the older messages from who was admin when they sent them are there, also if the new member hears of the new admin first.
 - Bug: a new member got nothing, or the group with its first name.
-- Test: deliver these messages in every order to a new member. The result is always the same: right name, right members, right messages.
+- Test: deliver these messages in every order to a new member. The result is always the same: right name, right members, right messages. Do it also with a hand-over right after the invitation.
 - Sources: P367, I376, T:phantomchat/group-history-backfill-cold-join, T:phantomchat/group-add-member-convergence
 
 ### GRP-043 A new member sees the last part of the conversation
@@ -218,9 +218,9 @@ The admin's app sends the newest messages to that person: up to 32 KB of text an
 - Sources: P367, T:phantomchat/group-history-backfill, T:phantomchat/group-history-backfill-api
 
 ### GRP-044 Nobody can plant old messages
-Older messages are only accepted from the admin, only by the new member they are meant for, only if the writer was a member at that time, and not with a date in the future. The receiver has its own limit.
+Older messages are only accepted from who was admin when they sent them, only by the new member they are meant for, only if the writer was a member at that time, and not with a date in the future. The receiver has its own limit.
 - Bug: any member could have made up messages in someone else's name.
-- Test: send such a packet as a member, to the wrong person, with a stranger as writer, with a message a member wrote after they were removed, with a future date and far too large. Nothing wrong appears. What they wrote while they were a member is there, whether the removal arrives before or after it.
+- Test: send such a packet as a member, to the wrong person, with a stranger as writer, with a message a member wrote after they were removed, with a future date and far too large. Send one as the earlier admin after a hand-over, and one as the new admin from before it, and deliver them before and after the hand-over. Nothing wrong appears. What they wrote while they were a member is there, whether the removal arrives before or after it.
 - Sources: P367, T:phantomchat/group-history-backfill, T:phantomchat/group-history-backfill-api
 
 ### GRP-045 Removing and inviting again works, also after days offline

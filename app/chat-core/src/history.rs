@@ -68,16 +68,19 @@ pub(crate) fn parts(rows: &[Row], new: &PublicKey) -> Vec<Json> {
 }
 
 /// Saves what the admin sent, if it is for `me` and could be true. It counts as read.
+/// Returns the ids, the batch, and whether every writer is or was a member, as far as we
+/// know: if not, that may still be on its way.
 pub(crate) fn take_in(
     room: &Room,
     said: &Json,
+    (by, sent_at): (&str, i64),
     me: &str,
     now: u64,
-) -> (Vec<String>, Vec<Statement>) {
+) -> (Vec<String>, Vec<Statement>, bool) {
     let chat = &*room.entry.id;
     // The first statement says that there is something to show.
     let mut batch = vec![Statement::new("SELECT 1", [])];
-    let mut ids = Vec::new();
+    let (mut ids, mut all_known) = (Vec::new(), true);
     let items = said["historyItems"].as_array().into_iter().flatten();
     let for_me = said["historyTargetPubkey"] == *me;
     let mut size = 0;
@@ -97,7 +100,11 @@ pub(crate) fn take_in(
         let at = exact.unwrap_or(seconds.saturating_mul(1000));
         // An id is a hash, as a key is.
         let fits = id.len() == 64 && payload["type"] == "text" && size <= MOST_TEXT;
-        if !fits || at > now + AHEAD_MS || key(&sender).is_none() || !room.state.knows(&sender) {
+        if !fits || at > now + AHEAD_MS || key(&sender).is_none() {
+            continue;
+        }
+        if !room.state.knows(&sender) {
+            all_known = false;
             continue;
         }
         let message = Message {
@@ -113,7 +120,7 @@ pub(crate) fn take_in(
             reactions: Vec::new(),
         };
         let position = message_position(seconds, None, &message.id);
-        batch.extend(message.save(position, message.written_at, &[], true));
+        batch.extend(message.save(position, message.written_at, &[], Some((by, sent_at))));
         ids.push(message.id);
     }
     // However many of these somebody sends.
@@ -127,5 +134,5 @@ pub(crate) fn take_in(
             (MOST as i64).into(),
         ],
     ));
-    (ids, batch)
+    (ids, batch, all_known)
 }

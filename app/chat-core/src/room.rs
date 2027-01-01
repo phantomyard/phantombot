@@ -14,6 +14,8 @@ use crate::people::json;
 use crate::records::{Entry, Group};
 use crate::store::{Row, Statement};
 
+/// As far as a number in the store goes.
+const ALWAYS: u64 = i64::MAX as u64;
 /// The name of a task that has none. Shown as "New task" (GRP-022).
 pub(crate) const UNNAMED: &str = "New session";
 
@@ -121,6 +123,8 @@ pub(crate) struct State {
     /// Nobody chose the name.
     pub(crate) auto: bool,
     pub(crate) admin: String,
+    /// Who became admin, and when.
+    admins: Vec<(u64, String)>,
     /// When each came and went.
     members: BTreeMap<String, Vec<(u64, bool)>>,
     pub(crate) proofs: Vec<Json>,
@@ -171,8 +175,36 @@ impl State {
         // Every app chooses the same new admin (GRP-047).
         if self.admin == who {
             let next = self.members().next();
-            self.admin = next.unwrap_or_default();
+            self.crown(next.unwrap_or_default(), at);
         }
+    }
+
+    fn crown(&mut self, who: String, at: u64) {
+        self.admins.push((at, who.clone()));
+        self.admin = who;
+    }
+
+    /// Whether they were admin at this time. Before the first we know of counts as then.
+    pub(crate) fn had_admin(&self, who: &str, at: u64) -> bool {
+        let last = self.admins.iter().rev().find(|(time, _)| *time <= at);
+        last.or(self.admins.first())
+            .is_some_and(|(_, admin)| admin == who)
+    }
+
+    /// Who was admin, from when, and until when.
+    fn reigns(&self) -> Vec<(&str, u64, u64)> {
+        let mut all: Vec<(&str, u64, u64)> = Vec::new();
+        for (at, who) in &self.admins {
+            let since = match all.last_mut() {
+                Some(before) => {
+                    before.2 = *at;
+                    *at
+                }
+                None => 0,
+            };
+            all.push((who, since, ALWAYS));
+        }
+        all
     }
 
     pub(crate) fn has(&self, who: &str) -> bool {
@@ -207,7 +239,6 @@ impl State {
     /// Who was not a member, from when, and until when: the times for which
     /// [`Self::had`] says no.
     fn absent(&self) -> Vec<(&str, u64, u64)> {
-        const ALWAYS: u64 = i64::MAX as u64;
         let mut all = Vec::new();
         for (who, times) in &self.members {
             let mut since = times.first().filter(|(_, here)| !here).map(|_| 0);
@@ -252,7 +283,8 @@ impl State {
                 ..
             } => {
                 if self.admin.is_empty() {
-                    (self.admin, self.auto) = (fact.by.clone(), true);
+                    self.crown(fact.by.clone(), fact.at);
+                    self.auto = true;
                     self.proofs = admin_proofs.clone();
                 } else if !is_admin {
                     return;
@@ -278,7 +310,7 @@ impl State {
                 admin_pubkey,
                 proof,
             } if self.has(admin_pubkey) => {
-                self.admin = admin_pubkey.clone();
+                self.crown(admin_pubkey.clone(), fact.at);
                 self.proofs.extend(proof.clone());
             }
             What::End => self.over = Some(fact.at),
@@ -358,13 +390,14 @@ impl Room {
 
     pub(crate) fn save(&self) -> Statement {
         Statement::new(
-            "INSERT OR REPLACE INTO group_chat (id, entry, facts, absent)
-             VALUES (?1, ?2, ?3, ?4) RETURNING 1",
+            "INSERT OR REPLACE INTO group_chat (id, entry, facts, absent, admins)
+             VALUES (?1, ?2, ?3, ?4, ?5) RETURNING 1",
             [
                 (&*self.entry.id).into(),
                 (&*json(&self.entry)).into(),
                 (&*json(&self.facts)).into(),
                 (&*json(&self.state.absent())).into(),
+                (&*json(&self.state.reigns())).into(),
             ],
         )
     }

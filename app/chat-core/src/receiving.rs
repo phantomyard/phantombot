@@ -244,7 +244,7 @@ impl Core {
                 self.take_in_text(envelope, &rumor, chat, text, out);
             }
             (_, Envelope::Delete { message_ids }) => {
-                self.take_in_delete(envelope, message_ids, (&chat, &rumor.pubkey, true), out);
+                self.take_in_delete(envelope, message_ids, (&chat, &rumor.pubkey, 1), out);
             }
             _ => match reactions::read(&rumor.content) {
                 Some((id, emoji, on)) => {
@@ -280,7 +280,7 @@ impl Core {
             let named = |tag: &Vec<String>| tag.len() > 1 && tag[0] == "p" && tag[1] == *who;
             rumor.tags.iter().any(named)
         });
-        let batch = message.save(position(rumor), message.written_at, &readers, false);
+        let batch = message.save(position(rumor), message.written_at, &readers, None);
         let packets = receipt.into_iter().collect();
         self.done(envelope, Some(batch), &message.id, packets, out);
     }

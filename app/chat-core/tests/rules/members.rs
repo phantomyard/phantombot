@@ -1,5 +1,7 @@
 //! `groups.md`, GRP-040 to GRP-050: who is in a group, who is its admin, and what it is
 //! called; and `deletes.md`, DEL-060 to DEL-082: how it goes away.
+use std::collections::BTreeSet;
+
 use nostr::secp256k1::rand::{rngs::StdRng, seq::SliceRandom, SeedableRng};
 use nostr::Event;
 use phantomyard_chat_core::{Change, Command, Input, Page, Place};
@@ -74,6 +76,18 @@ fn handed(from: &str, to: &str, group: &str, at: u64) -> Value {
     json!({"type": "group_admin_transfer", "adminPubkey": to.to_hex(), "proof": proof})
 }
 
+/// Older messages for a new member, each with its id, its writer, a time and a text.
+pub fn history(reader: &str, items: &[(&str, &str, u64, &str)]) -> Value {
+    let item = |(id, writer, at, text): &(&str, &str, u64, &str)| {
+        let payload = json!({"type": "text", "content": text, "timestamp": at});
+        json!({"rumorId": id, "senderPubkey": crate::world::id(writer), "createdAt": at / 1000,
+            "payload": payload.to_string()})
+    };
+    let items: Vec<Value> = items.iter().map(item).collect();
+    json!({"type": "group_history_backfill", "historyTargetPubkey": id(reader),
+        "historyItems": items})
+}
+
 /// Gives these to a new device of `name` in this order, and returns it.
 fn hears(world: &mut World, name: &str, events: &[Event]) -> usize {
     let device = world.device(name);
@@ -97,15 +111,15 @@ fn hears_between_restarts(world: &mut World, name: &str, events: &[Event]) -> us
     device
 }
 
-/// Every order of these, or many different ones if there are more than that.
+/// Every order of these, up to the 120 of five. Of more, as many different ones.
 fn orders(events: &[Event]) -> Vec<Vec<Event>> {
     let mut random = StdRng::seed_from_u64(1);
-    let mut all = Vec::new();
-    let count = (1..=events.len()).product::<usize>().min(40);
+    let count = (1..=events.len()).product::<usize>().min(120);
+    let (mut all, mut seen) = (Vec::new(), BTreeSet::new());
     while all.len() < count {
         let mut order = events.to_vec();
         order.shuffle(&mut random);
-        if events.len() > 4 || !all.contains(&order) {
+        if seen.insert(order.iter().map(|event| event.id).collect::<Vec<_>>()) {
             all.push(order);
         }
     }
@@ -372,6 +386,7 @@ fn grp_044_nobody_can_plant_old_messages() {
     ] {
         world.deliver(control(from, to, &group, content, now));
         world.settle();
+        assert!(world.tables_with(ben, "planted").is_empty());
         assert!(world.stored(ben, &group).is_empty());
     }
     // More than it ever sends.
@@ -395,19 +410,17 @@ fn grp_044_del_065_old_messages_are_from_who_was_a_member_then() {
     let group = own_id("anna");
     let now = World::new().now();
     let to = |content: Value, at: u64| control("anna", "dora", &group, content, now + at);
-    let item = |writer: &str, at: u64, text: &str| {
-        let payload = json!({"type": "text", "content": text, "timestamp": now + at});
-        json!({"rumorId": id(text), "senderPubkey": id(writer),
-            "createdAt": (now + at) / 1000, "payload": payload.to_string()})
-    };
+    let item = |writer, at, text: &'static str| (id(text), writer, now + at, text);
     let items = [
         item("ben", 1_000, "as a member"),
         item("ben", 3_000, "after that"),
         item("ben", 5_000, "back again"),
         item("kai", 1_000, "never a member"),
     ];
-    let history = json!({"type": "group_history_backfill", "historyTargetPubkey": id("dora"),
-        "historyItems": items});
+    let items = items
+        .each_ref()
+        .map(|(id, writer, at, text)| (&**id, *writer, *at, *text));
+    let history = history("dora", &items);
     let events = [
         to(create("Harbour", &["anna", "ben", "dora"]), 0),
         to(removed("ben"), 2_000),
@@ -428,6 +441,251 @@ fn grp_044_del_065_old_messages_are_from_who_was_a_member_then() {
     }
 }
 
+/// Anna invites Dora, sends her the older messages and hands the group over to Ben. What
+/// counts is who was admin when they sent them, whatever Dora hears first.
+#[test]
+fn grp_042_044_046_older_messages_are_from_who_was_admin_then() {
+    let group = own_id("anna");
+    let now = World::new().now();
+    let to = |who: &str, content: Value, at: u64| control(who, "dora", &group, content, now + at);
+    let sends = |who: &str, at: u64, words: &str| {
+        let items = [(&*id(words), "ben", now - 50_000 + at, words)];
+        to(who, history("dora", &items), at)
+    };
+    let events = [
+        // A clock may be a bit behind.
+        to("anna", create("Harbour", &["anna", "ben", "dora"]), 1_200),
+        sends("anna", 1_000, "from the admin"),
+        to("anna", handed("anna", "ben", &group, now + 2_000), 2_000),
+        sends("ben", 1_500, "not admin yet"),
+        sends("anna", 3_000, "not admin any more"),
+        sends("ben", 4_000, "from the new admin"),
+    ];
+    let alone = |n: usize| [0, 2, n].map(|n| events[n].clone()).to_vec();
+    for (events, expected) in [
+        (alone(1), &["from the admin"][..]),
+        (alone(3), &[]),
+        (alone(4), &[]),
+        (alone(5), &["from the new admin"]),
+        (events.to_vec(), &["from the admin", "from the new admin"]),
+    ] {
+        for order in orders(&events) {
+            let mut world = World::new();
+            let dora = hears_between_restarts(&mut world, "dora", &order);
+            assert_eq!(world.stored(dora, &group), expected);
+            let row = world.chat(dora, &group).unwrap();
+            assert_eq!(row.unread, 0);
+            let last = row.last.as_ref().map(|last| &*last.text);
+            assert_eq!(last, expected.last().copied());
+        }
+    }
+}
+
+/// Dora does not know yet that Carl has joined.
+#[test]
+fn grp_042_older_messages_wait_for_the_news_about_their_writers() {
+    let group = own_id("anna");
+    let now = World::new().now();
+    let to = |content: Value, at: u64| control("anna", "dora", &group, content, now + at);
+    let (ben, carl) = (id("first"), id("second"));
+    let items = [
+        (&*ben, "ben", now + 1_500, "from Ben"),
+        (&*carl, "carl", now + 1_600, "from Carl"),
+    ];
+    let events = [
+        to(create("Harbour", &["anna", "ben", "dora"]), 0),
+        to(added("carl"), 1_000),
+        to(history("dora", &items), 2_000),
+    ];
+    for order in orders(&events) {
+        let mut world = World::new();
+        let dora = hears_between_restarts(&mut world, "dora", &order);
+        assert_eq!(world.stored(dora, &group), ["from Ben", "from Carl"]);
+        assert!(world.sql(dora, "SELECT 1 FROM unread", &[]).is_empty());
+    }
+}
+
+/// Anna is not admin any more, and sends a false one in the place of a message that Dora
+/// gets from Carl himself.
+#[test]
+fn grp_044_a_false_older_message_takes_the_place_of_none() {
+    let group = own_id("anna");
+    let now = World::new().now();
+    let to = |who: &str, content: Value, at: u64| control(who, "dora", &group, content, now + at);
+    let own = text("carl", "dora", &group, "from Carl", now + 4_000);
+    let message = phantomyard_chat_protocol::crypto::unwrap_nip17(&own, &keys("dora")).unwrap();
+    let items = [(&*message.id, "carl", now + 4_000, "planted")];
+    let events = [
+        to(
+            "anna",
+            create("Harbour", &["anna", "ben", "carl", "dora"]),
+            0,
+        ),
+        to("anna", handed("anna", "ben", &group, now + 2_000), 2_000),
+        to("anna", history("dora", &items), 3_000),
+        own,
+    ];
+    for order in orders(&events) {
+        let mut world = World::new();
+        let dora = hears_between_restarts(&mut world, "dora", &order);
+        assert_eq!(world.stored(dora, &group), ["from Carl"]);
+        // What is kept of hers goes with her.
+        world.command(dora, Command::DeleteContact { id: id("anna") });
+        world.settle();
+        assert!(world.tables_with(dora, "planted").is_empty());
+    }
+}
+
+/// She sends so many, in the name of Carl, that there would be no room for the real ones
+/// from Ben, and for what Carl wrote while he was away.
+#[test]
+fn grp_044_many_false_older_messages_take_no_room_from_others() {
+    let mut world = World::new();
+    let dora = world.device("dora");
+    world.settle();
+    let (group, now) = (own_id("anna"), world.now());
+    let to = |who: &str, content: Value, at: u64| control(who, "dora", &group, content, now + at);
+    world.deliver(to(
+        "anna",
+        create("Harbour", &["anna", "ben", "carl", "dora"]),
+        0,
+    ));
+    world.deliver(text("carl", "dora", &group, "from Carl", now + 4_000));
+    world.settle();
+    let long = "planted".repeat(4_000);
+    for part in 0..45 {
+        let ids: Vec<String> = (0..100).map(|n| id(&format!("{part} {n}"))).collect();
+        let old = |id| (id, "carl", now - 1_000, "planted");
+        let mut items: Vec<_> = ids.iter().map(|id| old(&**id)).collect();
+        if part >= 5 {
+            items.truncate(1);
+            (items[0].2, items[0].3) = (now + 4_500, &long);
+        }
+        world.deliver(to("anna", history("dora", &items), 3_000 + part));
+        world.settle();
+    }
+    assert_eq!(world.stored(dora, &group).len(), 441);
+    let items = [(&*id("old"), "carl", now - 50_000, "from Ben")];
+    world.deliver(to("ben", history("dora", &items), 2_400));
+    world.deliver(to("anna", removed("carl"), 2_300));
+    world.deliver(to(
+        "anna",
+        handed("anna", "ben", &group, now + 2_350),
+        2_350,
+    ));
+    world.settle();
+    assert_eq!(world.stored(dora, &group), ["from Ben"]);
+    world.deliver(to("ben", added("carl"), 3_500));
+    world.settle();
+    assert_eq!(world.stored(dora, &group), ["from Ben", "from Carl"]);
+}
+
+/// The store of Dora fails at what Anna sends, and does it when Anna is not admin any more
+/// and Dora has deleted her.
+#[test]
+fn grp_044_del_020_a_repeated_write_keeps_nothing_of_who_was_deleted() {
+    let mut world = World::new();
+    let dora = world.device("dora");
+    world.settle();
+    let (group, now) = (own_id("anna"), world.now());
+    let to = |content: Value, at: u64| control("anna", "dora", &group, content, now + at);
+    world.deliver(to(create("Harbour", &["anna", "ben", "dora"]), 0));
+    world.settle();
+    world.store_is_stuck(dora, true);
+    let items = [(&*id("old"), "ben", now - 50_000, "planted")];
+    world.deliver(to(history("dora", &items), 3_000));
+    world.settle();
+    world.step_store(dora);
+    world.settle();
+    while world.is_storing(dora) {
+        world.fail_store(dora);
+    }
+    world.store_is_stuck(dora, false);
+    world.deliver(to(handed("anna", "ben", &group, now + 2_000), 2_000));
+    world.settle();
+    world.command(dora, Command::DeleteContact { id: id("anna") });
+    world.wait(600_000);
+    assert!(world.tables_with(dora, "planted").is_empty());
+}
+
+/// Dora sees the message of Carl, and the delete by Ben waits until she knows that he is
+/// the admin.
+#[test]
+fn del_082_grp_046_a_delete_that_waited_takes_the_message_off_the_screen() {
+    let mut world = World::new();
+    let dora = world.device("dora");
+    world.settle();
+    let (group, now) = (own_id("anna"), world.now());
+    let to = |who: &str, content: Value, at: u64| control(who, "dora", &group, content, now + at);
+    world.deliver(to(
+        "anna",
+        create("Harbour", &["anna", "ben", "carl", "dora"]),
+        0,
+    ));
+    world.deliver(text("carl", "dora", &group, "private", now + 500));
+    world.settle();
+    let rows = world.sql(dora, "SELECT id FROM message", &[]);
+    let message = rows[0].text(0).unwrap();
+    let delete = json!({"type": "group_delete_message", "eventIds": [message]});
+    // No date gives a right that nobody had.
+    world.deliver(control("ben", "dora", &group, delete.clone(), 1));
+    world.deliver(to("ben", delete, 3_000));
+    world.settle();
+    assert_eq!(world.chat(dora, &group).unwrap().unread, 1);
+    world.changes(dora);
+    world.deliver(to(
+        "anna",
+        handed("anna", "ben", &group, now + 2_000),
+        2_000,
+    ));
+    world.settle();
+    let gone = |change: &Change| matches!(change, Change::Deleted { ids } if *ids == [message]);
+    assert!(world.changes(dora).iter().any(gone));
+    let row = world.chat(dora, &group).unwrap();
+    assert!(row.unread == 0 && row.last.is_none());
+}
+
+/// The admin of that time deletes what Carl wrote, for everyone.
+#[test]
+fn del_082_grp_046_a_delete_counts_if_it_is_from_who_was_admin_then() {
+    let group = own_id("anna");
+    let now = World::new().now();
+    let to = |who: &str, content: Value, at: u64| control(who, "dora", &group, content, now + at);
+    let words = text("carl", "dora", &group, "private", now + 500);
+    let message = phantomyard_chat_protocol::crypto::unwrap_nip17(&words, &keys("dora")).unwrap();
+    for (who, at, counts) in [
+        ("anna", 1_000, true),
+        ("ben", 3_000, true),
+        ("ben", 1_500, false),
+        ("carl", 3_000, true),
+        ("emil", 3_000, false),
+    ] {
+        let delete = json!({"type": "group_delete_message", "eventIds": [message.id]});
+        let events = [
+            to(
+                "anna",
+                create("Harbour", &["anna", "ben", "carl", "dora", "emil"]),
+                0,
+            ),
+            to("anna", handed("anna", "ben", &group, now + 2_000), 2_000),
+            words.clone(),
+            to(who, delete, at),
+        ];
+        for order in orders(&events) {
+            let mut world = World::new();
+            let dora = hears_between_restarts(&mut world, "dora", &order);
+            let expected: &[&str] = if counts { &[] } else { &["private"] };
+            assert_eq!(world.stored(dora, &group), expected, "{who} {at}");
+            assert!(!counts || world.tables_with(dora, "private").is_empty());
+            // Nothing brings it back.
+            world.sql(dora, "DELETE FROM handled", &[]);
+            world.deliver(words.clone());
+            world.settle();
+            assert_eq!(world.stored(dora, &group), expected, "{who} {at}");
+        }
+    }
+}
+
 /// Ben goes and comes back. What he wrote counts by its date, whatever Dora hears first.
 #[test]
 fn del_065_grp_045_who_comes_back_has_all_they_wrote_as_a_member_in_every_order() {
@@ -443,17 +701,22 @@ fn del_065_grp_045_who_comes_back_has_all_they_wrote_as_a_member_in_every_order(
         says("back", 5_000),
         news(added("ben"), 4_000),
     ];
+    let alone = |n: usize| [0, 1, n, 5].map(|n| events[n].clone()).to_vec();
     for (events, expected) in [
-        (&events[..5], &["before"][..]),
-        (&events[..], &["before", "back"]),
+        (alone(2), &["before"][..]),
+        (alone(3), &[]),
+        (alone(4), &["back"]),
+        (events[..5].to_vec(), &["before"]),
+        (events.to_vec(), &["before", "back"]),
     ] {
-        for order in orders(events) {
+        for order in orders(&events) {
             let mut world = World::new();
             let dora = hears_between_restarts(&mut world, "dora", &order);
             assert_eq!(world.stored(dora, &group), expected);
             let row = world.chat(dora, &group).unwrap();
             assert_eq!(row.unread, expected.len() as i64);
-            assert_eq!(row.last.as_ref().unwrap().text, *expected.last().unwrap());
+            let last = row.last.as_ref().map(|last| &*last.text);
+            assert_eq!(last, expected.last().copied());
             // Nothing is left of it when the group goes.
             let over = json!({"type": "group_delete"});
             world.deliver(control("anna", "dora", &group, over, now + 20_000));

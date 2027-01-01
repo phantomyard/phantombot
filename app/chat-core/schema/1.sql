@@ -22,7 +22,9 @@ CREATE TABLE group_chat (
   id TEXT PRIMARY KEY,
   entry TEXT NOT NULL, -- a deleted or left group stays, as a deleted entry
   facts TEXT NOT NULL DEFAULT '{}', -- the changes the entry is made from
-  absent TEXT NOT NULL DEFAULT '[]' -- made from them too: who was not in it, and when
+  -- Made from them too: who was not in it, and who was admin, each with when.
+  absent TEXT NOT NULL DEFAULT '[]',
+  admins TEXT NOT NULL DEFAULT '[]'
 ) STRICT;
 
 -- What people say about themselves, contacts or only members of a group.
@@ -59,12 +61,17 @@ CREATE TABLE message (
   edited_at INTEGER,
   -- NULL from others. -1 failed, 0 sending, 1 sent, 2 delivered, 3 read.
   state INTEGER,
-  unread INTEGER NOT NULL DEFAULT 0
+  unread INTEGER NOT NULL DEFAULT 0,
+  -- Of an older message for a new member: who sent it on, and when. It counts if they
+  -- were admin then (GRP-044).
+  given_by TEXT,
+  given_at INTEGER
 ) STRICT;
 CREATE INDEX message_order ON message (chat, written_at, id);
 CREATE INDEX message_unread ON message (chat, position) WHERE unread = 1;
 CREATE INDEX message_sending ON message (id) WHERE state = 0;
 CREATE INDEX message_answer ON message (reply_to) WHERE reply_to IS NOT NULL;
+CREATE INDEX message_given ON message (chat) WHERE given_by IS NOT NULL;
 
 -- Nothing is stored for a chat that is not there or was deleted, also when that was
 -- a moment ago or the write is one that failed before (MSG-046, DEL-005, DEL-020).
@@ -84,7 +91,7 @@ WHEN NOT EXISTS (SELECT 1 FROM known WHERE id = new.id) BEGIN SELECT RAISE(IGNOR
 -- Every change of a contact or a group is written as a whole new row.
 CREATE TRIGGER contact_written AFTER INSERT ON contact BEGIN
   DELETE FROM profile WHERE id = new.id AND NOT EXISTS (SELECT 1 FROM known WHERE id = new.id);
-  DELETE FROM outside WHERE sender = new.id AND new.entry ->> '$.deleted';
+  DELETE FROM outside WHERE new.id IN (sender, given_by) AND new.entry ->> '$.deleted';
 END;
 CREATE TRIGGER group_written AFTER INSERT ON group_chat BEGIN
   DELETE FROM profile WHERE id NOT IN (SELECT id FROM known);
@@ -94,8 +101,12 @@ END;
 -- When somebody was not in a group: from `since` until just before `until`.
 CREATE VIEW away (chat, who, since, until) AS
   SELECT group_chat.id, value ->> 0, value ->> 1, value ->> 2 FROM group_chat, json_each(absent);
--- What they wrote then, or so it seems now: an older change to the group may still come,
--- and then it goes back to `message`. Nothing of it is shown, counted or found.
+-- And when somebody was admin.
+CREATE VIEW reign (chat, who, since, until) AS
+  SELECT group_chat.id, value ->> 0, value ->> 1, value ->> 2 FROM group_chat, json_each(admins);
+-- What was written by somebody who was away then, or sent on by somebody who was not
+-- admin, or so it seems now: an older change to the group may still come, and then it goes
+-- back to `message`. Nothing of it is shown, counted or found.
 CREATE TABLE outside (
   id TEXT PRIMARY KEY,
   chat TEXT NOT NULL,
@@ -109,22 +120,30 @@ CREATE TABLE outside (
   edited_at INTEGER,
   state INTEGER,
   unread INTEGER NOT NULL,
+  given_by TEXT,
+  given_at INTEGER,
   kept_since INTEGER -- set at the next start of the app
 ) STRICT;
 CREATE INDEX outside_chat ON outside (chat);
 CREATE TRIGGER message_outside BEFORE INSERT ON message
 WHEN EXISTS (SELECT 1 FROM away WHERE chat = new.chat AND who = new.sender
     AND new.written_at >= since AND new.written_at < until)
+  OR new.given_by IS NOT NULL AND NOT EXISTS (SELECT 1 FROM reign WHERE chat = new.chat
+    AND who = new.given_by AND new.given_at >= since AND new.given_at < until)
 BEGIN
   INSERT INTO outside (id, chat, sender, written_at, position, text, folded, file,
-    reply_to, edited_at, state, unread)
+    reply_to, edited_at, state, unread, given_by, given_at)
   VALUES (new.id, new.chat, new.sender, new.written_at, new.position, new.text, new.folded,
-    new.file, new.reply_to, new.edited_at, new.state, new.unread) ON CONFLICT DO NOTHING;
+    new.file, new.reply_to, new.edited_at, new.state, new.unread, new.given_by, new.given_at) ON CONFLICT DO NOTHING;
   SELECT RAISE(IGNORE);
 END;
 CREATE TRIGGER outside_known BEFORE INSERT ON outside
-WHEN EXISTS (SELECT 1 FROM contact WHERE id = new.sender AND entry ->> '$.deleted')
+WHEN EXISTS (SELECT 1 FROM contact WHERE id IN (new.sender, new.given_by) AND entry ->> '$.deleted')
 BEGIN SELECT RAISE(IGNORE); END;
+-- What comes from the writer takes the place of what somebody else sent in their name.
+CREATE TRIGGER message_first_hand BEFORE INSERT ON message WHEN new.given_by IS NULL BEGIN
+  DELETE FROM message WHERE id = new.id AND given_by IS NOT NULL;
+END;
 
 -- The members who have to confirm an own message in a group. When all have, the
 -- message is delivered and the rows go.
@@ -149,7 +168,8 @@ CREATE TABLE early (
   sender TEXT NOT NULL,
   chat TEXT NOT NULL,
   -- The highest wins: the state, or the time of the edit. Of a delete: 1 if it counts
-  -- whoever wrote the message.
+  -- whoever wrote the message, and in a group its time, for it counts also if they were
+  -- admin then.
   rank INTEGER NOT NULL,
   text TEXT,
   folded TEXT,
@@ -163,6 +183,11 @@ CREATE TRIGGER message_edited AFTER INSERT ON message BEGIN
     AND (edited_at IS NULL OR edited_at < rank);
   DELETE FROM early WHERE message = new.id AND what = 'edit';
 END;
+
+CREATE INDEX early_delete ON early (chat) WHERE what = 'delete';
+CREATE VIEW deleted_by_admin (message, chat, at) AS
+  SELECT message, early.chat, rank FROM early JOIN reign ON reign.chat = early.chat
+    AND who = sender AND rank >= since AND rank < until WHERE what = 'delete';
 
 -- May be here before its message. One that was taken back stays, so that an older
 -- copy does not bring it back.
@@ -198,6 +223,7 @@ CREATE TRIGGER deleted_chat AFTER INSERT ON deleted WHEN new.what = 'chat' BEGIN
   DELETE FROM outside WHERE chat = new.id;
 END;
 CREATE TRIGGER deleted_message AFTER INSERT ON deleted WHEN new.what = 'message' BEGIN
+  DELETE FROM message WHERE id = new.id;
   DELETE FROM early WHERE message = new.id;
   DELETE FROM reaction WHERE message = new.id;
   DELETE FROM unconfirmed WHERE message = new.id;

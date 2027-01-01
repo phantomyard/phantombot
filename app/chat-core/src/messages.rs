@@ -318,25 +318,28 @@ impl Message {
     /// put the chat in the list and use what came before the message. `sent_at` is
     /// the time a delete of the chat is compared with: for a part of a long text
     /// that of the first part, so that all parts are saved or none. `readers` have to
-    /// confirm an own message in a group. What is `old` counts as read.
+    /// confirm an own message in a group. `given` is who sent on an older message, and
+    /// when; such a one counts as read.
     pub(crate) fn save(
         &self,
         position: i64,
         sent_at: i64,
         readers: &[String],
-        old: bool,
+        given: Option<(&str, i64)>,
     ) -> Vec<Statement> {
         let state = self.state.map_or(Value::Null, |s| Value::Integer(s as i64));
         let id = || Vec::from([(&*self.id).into()]);
         let insert = Statement::new(
             "INSERT INTO message
-                 (id, chat, sender, written_at, text, state, position, folded, reply_to, unread)
-             SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?6 IS NULL AND NOT ?11 AND
-                 ?7 > coalesce((SELECT elsewhere FROM read_position WHERE chat = ?2), 0)
+                 (id, chat, sender, written_at, text, state, position, folded, reply_to, unread,
+                  given_by, given_at)
+             SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?6 IS NULL AND ?11 IS NULL AND
+                 ?7 > coalesce((SELECT elsewhere FROM read_position WHERE chat = ?2), 0), ?11, ?12
              WHERE NOT EXISTS (SELECT 1 FROM deleted WHERE what = 'message' AND id = ?1)
                AND NOT EXISTS (SELECT 1 FROM deleted WHERE what = 'chat' AND id = ?2 AND at >= ?10)
                AND NOT EXISTS (SELECT 1 FROM early WHERE message = ?1 AND what = 'delete'
                    AND chat = ?2 AND (rank = 1 OR sender = ?3))
+               AND NOT EXISTS (SELECT 1 FROM deleted_by_admin WHERE message = ?1 AND chat = ?2)
              ON CONFLICT DO NOTHING RETURNING 1",
             [
                 (&*self.id).into(),
@@ -349,7 +352,8 @@ impl Message {
                 folded(&self.text),
                 optional(self.reply_to.as_deref()),
                 sent_at.into(),
-                i64::from(old).into(),
+                optional(given.map(|(by, _)| by)),
+                given.map_or(Value::Null, |(_, at)| at.into()),
             ],
         );
         let list = Statement::new(
@@ -364,7 +368,8 @@ impl Message {
         );
         let used = Statement::new(
             "DELETE FROM early
-             WHERE message = ?1 AND EXISTS (SELECT 1 FROM message WHERE id = ?1)",
+             WHERE message = ?1 AND what != 'delete'
+                 AND EXISTS (SELECT 1 FROM message WHERE id = ?1)",
             id(),
         );
         let mut batch = vec![insert, list, tick];

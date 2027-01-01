@@ -19,8 +19,8 @@ pub(crate) enum After {
     Chat(String),
 }
 
-/// Deletes a chat with everything in it. The triggers of `deleted` take what
-/// hangs on a message.
+/// Deletes a chat with everything in it. The triggers of `deleted` take each message
+/// and what hangs on it.
 /// The first statement returns a row, unless this is `only_if_there` and it is not.
 pub(crate) fn wipe(chat: &str, at: u64, only_if_there: bool) -> Vec<Statement> {
     let id = || Vec::from([chat.into()]);
@@ -42,7 +42,6 @@ pub(crate) fn wipe(chat: &str, at: u64, only_if_there: bool) -> Vec<Statement> {
              SELECT 'message', id, ?2 FROM message WHERE chat = ?1",
             [chat.into(), (at as i64).into()],
         ),
-        Statement::new("DELETE FROM message WHERE chat = ?1", id()),
         Statement::new("DELETE FROM chat WHERE id = ?1", id()),
         Statement::new("DELETE FROM read_position WHERE chat = ?1", id()),
         // The trigger of `handled` takes them out of `unread`.
@@ -94,40 +93,29 @@ pub(crate) fn repair() -> [Statement; 2] {
     ]
 }
 
-/// Deletes these messages of a chat for someone who may delete all of them, or only
-/// their own. Keeps the delete of one that is not here yet. The first statement returns
-/// the ids that were there.
-pub(crate) fn delete(ids: &[String], chat: &str, who: &str, all: bool, at: u64) -> Vec<Statement> {
+/// Deletes these messages of a chat: for `who` may delete all of them, if `rank` is 1,
+/// or their own, and in a group, where it is the time of the delete, all if they were
+/// admin then. Keeps what does not count yet. The first statement returns the ids that
+/// were there.
+pub(crate) fn delete(ids: &[String], chat: &str, who: &str, rank: i64, at: u64) -> Vec<Statement> {
     let ids = json!(ids).to_string();
-    let values = |last: i64| {
-        [
-            (&*ids).into(),
-            chat.into(),
-            who.into(),
-            i64::from(all).into(),
-            last.into(),
-        ]
-    };
+    let values = || Vec::from([(&*ids).into(), chat.into(), who.into(), rank.into()]);
     vec![
         Statement::new(
             "INSERT INTO deleted (what, id, at) SELECT 'message', id, ?5 FROM
                  (SELECT id, chat, sender FROM message UNION ALL SELECT id, chat, sender FROM outside)
-             WHERE id IN (SELECT value FROM json_each(?1)) AND chat = ?2 AND (?4 OR sender = ?3)
+             WHERE id IN (SELECT value FROM json_each(?1)) AND chat = ?2
+                 AND (?4 = 1 OR sender = ?3 OR EXISTS (SELECT 1 FROM reign
+                     WHERE chat = ?2 AND who = ?3 AND ?4 >= since AND ?4 < until))
              ON CONFLICT DO NOTHING RETURNING id",
-            values(at as i64),
-        ),
-        Statement::new(
-            "DELETE FROM message WHERE id IN (SELECT value FROM json_each(?1))
-                 AND EXISTS (SELECT 1 FROM deleted WHERE what = 'message' AND id = message.id)",
-            [(&*ids).into()],
+            [values(), vec![(at as i64).into()]].concat(),
         ),
         Statement::new(
             "INSERT INTO early (message, what, sender, chat, rank)
              SELECT value, 'delete', ?3, ?2, ?4 FROM json_each(?1)
-             WHERE NOT EXISTS (SELECT 1 FROM message WHERE id = value)
-               AND NOT EXISTS (SELECT 1 FROM deleted WHERE what = 'message' AND id = value)
+             WHERE NOT EXISTS (SELECT 1 FROM deleted WHERE what = 'message' AND id = value)
              ON CONFLICT DO UPDATE SET rank = max(rank, excluded.rank)",
-            values(0)[..4].to_vec(),
+            values(),
         ),
     ]
 }
@@ -190,7 +178,7 @@ impl Core {
             return self.failed("this cannot be deleted for everyone");
         }
         let now = self.next_time(out);
-        let mut batch = delete(&ids, &chat, &me, true, now);
+        let mut batch = delete(&ids, &chat, &me, 1, now);
         let mut packets = Vec::new();
         if let Some(readers) = readers.filter(|_| for_everyone) {
             // A phantom knows a text that went out in an envelope by the id in there.
@@ -220,11 +208,11 @@ impl Core {
         &mut self,
         envelope: String,
         ids: Vec<String>,
-        (chat, who, all): (&str, &str, bool),
+        (chat, who, rank): (&str, &str, i64),
         out: &mut Outside,
     ) {
         let now = self.next_time(out);
-        let mut batch = delete(&ids, chat, who, all, now);
+        let mut batch = delete(&ids, chat, who, rank, now);
         batch.push(handled(&envelope));
         batch.extend(views_in(&ids, chat));
         let mut write = Write::new(envelope, batch);
