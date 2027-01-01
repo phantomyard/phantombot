@@ -81,7 +81,8 @@ pub(crate) fn early(what: &'static str, chat: &str, values: [Value; 5]) -> State
          SELECT ?1, ?6, ?2, ?3, ?4, ?5, ?7
          WHERE NOT EXISTS (SELECT 1 FROM message WHERE id = ?1 AND given_by IS NULL)
            AND NOT EXISTS (SELECT 1 FROM deleted
-               WHERE what = 'message' AND id = ?1 AND (?6 = 'tick' OR chat = ?7))
+               WHERE what = 'message' AND id = ?1 AND (chat = ?7 OR ?6 = 'tick' AND EXISTS (
+                   SELECT 1 FROM member WHERE chat = deleted.chat AND id = ?2)))
            AND NOT EXISTS (SELECT 1 FROM deleted
                WHERE what = 'chat' AND id = ?7 AND ?6 = 'edit' AND at >= ?3)
          ON CONFLICT DO UPDATE SET rank = excluded.rank, text = excluded.text,
@@ -137,7 +138,7 @@ impl Core {
             let now = self.next_time(out);
             let answered = reply_to.as_deref().filter(|_| ids.is_empty());
             let content = match parse_envelope(part) {
-                _ if in_group => groups::text(part, answered, now),
+                _ if in_group => groups::text(part, answered, now).to_string(),
                 Envelope::Plain(text) => text,
                 // It looks like one of our own envelopes, so it goes in one. A
                 // phantom confirms by the id in there and not at all without one.
@@ -242,7 +243,7 @@ impl Core {
                 [(&*id).into()],
             ),
             Statement::new(
-                "SELECT reader, event, about FROM outgoing WHERE id = ?1",
+                "SELECT reader, event, about, 0 FROM outgoing WHERE id = ?1",
                 [(&*id).into()],
             ),
         ];
@@ -372,7 +373,7 @@ impl Core {
         if packet.is_older() {
             return self.older_done(&packet, out);
         }
-        let mut batch = vec![packet.remove()];
+        let mut batch = vec![packet.taken()];
         if packet.reader != self.keys.public_key() || tag(&packet.event, "p").is_none() {
             let sent = [(&**id).into(), (State::Sent as i64).into()];
             // It may have gone out of sight since.
@@ -395,7 +396,7 @@ impl Core {
         self.keep(write, out);
     }
 
-    /// No relay took it. Of a repeat that means nothing.
+    /// No relay took it. Of a repeat that means nothing, but it was the last.
     pub(crate) fn gave_up(&mut self, packet: &Packet, out: &mut Outside) {
         let id = &packet.event.id;
         if packet.reader == self.keys.public_key() {
@@ -405,7 +406,9 @@ impl Core {
             "UPDATE message SET state = -1 WHERE id = ?1 AND state = 0 RETURNING 1",
             [(&**id).into()],
         );
-        let batch = [failed].into_iter().chain(views(&[id], id)).collect();
+        let mut batch = vec![failed];
+        batch.extend((!packet.is_stored()).then(|| packet.remove()));
+        batch.extend(views(&[id], id));
         self.keep(Write::new(format!("{id} failed"), batch), out);
     }
 }

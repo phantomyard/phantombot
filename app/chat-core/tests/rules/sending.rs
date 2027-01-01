@@ -851,3 +851,45 @@ fn msg_022_the_first_confirmation_ends_it() {
         assert_eq!(world.relays[0].events.len(), before + 2);
     }
 }
+
+/// The app stops before the other device has confirmed it, also while no relay answers. It
+/// goes on at the next start, and that ends too.
+#[test]
+fn msg_022_a_restart_does_not_end_the_repeats() {
+    let mut world = World::new();
+    let anna = world.device("anna");
+    world.settle();
+    world.send(anna, "ben", "Hello");
+    world.settle();
+    // Nothing that a relay did not take, and nothing of a group, comes twice.
+    let waits = "SELECT 1 FROM outgoing";
+    assert_eq!(world.sql(anna, waits, &[]).len(), 1);
+    world.wait(10_000);
+    assert_eq!(world.relays[0].events.len(), 3);
+    world.restart(anna);
+    world.wait(7_000);
+    assert_eq!(world.relays[0].events.len(), 3);
+    world.wait(3_600_000);
+    assert_eq!(world.relays[0].events.len(), 6);
+    assert!(world.sql(anna, waits, &[]).is_empty());
+    world.restart(anna);
+    world.wait(3_600_000);
+    assert_eq!(world.relays[0].events.len(), 6);
+    // The same without a connection: these are not made up for.
+    world.send(anna, "ben", "Again");
+    world.settle();
+    world.relay_goes_away(0);
+    world.restart(anna);
+    world.wait(3_600_000);
+    world.relay_comes_back(0);
+    world.wait(3_600_000);
+    assert!(world.sql(anna, waits, &[]).is_empty());
+    // And a confirmation ends it.
+    world.send(anna, "ben", "Once more");
+    world.settle();
+    world.restart(anna);
+    let ben = world.device("ben");
+    world.wait(5_000);
+    assert_eq!(world.stored(ben, &id("anna")).len(), 3);
+    assert!(world.sql(anna, waits, &[]).is_empty());
+}

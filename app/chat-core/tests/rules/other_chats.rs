@@ -8,7 +8,7 @@ use crate::groups::{control, create, text};
 use crate::members::{
     added, handed, hears_between_restarts, history, inner, orders, own_id, removed,
 };
-use crate::ticks::by_hand;
+use crate::ticks::{by_hand, naming_nobody};
 use crate::world::{id, World};
 
 const ALL: [&str; 4] = ["anna", "ben", "carl", "dora"];
@@ -289,4 +289,37 @@ fn del_080_del_082_a_delete_that_counts_later_is_kept_for_its_chat() {
     world.deliver(own);
     world.settle();
     assert!(world.stored(dora, &own_id("anna")).is_empty());
+}
+
+/// A tick for Dora's message to Ben comes before the message itself, from her other device. Ben
+/// is not in Anna's group, in which Anna sends on a false one with its id and deletes that.
+#[test]
+fn msg_030_grp_044_a_false_older_message_takes_no_tick() {
+    let now = World::new().now();
+    let own = naming_nobody("dora", "dora", "hello", &[&["p", &id("ben")]], now + 1_000);
+    let target = inner(&own);
+    let group = own_id("anna");
+    let to_dora = |what: Value, at: u64| control("anna", "dora", &group, what, now + at);
+    let tags: [&[&str]; 2] = [&["e", &target], &["receipt-type", "delivery"]];
+    let events = [
+        to_dora(
+            history("dora", &[(&target, "anna", now - 2_500, "planted")]),
+            3_000,
+        ),
+        to_dora(delete(&target), 4_000),
+        by_hand("ben", "dora", "", &tags, now + 2_000),
+        own,
+    ];
+    let first = to_dora(create("Harbour", &["anna", "carl", "dora"]), 0);
+    for order in orders(&events) {
+        let mut world = World::new();
+        let order = [&[first.clone()], &order[..]].concat();
+        let dora = hears_between_restarts(&mut world, "dora", &order);
+        let state = world.sql(
+            dora,
+            "SELECT state FROM message WHERE chat = ?1",
+            &[&id("ben")],
+        );
+        assert_eq!(state[0].integer(0), Ok(State::Delivered as i64));
+    }
 }

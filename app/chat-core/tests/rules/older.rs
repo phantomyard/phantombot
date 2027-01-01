@@ -131,9 +131,11 @@ impl Harbour {
         self.world.sql(self.anna, rows, &[]).len()
     }
 
-    /// The messages that a new member still has to get.
+    /// The messages that a new member still has to get, without those of [`Self::too_large`].
     fn rows(&mut self) -> Vec<String> {
-        let rows = self.world.sql(self.anna, "SELECT message FROM older", &[]);
+        let waits = r#"SELECT message FROM older WHERE message NOT IN (
+            SELECT id FROM message WHERE text LIKE '""""%')"#;
+        let rows = self.world.sql(self.anna, waits, &[]);
         let id = |row: &Row| row.text(0).unwrap().to_owned();
         rows.iter().map(id).collect()
     }
@@ -171,7 +173,7 @@ impl Harbour {
 
     /// How often the store looked for the texts of older messages.
     fn reads(&self) -> usize {
-        let text = "sender, text, written_at, reply_to FROM older";
+        let text = "reply_to, edited_at FROM older";
         let all = self.world.ran.iter();
         all.filter(|statement| statement.sql.contains(text)).count()
     }
@@ -651,7 +653,7 @@ fn grp_043_045_a_late_note_takes_nothing_from_who_is_added_again() {
 }
 
 #[test]
-fn grp_043_what_is_too_large_for_any_envelope_does_not_wait() {
+fn grp_043_what_is_too_large_for_any_envelope_is_not_read() {
     for restarts in [false, true] {
         let mut it = harbour(1);
         it.only_new_ones();
@@ -659,12 +661,11 @@ fn grp_043_what_is_too_large_for_any_envelope_does_not_wait() {
         it.too_large(8_001);
         it.world.relay_goes_away(0);
         it.adds(0, &["dora"]);
-        assert_eq!(it.rows().len(), 2);
         it.restart_if(restarts);
         let line = it.world.log.len();
         it.connects();
         assert!(it.sent_since(line, "dora").is_empty());
-        assert_eq!(it.rows(), [""; 0]);
+        assert_eq!(it.count("SELECT 1 FROM older"), 2);
         it.reads_no_more();
     }
 }
@@ -716,52 +717,6 @@ fn grp_043_del_065_what_is_too_large_takes_no_hidden_one_with_it() {
     }
 }
 
-/// The store cannot take it out at first. The app tries again by itself, and does not read
-/// for it meanwhile. "hidden" comes back before or after that, and still goes.
-#[test]
-fn grp_043_msg_020_what_is_too_large_goes_when_the_store_works_again() {
-    for (restarts, soon) in [(false, false), (false, true), (true, false), (true, true)] {
-        let mut it = harbour(1);
-        it.deletes(vec![it.id_of("before"), it.id_of("after")]);
-        it.too_large(8_000);
-        it.refuses();
-        it.adds(0, &["dora"]);
-        it.hides(0);
-        it.world.relays[0].refuses = false;
-        it.world.store_is_stuck(it.anna, true);
-        let deletes = |it: &Harbour| {
-            let mut all = it.world.to_store(it.anna).iter();
-            all.any(|statement| statement.sql.starts_with("DELETE FROM older"))
-        };
-        for _ in 0..1_000 {
-            if deletes(&it) {
-                break;
-            }
-            match it.world.is_storing(it.anna) {
-                true => it.world.step_store(it.anna),
-                false => it.world.wait(100),
-            }
-        }
-        assert!(deletes(&it));
-        it.world.fail_store(it.anna);
-        it.world.store_is_stuck(it.anna, false);
-        it.world.settle();
-        assert_eq!(it.rows().len(), 2);
-        it.restart_if(restarts);
-        if !soon {
-            it.world.ran.clear();
-            it.world.wait(LONG);
-            assert_eq!(it.rows(), [it.id_of("hidden")]);
-            assert_eq!(it.reads(), 0);
-        }
-        it.shows(0);
-        it.world.wait(LONG);
-        assert_eq!(it.rows(), [""; 0]);
-        assert_eq!(it.got("dora"), ["hidden 0"]);
-        it.is_done();
-    }
-}
-
 #[test]
 fn grp_043_045_what_is_too_large_and_who_is_added_again() {
     for restarts in [false, true] {
@@ -778,7 +733,7 @@ fn grp_043_045_what_is_too_large_and_who_is_added_again() {
             it.command(Command::RemoveMember { group, member });
             assert_eq!(it.count("SELECT 1 FROM older_ready"), 0);
             it.adds(0, &["dora"]);
-            assert_eq!(it.rows().len(), 4);
+            assert_eq!(it.rows().len(), 3);
             it.restart_if(restarts);
             it.connects();
             assert_eq!(it.got("dora"), ["after 0", "before 0", "hidden 0"]);
@@ -1049,31 +1004,24 @@ fn grp_043_rel_028_what_is_new_for_a_new_member_goes_in_the_background() {
 /// attempt and hold no connection.
 #[test]
 fn grp_043_rel_028_msg_020_what_is_done_is_not_done_again_before_it_is_noted() {
-    for too_large in [false, true] {
-        let mut it = harbour(1);
-        if too_large {
-            it.only_new_ones();
-            it.too_large(8_000);
-        }
-        it.count(
-            "CREATE TRIGGER broken BEFORE DELETE ON older
-             BEGIN SELECT RAISE(ABORT, 'the disk is full'); END",
-        );
-        it.world.ran.clear();
-        let line = it.world.log.len();
-        it.adds(0, &["dora"]);
-        it.world.give(it.anna, Input::Visible(false));
-        let longest = it.longest_connection(300);
-        assert!((58..=61).contains(&longest), "{longest}");
-        assert_eq!(it.reads(), 1);
-        let once = if too_large { 0 } else { 3 };
-        assert_eq!(it.sent_since(line, "dora").len(), once);
-        assert!(!it.rows().is_empty());
-        it.count("DROP TRIGGER broken");
-        it.world.wait(LONG);
-        assert_eq!(it.rows(), [""; 0]);
-        assert_eq!(it.sent_since(line, "dora").len(), once);
-    }
+    let mut it = harbour(1);
+    it.count(
+        "CREATE TRIGGER broken BEFORE DELETE ON older
+         BEGIN SELECT RAISE(ABORT, 'the disk is full'); END",
+    );
+    it.world.ran.clear();
+    let line = it.world.log.len();
+    it.adds(0, &["dora"]);
+    it.world.give(it.anna, Input::Visible(false));
+    let longest = it.longest_connection(300);
+    assert!((58..=61).contains(&longest), "{longest}");
+    assert_eq!(it.reads(), 1);
+    assert_eq!(it.sent_since(line, "dora").len(), 3);
+    assert!(!it.rows().is_empty());
+    it.count("DROP TRIGGER broken");
+    it.world.wait(LONG);
+    assert_eq!(it.rows(), [""; 0]);
+    assert_eq!(it.sent_since(line, "dora").len(), 3);
 }
 
 /// A message of Carl is being written when the relay says yes. The store finds the older ones
@@ -1131,4 +1079,92 @@ fn grp_043_044_what_the_limit_takes_does_not_wait() {
     // Nothing is left that could go. At the next start the row goes too.
     it.restart_if(true);
     assert_eq!(it.rows(), [""; 0]);
+}
+
+/// Dora is new. Ben, who was admin before, sends on a false message with the id of a real one,
+/// and Anna sends on the real one. Dora hears of the hand-over at any moment.
+#[test]
+fn grp_044_a_false_older_message_does_not_keep_out_the_real_one() {
+    let (group, now) = (own_id("ben"), World::new().now());
+    let real = text("carl", "anna", &group, "real", now - 9_000);
+    let target = rumor(&real);
+    let items = |words| history("dora", &[(&*target, "carl", now - 9_000, words)]);
+    let everyone = ["anna", "ben", "carl", "dora"];
+    let to = |by: &str, what: Value, at: u64| control(by, "dora", &group, what, now + at);
+    let events = [
+        to("ben", handed("ben", "anna", &group, now + 2_000), 2_000),
+        to("ben", items("false"), 3_000),
+        to("anna", items("real"), 4_000),
+        to(
+            "anna",
+            json!({"type": "group_info_update", "groupName": "Pier"}),
+            5_000,
+        ),
+    ];
+    for restarts in [false, true] {
+        for order in crate::members::orders(&events) {
+            let mut world = World::new();
+            world.sleep(10_000);
+            let dora = world.device("dora");
+            world.settle();
+            world.deliver(to("ben", create("Harbour", &everyone), 0));
+            for event in order {
+                world.deliver(event);
+                world.settle();
+                if restarts {
+                    world.restart(dora);
+                    world.settle();
+                }
+            }
+            assert_eq!(world.stored(dora, &group), ["real"]);
+        }
+    }
+}
+
+/// Carl changed a message. Dora gets it as he changed it, and then his first copy comes, but
+/// not his change. She sees that it was changed.
+#[test]
+fn grp_043_msg_100_what_was_changed_stays_so_when_the_own_copy_comes() {
+    for restarts in [false, true] {
+        let mut it = harbour(1);
+        let edit = json!({"type": "group_edit_message", "targetEventId": it.id_of("before"),
+            "newText": "changed"});
+        let edit = control("carl", "anna", &it.groups[0], edit, it.start + 6_500);
+        it.hears(edit);
+        let dora = it.world.device("dora");
+        it.adds(0, &["dora"]);
+        it.world.wait(5_000);
+        let chat = it.groups[0].clone();
+        let all = ["changed", "hidden 0", "after 0"];
+        assert_eq!(it.world.stored(dora, &chat), all);
+        if restarts {
+            it.world.restart(dora);
+        }
+        it.hears(text("carl", "dora", &chat, "before 0", it.start + 1_000));
+        assert_eq!(it.world.stored(dora, &chat), all);
+        let edited = "SELECT 1 FROM message WHERE edited_at IS NOT NULL AND given_by IS NULL";
+        assert_eq!(it.world.sql(dora, edited, &[]).len(), 1);
+    }
+}
+
+/// Carl makes a message shorter that was too large for any envelope, after all else went.
+#[test]
+fn grp_043_msg_100_what_was_too_large_goes_when_it_is_shorter() {
+    for restarts in [false, true] {
+        let mut it = harbour(1);
+        let large = it.too_large(8_000);
+        it.refuses();
+        it.adds(0, &["dora"]);
+        it.restart_if(restarts);
+        it.connects();
+        assert_eq!(it.count("SELECT 1 FROM older"), 1);
+        it.reads_no_more();
+        let edit = json!({"type": "group_edit_message", "targetEventId": large,
+            "newText": "short"});
+        let edit = control("carl", "anna", &it.groups[0], edit, it.start + 9_000);
+        it.hears(edit);
+        it.world.wait(LONG);
+        assert_eq!(it.got("dora"), ["after 0", "before 0", "hidden 0", "short"]);
+        it.is_done();
+    }
 }

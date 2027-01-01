@@ -290,8 +290,8 @@ fn msg_030_a_yes_that_comes_after_the_next_attempt_counts() {
         assert_eq!(state(&world, anna), State::Sending);
         world.wait(1);
         assert_eq!(state(&world, anna), State::Sent);
-        assert_eq!(count(&mut world, anna, "SELECT count(*) FROM outgoing"), 0);
         world.wait(60_000);
+        assert_eq!(count(&mut world, anna, "SELECT count(*) FROM outgoing"), 0);
         let before = given(&world, anna, 0).len();
         world.wait(24 * 3_600_000);
         assert_eq!(given(&world, anna, 0).len(), before);
@@ -398,8 +398,10 @@ fn msg_030_a_yes_is_not_lost_when_it_cannot_be_saved() {
         }
         world.wait(3_600_000);
         assert!(!world.messages(anna, "ben").iter().any(sending));
-        assert_eq!(count(&mut world, anna, "SELECT count(*) FROM outgoing"), 0);
         // Only the three repeats for Ben came after it, and those need a relay.
+        let waits = if goes_away { messages } else { 0 };
+        let rows = count(&mut world, anna, "SELECT count(*) FROM outgoing");
+        assert_eq!(rows, waits as i64);
         let repeats = if goes_away { 0 } else { 3 * messages };
         assert_eq!(given(&world, anna, 0).len(), first.len() + repeats);
     }

@@ -6,9 +6,10 @@ use phantomyard_chat_protocol::numbers::message_position;
 use serde_json::{json, Value as Json};
 
 use crate::groups::{text, AHEAD_MS};
-use crate::messages::{named, tag, views, Message, State};
+use crate::messages::{folded, named, tag, views, Message, State};
 use crate::relays::Packet;
 use crate::room::{key, Room};
+use crate::sending::early;
 use crate::store::{Answer, Row, Statement};
 use crate::{After, Core, Outside, Write};
 
@@ -59,8 +60,8 @@ pub(crate) fn waiting() -> Statement {
     )
 }
 
-/// As much as fits in an envelope of the messages in `rows` for `new`, and their ids. Also
-/// of those that fit in none: they must not hold up the others.
+/// As much as fits in an envelope of the messages in `rows` for `new`, and their ids. Each of
+/// them fits: see `older_ready`.
 fn part(rows: &[Row], new: &PublicKey) -> (Json, Vec<String>) {
     let (mut items, mut ids, mut size, mut total) = (Vec::new(), Vec::new(), 0, 0);
     for row in rows {
@@ -69,20 +70,21 @@ fn part(rows: &[Row], new: &PublicKey) -> (Json, Vec<String>) {
         else {
             continue;
         };
+        let mut payload = text(words, row.text(4).ok(), at as u64);
+        if let Ok(at) = row.integer(5) {
+            payload["editedAt"] = at.into();
+        }
         let item = json!({
             "rumorId": id, "senderPubkey": sender, "createdAt": at / 1000,
-            "payload": text(words, row.text(4).ok(), at as u64),
+            "payload": payload.to_string(),
         });
         // It is a text in a text there.
-        let bytes = json!(item.to_string()).to_string().len();
-        if bytes <= PART && words.len() <= MOST_TEXT {
-            size += bytes;
-            total += words.len();
-            if size > PART || total > MOST_TEXT {
-                break;
-            }
-            items.push(item);
+        size += json!(item.to_string()).to_string().len();
+        total += words.len();
+        if size > PART || total > MOST_TEXT {
+            break;
         }
+        items.push(item);
         ids.push(id.to_owned());
     }
     let content = json!({
@@ -158,7 +160,7 @@ impl Core {
         for (number, packet) in std::mem::take(&mut self.relays.to_read) {
             let chat = tag(&packet.event, "group").unwrap_or_default();
             let read = Statement::new(
-                "SELECT id, sender, text, written_at, reply_to FROM older_ready
+                "SELECT id, sender, text, written_at, reply_to, edited_at FROM older_ready
                  WHERE chat = ?1 AND reader = ?2 ORDER BY written_at DESC, id DESC",
                 [chat.into(), (&*packet.reader.to_hex()).into()],
             );
@@ -178,10 +180,6 @@ impl Core {
         let (content, ids) = part(&rows[0], &packet.reader);
         if content["historyItems"] == json!([]) {
             self.relays.withdraw(|n, _| n == number);
-            // These can never go.
-            if !ids.is_empty() {
-                self.older_done(&packet.older(ids), out);
-            }
             return;
         }
         let chat = tag(&packet.event, "group").unwrap_or_default();
@@ -239,6 +237,9 @@ pub(crate) fn take_in(
             all_known = false;
             continue;
         }
+        let edited_at = payload["editedAt"].as_u64();
+        let edited_at = edited_at.filter(|edited| (at..=now + AHEAD_MS).contains(edited));
+        let edited_at = edited_at.map(|edited| edited as i64);
         let message = Message {
             state: (sender == me).then_some(State::Sent),
             id,
@@ -246,7 +247,7 @@ pub(crate) fn take_in(
             sender,
             written_at: at as i64,
             text,
-            edited_at: None,
+            edited_at,
             reply_to: words(&payload, "replyToRumorId"),
             quote: None,
             reactions: Vec::new(),
@@ -255,6 +256,18 @@ pub(crate) fn take_in(
         // It is from before we came, and may be from before we were out. What the admin sends
         // on since then counts.
         batch.extend(message.save(position, sent_at, &[], Some((by, sent_at))));
+        // The writer's own copy may still come, and says nothing of this.
+        if let Some(edited) = edited_at.filter(|_| at < room.start().0) {
+            let words = (&*message.text).into();
+            let values = [
+                (&*message.id).into(),
+                (&*message.sender).into(),
+                edited.into(),
+                words,
+                folded(&message.text),
+            ];
+            batch.push(early("edit", chat, values));
+        }
         ids.push(message.id);
     }
     // However many of these somebody sends.

@@ -3,7 +3,7 @@
 use nostr::Event;
 use phantomyard_chat_core::{Command, State};
 use phantomyard_chat_protocol::crypto::unwrap_nip17;
-use serde_json::Value;
+use serde_json::{json, Value};
 
 use crate::groups::{control, create, text};
 use crate::members::{handed, history, inner, names, orders, own_id, removed};
@@ -343,13 +343,19 @@ fn msg_020_del_065_what_goes_for_good_leaves_nothing_that_waits() {
 /// Ben's own copy comes.
 #[test]
 fn msg_020_grp_044_what_waits_goes_on_with_the_own_copy() {
+    for restarts in [false, true] {
+        what_waits_goes_on(restarts);
+    }
+}
+
+fn what_waits_goes_on(restarts: bool) {
     let mut it = harbour();
     it.refuses(true);
     let own = text("ben", "dora", &it.group, "from Ben", it.start + 1_000);
     let message = inner(&own);
     let items = [(&*message, "ben", it.start + 1_000, "from Ben")];
     let given = it.news(history("dora", &items), 3_000);
-    it.hears(&given, true);
+    it.hears(&given, restarts);
     let id = message.clone();
     it.command(Command::React {
         id,
@@ -360,12 +366,57 @@ fn msg_020_grp_044_what_waits_goes_on_with_the_own_copy() {
     let hands_over = handed("anna", "ben", &it.group, at);
     it.hears(
         &names("anna", "dora", &it.group, hands_over, &ALL, at),
-        true,
+        restarts,
     );
     assert!(it.is_out_of_sight());
-    it.hears(&own, true);
+    it.hears(&own, restarts);
     it.refuses(false);
     it.world.wait(LONG);
     let react = ("group_reaction".to_owned(), 3);
     assert_eq!(it.kinds(), [react, ("receipt".to_owned(), 1)]);
+}
+
+/// Ben puts a reaction on, and takes it off after he was removed. When he is added again he
+/// does both. Only what he did while he was in the group counts, in every order.
+#[test]
+fn cmp_042_del_065_what_was_done_outside_changes_no_earlier_reaction() {
+    let it = harbour();
+    let message = text("anna", "dora", &it.group, "hello", it.start + 100);
+    let target = crate::members::inner(&message);
+    let react = |removed: bool, at: u64| {
+        let what = json!({"type": "group_reaction", "targetEventId": target, "emoji": "👍",
+            "removed": removed});
+        control("ben", "dora", &it.group, what, it.start + at)
+    };
+    let events = [
+        message.clone(),
+        react(false, 1_000),
+        it.news(removed("ben"), 2_000),
+        react(true, 2_500),
+    ];
+    let back = [it.news(create("Harbour", &ALL), 3_500), react(true, 3_800)];
+    for restarts in [false, true] {
+        for order in orders(&events) {
+            let mut it = harbour();
+            for event in &order {
+                it.hears(event, restarts);
+            }
+            let shown = |it: &Harbour| {
+                let row = it.world.chat(it.dora, &it.group).unwrap();
+                row.last.clone().unwrap().reactions.len()
+            };
+            assert_eq!(shown(&it), 1);
+            for event in &back {
+                it.hears(event, restarts);
+            }
+            assert_eq!(shown(&it), 0);
+        }
+    }
+    // However often somebody does it.
+    let mut it = harbour();
+    it.hears(&message, false);
+    for n in 0..40 {
+        it.hears(&react(n % 2 == 0, 1_000 + n), false);
+    }
+    assert_eq!(it.count("SELECT 1 FROM reaction"), 10);
 }

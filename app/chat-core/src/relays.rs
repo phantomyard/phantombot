@@ -200,12 +200,29 @@ impl Packet {
         )
     }
 
-    fn read(row: &Row) -> Result<Self, StoreError> {
+    /// A relay took it. In a direct chat it stays until the other device confirms it, or the
+    /// last repeat (MSG-022).
+    pub(crate) fn taken(&self) -> Statement {
+        if !self.is_stored() {
+            return self.remove();
+        }
+        Statement::new(
+            "DELETE FROM outgoing WHERE id = ?1 AND reader = ?2 AND NOT EXISTS (
+                 SELECT 1 FROM message WHERE id = ?1 AND chat = ?2 AND state = 1)",
+            [(&*self.event.id).into(), (&*self.reader.to_hex()).into()],
+        )
+    }
+
+    fn read(row: &Row, now: u64) -> Result<Self, StoreError> {
         let damaged = |_| StoreError("a waiting event cannot be read".into());
         let event = serde_json::from_str(row.text(1)?).map_err(damaged)?;
         let reader = PublicKey::from_hex(row.text(0)?);
         let reader = reader.map_err(|_| StoreError("a waiting event has no reader".into()))?;
-        Ok(Self::new(event, reader, row.text(2)?))
+        let packet = Self::new(event, reader, row.text(2)?);
+        Ok(match row.integer(3)? {
+            0 => packet,
+            _ => packet.repeat(now),
+        })
     }
 
     /// Whether to stop trying. `date` is what the clock says: only that compares with
@@ -222,13 +239,15 @@ impl Packet {
     }
 }
 
-/// All that waits, except what has failed: that waits for "try again". And except what is
+/// All that waits, and whether a relay took it already, except what has failed: that waits for "try again". And except what is
 /// about a message that is out of sight, or is for who is not in the group. With `back`, only
 /// what is about the messages of this group that are in `message` again, and not yet out of
 /// `outside`, or is for these people, who are in it again.
 pub(crate) fn outgoing(back: Option<(&str, &[String])>) -> Statement {
     Statement::new(
-        "SELECT reader, event, about FROM outgoing WHERE NOT EXISTS (
+        "SELECT reader, event, about, EXISTS (SELECT 1 FROM message AS m
+                 WHERE m.id = outgoing.id AND chat = reader AND state = 1)
+             FROM outgoing WHERE NOT EXISTS (
              SELECT 1 FROM message WHERE message.id = outgoing.id AND state = -1)
              AND (about = '' OR EXISTS (SELECT 1 FROM message AS m WHERE m.id = about
                  AND (length(m.chat) = 64
@@ -524,11 +543,16 @@ impl Relays {
         }
     }
 
-    /// Takes over packets that the store kept.
+    /// Takes over packets that the store kept, except those that are here.
     pub(crate) fn read_packets(&mut self, rows: &[Row], now: u64) {
         // One damaged row does not hold up the others.
-        let packets = rows.iter().filter_map(|row| Packet::read(row).ok());
-        self.add(packets.collect(), now);
+        let packets = rows.iter().filter_map(|row| Packet::read(row, now).ok());
+        let is_new = |new: &Packet| {
+            let mut here = self.packets.values();
+            !here.any(|p| p.event.id == new.event.id && p.reader == new.reader)
+        };
+        let packets = packets.filter(is_new).collect();
+        self.add(packets, now);
     }
 
     /// Takes the list as it is published. Without any good address it changes nothing.

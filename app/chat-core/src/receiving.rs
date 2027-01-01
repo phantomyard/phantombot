@@ -285,8 +285,16 @@ impl Core {
             1..1,
             self.note_behind(rumor, &message.chat, &message.id, out),
         );
+        // It may take the place of one that was out of sight, for which something waits.
+        let waits = "SELECT reader, event, about, 0 FROM outgoing WHERE about = ?1
+             AND EXISTS (SELECT 1 FROM message WHERE id = ?1 AND state IS NULL)";
+        batch.insert(1, Statement::new(waits, [(&*message.id).into()]));
         let packets = receipt.into_iter().collect();
-        self.done(envelope, Some(batch), &message.id, packets, out);
+        let write = Write {
+            then: Then::Back,
+            ..self.noted(envelope, batch, &message.id, packets)
+        };
+        self.keep(write, out);
     }
 
     pub(crate) fn receipt(
@@ -353,13 +361,23 @@ impl Core {
         packets: Vec<Packet>,
         out: &mut Outside,
     ) {
-        let mut batch = batch.unwrap_or_default();
+        let write = self.noted(envelope, batch.unwrap_or_default(), id, packets);
+        self.keep(write, out);
+    }
+
+    fn noted(
+        &self,
+        envelope: String,
+        mut batch: Vec<Statement>,
+        id: &str,
+        packets: Vec<Packet>,
+    ) -> Write {
         batch.push(handled(&envelope));
         batch.extend(packets.iter().map(|packet| packet.save(None)));
         batch.extend(views(&[id], id));
         let mut write = Write::new(envelope, batch);
         write.packets = packets;
-        self.keep(write, out);
+        write
     }
 
     pub(crate) fn tick_found(

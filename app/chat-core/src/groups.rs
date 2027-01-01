@@ -626,12 +626,12 @@ fn sort_out(
 }
 
 /// The text of a group message, as today's app writes it.
-pub(crate) fn text(text: &str, reply_to: Option<&str>, now: u64) -> String {
+pub(crate) fn text(text: &str, reply_to: Option<&str>, now: u64) -> Json {
     let mut content = json!({
         "type": "text", "content": text, "id": now.to_string(), "timestamp": now,
     });
     if let Some(id) = reply_to {
         content["replyToRumorId"] = id.into();
     }
-    content.to_string()
+    content
 }

@@ -162,8 +162,11 @@ CREATE TRIGGER message_given BEFORE INSERT ON message WHEN new.given_by IS NOT N
 BEGIN
   -- We may turn out to have been out between the two times at which it was sent on.
   -- And it may have been edited by somebody who did not know us.
-  UPDATE message SET given_at = new.given_at, text = iif(edited_at IS NULL, new.text, text),
-    folded = iif(edited_at IS NULL, new.folded, folded) WHERE id = new.id AND chat = new.chat
+  UPDATE message SET given_at = new.given_at, text = iif(is_newer, new.text, text),
+    folded = iif(is_newer, new.folded, folded), edited_at = iif(is_newer, new.edited_at, edited_at)
+  FROM (SELECT coalesce(new.edited_at, 0) >= coalesce(edited_at, 0) AS is_newer
+    FROM message WHERE id = new.id)
+  WHERE id = new.id AND chat = new.chat
     AND given_by = new.given_by AND given_at < new.given_at AND EXISTS (SELECT 1 FROM reign
       WHERE chat = new.chat AND who = new.given_by AND new.given_at >= since AND new.given_at < until);
   SELECT RAISE(IGNORE);
@@ -227,8 +230,16 @@ CREATE TABLE reaction (
   chat TEXT NOT NULL, -- where it was made; it counts only if the message is there too
   at INTEGER NOT NULL,
   removed INTEGER NOT NULL,
-  PRIMARY KEY (message, chat, sender, emoji)
+  PRIMARY KEY (message, chat, sender, emoji, at)
 ) STRICT, WITHOUT ROWID;
+-- The last one counts that was made while they were in the group, and news may come about that.
+-- So a few are kept.
+CREATE TRIGGER reaction_made AFTER INSERT ON reaction BEGIN
+  DELETE FROM reaction WHERE message = new.message AND chat = new.chat AND sender = new.sender
+    AND emoji = new.emoji AND at < (SELECT at FROM reaction WHERE message = new.message
+      AND chat = new.chat AND sender = new.sender AND emoji = new.emoji
+      ORDER BY at DESC LIMIT 1 OFFSET 9);
+END;
 
 CREATE INDEX reaction_chat ON reaction (chat);
 CREATE TRIGGER reaction_known BEFORE INSERT ON reaction
@@ -254,7 +265,8 @@ CREATE INDEX deleted_by ON deleted (chat) WHERE by IS NOT NULL;
 -- Whoever deletes does not have to think of these.
 CREATE TRIGGER deleted_message AFTER INSERT ON deleted WHEN new.what = 'message' BEGIN
   DELETE FROM message WHERE id = new.id;
-  DELETE FROM early WHERE message = new.id AND (what = 'tick' OR chat = new.chat)
+  DELETE FROM early WHERE message = new.id AND (chat = new.chat OR what = 'tick' AND EXISTS (
+      SELECT 1 FROM member WHERE chat = new.chat AND id = sender))
     AND (what != 'delete' OR new.by IS NULL);
   DELETE FROM reaction WHERE message = new.id AND chat = new.chat;
   DELETE FROM older WHERE message = new.id AND chat = new.chat;
@@ -280,7 +292,8 @@ CREATE TABLE catalog (
 ) STRICT;
 
 -- What no relay has confirmed yet, per reader, without its envelope: every
--- attempt makes a new one.
+-- attempt makes a new one. And a message in a direct chat until the other device has it, or
+-- it was repeated often enough (MSG-022).
 CREATE TABLE outgoing (
   number INTEGER PRIMARY KEY,
   id TEXT NOT NULL,
@@ -290,6 +303,9 @@ CREATE TABLE outgoing (
   UNIQUE (id, reader)
 ) STRICT;
 CREATE INDEX outgoing_about ON outgoing (about);
+CREATE TRIGGER message_has AFTER UPDATE OF state ON message WHEN new.state >= 2 BEGIN
+  DELETE FROM outgoing WHERE id = new.id AND reader = new.chat;
+END;
 -- While a message is in `outside`, what waits about it stays here and is not sent. When
 -- it goes from there for good, and not back to `message`, that goes too.
 CREATE TRIGGER outside_gone AFTER DELETE ON outside
@@ -314,12 +330,15 @@ CREATE TABLE older (
 CREATE INDEX older_message ON older (message);
 -- Those that can go now: to who has not been out since, and if we were admin at that time. Every
 -- member notes what somebody misses, because they may turn out to be admin. An own message
--- that failed goes when it is sent: nobody has it.
-CREATE VIEW older_ready (chat, reader, at, id, sender, text, written_at, reply_to) AS
-  SELECT older.chat, reader, at, m.id, sender, text, written_at, reply_to
+-- that failed goes when it is sent: nobody has it. And one that is too large for any envelope
+-- goes when it is edited to a shorter one: it is a text in a text in a text there. (Without
+-- the `|| ''` SQLite does not quote twice.)
+CREATE VIEW older_ready (chat, reader, at, id, sender, text, written_at, reply_to, edited_at) AS
+  SELECT older.chat, reader, at, m.id, sender, text, written_at, reply_to, edited_at
   FROM older JOIN message AS m ON m.id = older.message AND m.chat = older.chat
   JOIN member ON member.chat = older.chat AND member.id = reader
-  WHERE (state IS NULL OR state >= 0) AND at > 0
+  WHERE (state IS NULL OR state >= 0) AND at > 0 AND length(CAST(text AS BLOB)) <= 32768
+    AND length(CAST(json_quote(json_quote(json_quote(text) || '') || '') AS BLOB)) <= 33000
     AND NOT EXISTS (SELECT 1 FROM away WHERE away.chat = older.chat AND who = reader AND until > at)
     AND EXISTS (SELECT 1 FROM reign WHERE reign.chat = older.chat AND at >= since AND at < until
       AND who = (SELECT pubkey FROM account));

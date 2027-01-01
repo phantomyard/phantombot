@@ -113,22 +113,24 @@ up with the same group, and a change from someone who was not admin at that mome
     A delete for everyone is about no message in there, and always goes out: others may have what it deletes.
   - **What waits for somebody who went stays too**, for 30 days after a start: they may turn out to have been there (`outgoing`, `older`, `unconfirmed`, and early ticks until the next start). It is
     only not sent and not counted. `awaits` and `older_ready` have it without them, and when they come back the batch hands over what waits, as above.
-  - Ticks go when a message goes, and an edit stays in the text. A reaction stays where it is, and shows if it was made by a member.
+  - Ticks go when a message goes, and an edit stays in the text. A reaction stays where it is. The last ten of one person with one emoji are kept, and
+    the last one counts that was made while they were a member.
 - **Older messages for a new member** (GRP-043) wait without their text: `older` says who still has to get which message. `Core::read_older` reads the text when an
   attempt is due, and sends it in the step in which the store answers. So what was edited goes out as it is then, and what was deleted or is out of sight does not go out.
   What comes back does, also when the others are out. Triggers take the rows when the message or the group goes for good. `Relays` has one
   packet for each new member and group; a relay that has one envelope makes room for the next. It never sends an old copy again: after a sign-in it reads again.
   The view `older_ready` has those that can go now: not what is out of sight, and not an own message that failed, which goes when somebody has it. `views`, at the end of every
   batch that changes a message, looks there, so whatever makes one ready also sends it. If no relay takes them, they do not fail: while the app is visible there is, after ten attempts,
-  one each hour and one when a relay connects. What is too large for any envelope is taken out of `older`. So is, at a start, what is neither in `message` nor in `outside` any more.
-- **What a member missed** because its writer, or the admin, did not know then that they are a member goes the same way, by `older`. The tags of a message say who got it: `Core::note_behind`
+  one each hour and one when a relay connects. What is too large for any envelope stays until it is edited to a shorter one. Taken out of `older` is, at a start, what is neither in `message` nor in `outside` any more.
+- **What a member missed** because its writer, or the admin, did not know then that they are a member goes the same way, by `older`. The tags of a message say who got it (`messages::named`; of a change by today's app nobody knows): `Core::note_behind`
   notes the others when it comes in, and `State::behind` those who turn out to have been members, or back, when something was written. That includes what comes up to 24 hours late for who was just added.
   Every member notes it, because they may turn out to be admin, and only who was admin at that time sends it. A delete for everyone is passed on by the admin in the same step (`Core::pass_delete`).
 - **Older messages and deletes by the admin** count if they are from who was admin at the time of sending (GRP-044, DEL-082), also when we hear of a
   hand-over later. `message.given_by` and `given_at` say who sent an older message on, and `group_chat.admins` who was admin when. `sort_out` moves
   such messages in the same way, and its limit counts them for who sent them on. If we do not know a writer yet, the others are taken in and the
   envelope waits in `unread` too. What the writer sends directly takes the place of such a one, in either
-  table. An edit or a tick for such a one is carried out and also stays in `early`, for the writer's own copy: so an edit by the writer survives, and a false
+  table. An older message says when it was edited, so the
+  edit is there for the writer's own copy too. An edit or a tick for such a one is carried out and also stays in `early`, for the writer's own copy: so an edit by the writer survives, and a false
   text does not. Reactions and answers hang on the id and stay. The own copy counts as read if the same text, or one that its writer had changed, was there. A delete by
   somebody who was not admin then, as far as we know, waits in `early` and is carried out when that changes.
 - When we leave, are removed, or the group is deleted, the changes go and only their date stays, in `facts.gone`. What is not later
@@ -289,6 +291,7 @@ write is not touched by a flood. Of changes to groups at most 100 wait from one 
 
 ### Two clocks
 
+- A message in a direct chat stays in `outgoing` until the other device has confirmed it or it was repeated three times (MSG-022). So the repeats go on after a restart.
 - `Core::now` is for everything that waits: attempts, the repeats after 8, 20 and 45 seconds, failed writes, connections.
 - The clock is for everything that is written into an envelope, a message or the store. "A day old" (MSG-020) compares
   the date of the message with the clock.
@@ -309,7 +312,6 @@ A message that has failed is not in memory any more; only "try again" brings it 
 
 ## Known limits
 
-- After a restart, a message that a relay took is not sent again when the other device never confirmed it (MSG-022).
 - What a new member has got of the earlier conversation stays there when it goes out of sight for the admin later, until the new member hears the same news.
 - If late news changes who was admin, the group can have another admin for a moment. Whom the admin added is out of it then, and comes back with the rest of the news.
 - A message from more than 24 hours before a member was added, which reaches the admin only after that, does not go to them.
@@ -323,20 +325,17 @@ A message that has failed is not in memory any more; only "try again" brings it 
   would take a word of the admin about it as a new removal.
 - A device that knows a group only from the record of the account: that has who is in it now, and no dates. So nothing is shown of who left before, and all of who came back.
 - Who was invited later cannot know when the group was made, or when the others came. If a wrong `asOf` of a leaving is from before that, everything that person wrote goes out of sight there. This app never sends one.
-- A message that is too large for any envelope is given up for the new member. If it is edited to a short one just then, before the store has noted that, it does not go either.
+- A message that is too large for any envelope does not go to a new member, unless it is edited to a shorter one.
+- Today's app does not say who got an edit, a delete, a name, an addition or a removal in a group. If its writer did not know a new member, that member does not hear of it.
 - A task gets its name from its first text (GRP-022). That is the name of the group then: it is sent, and stays, also if the message is deleted.
 - A new member has to trust the admin for the earlier conversation (GRP-043, GRP-044). Who wrote a message did not sign the copy that
   the admin sends, so a dishonest admin can change it or make one up, also in the name of the new member.
 - Somebody who was admin, does not know of the hand-over, and deletes a message of somebody else for everyone: who hears of the delete first has lost the
   message, and who hears of the hand-over first keeps it. It is the same with somebody who had left and was made admin by one who did not know it. The same goes for a group that they delete, and for us if they remove us. The content is gone then.
-- Somebody who was admin and sends on a false older message with the id of a real one that the new admin sends on too: the real one may be missing. It is the same if the false one is in another group. What its writer sends directly is always there.
-- Somebody who does that with the id of an own message and deletes the false one: ticks for the own message that came before it are lost.
-- The admin sends on an older message as it was changed, without saying so: if the writer's own first copy still comes and the edit does not, the first text is there.
+- An admin who sends on a false older message with the id of a real one in another group: the real one is missing there, until its writer sends it directly. They have to know that id. If they delete the false one, ticks for it that came before the message itself are lost, if the one who confirmed it is in that group too.
 - Someone who is removed and edits an older message of their own before they hear of it: who hears of the edit first keeps the new text, and
   who hears of the removal first keeps the old one. To undo the edit, the earlier text of every edited message would have to be kept.
 - Someone who was removed and added again: what they wrote before the removal and no relay has yet is gone.
-- A reaction that waits, to an older message that the admin sent on and that is out of sight: if the writer's own copy comes then, the reaction goes out after the next start only.
-- Someone who takes a reaction back or gives it again while they are not in the group: the earlier one does not come back.
 
 ## Search
 

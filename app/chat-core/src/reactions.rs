@@ -32,8 +32,7 @@ pub(crate) fn save(id: &str, chat: &str, who: &str, emoji: &str, on: bool, at: i
          WHERE NOT EXISTS (SELECT 1 FROM deleted
                    WHERE what = 'message' AND id = ?1 AND chat = ?2)
            AND NOT EXISTS (SELECT 1 FROM deleted WHERE what = 'chat' AND id = ?2 AND at >= ?6)
-         ON CONFLICT DO UPDATE SET removed = excluded.removed, at = excluded.at
-         WHERE excluded.at > at RETURNING 1",
+         ON CONFLICT DO NOTHING RETURNING 1",
         [
             id.into(),
             chat.into(),

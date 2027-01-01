@@ -325,6 +325,8 @@ enum Then {
     /// These envelopes could not be read before. Those of one chat, or all.
     Open(Option<String>),
     Profile,
+    /// What waits about a message that is here now.
+    Back,
     /// The ids of messages that are gone. Who deleted them did not know these members of this
     /// group.
     Deleted(String, Vec<nostr::PublicKey>),
@@ -658,6 +660,7 @@ impl Core {
                     Then::Repeat(packet) if did => {
                         self.relays.add(vec![packet.repeat(self.now)], self.now);
                     }
+                    Then::Back => self.relays.read_packets(&rows[1], self.now),
                     Then::Open(chat) => self.open_again(chat, &rows[0], out),
                     Then::Profile => self.profile_saved(&rows[0]),
                     Then::Deleted(chat, missed) => {

@@ -127,11 +127,11 @@ macro_rules! columns {
          min(m.state, (SELECT iif(shows_activity, 3, 2) FROM account)),
          m.edited_at, m.reply_to, q.sender, q.written_at, q.text,
          (SELECT json_group_array(json_object('emoji', emoji, 'sender', sender)) FROM (
-             SELECT emoji, sender FROM reaction
-             WHERE message = m.id AND chat = m.chat AND removed = 0 AND NOT EXISTS (
+             SELECT emoji, sender, max(at) AS at, removed FROM reaction
+             WHERE message = m.id AND chat = m.chat AND NOT EXISTS (
                  SELECT 1 FROM away WHERE away.chat = reaction.chat AND who = sender
                      AND at >= since AND at < until)
-             ORDER BY at, sender))"
+             GROUP BY emoji, sender HAVING removed = 0 ORDER BY at, sender))"
     };
 }
 macro_rules! messages {
@@ -334,11 +334,11 @@ impl Message {
         let insert = Statement::new(
             "INSERT INTO message
                  (id, chat, sender, written_at, text, state, position, folded, reply_to, unread,
-                  given_by, given_at)
+                  given_by, given_at, edited_at)
              SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?6 IS NULL AND ?11 IS NULL AND
                  ?7 > coalesce((SELECT elsewhere FROM read_position WHERE chat = ?2), 0)
                  AND NOT EXISTS (SELECT 1 FROM message WHERE id = ?1 AND chat = ?2 AND sender = ?3
-                     AND (text = ?5 OR edited_at IS NOT NULL)), ?11, ?12
+                     AND (text = ?5 OR edited_at IS NOT NULL)), ?11, ?12, ?13
              WHERE NOT EXISTS (SELECT 1 FROM deleted
                    WHERE what = 'message' AND id = ?1 AND chat = ?2)
                AND NOT EXISTS (SELECT 1 FROM deleted WHERE what = 'chat' AND id = ?2 AND at >= ?10)
@@ -359,6 +359,7 @@ impl Message {
                 sent_at.into(),
                 optional(given.map(|(by, _)| by)),
                 given.map_or(Value::Null, |(_, at)| at.into()),
+                self.edited_at.map_or(Value::Null, Value::Integer),
             ],
         );
         let list = Statement::new(
