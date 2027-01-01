@@ -395,7 +395,9 @@ impl Core {
     /// A contact as another device of this account has it.
     pub(crate) fn learn_contact(&mut self, entry: Entry<Contact>, out: &mut Outside) {
         let here = self.people.contacts.get(&entry.id);
-        if here.is_some_and(|here| !entry.wins(&here.entry)) {
+        // What the person does at this moment is newer.
+        let is_busy = self.changing.contains(&entry.id);
+        if is_busy || here.is_some_and(|here| !entry.wins(&here.entry)) {
             return;
         }
         let (known, more) = if entry.deleted {
@@ -482,7 +484,7 @@ impl Known {
 fn forget(id: &str, at: u64) -> Vec<Statement> {
     let mut batch = wipe(id, at, false);
     batch.push(Statement::new(
-        "DELETE FROM unread WHERE control_by = ?1",
+        "INSERT OR IGNORE INTO handled (event) SELECT id FROM unread WHERE control_by = ?1",
         [id.into()],
     ));
     batch.push(Statement::new(

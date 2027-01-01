@@ -546,7 +546,8 @@ impl Core {
                 // A group says itself whether it is marked.
                 let room = self.rooms.get(&chat);
                 if room.is_none_or(|room| room.number("unreadMarkAt") > 0) {
-                    self.mark(chat, Mark::Unread(false), out);
+                    let mark = Mark::Unread(false);
+                    self.command(Command::Mark { chat, mark }, out);
                 }
             }
             Command::Leave => self.open = None,

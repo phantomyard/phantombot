@@ -45,7 +45,11 @@ pub(crate) fn wipe(chat: &str, at: u64, only_if_there: bool) -> Vec<Statement> {
         Statement::new("DELETE FROM message WHERE chat = ?1", id()),
         Statement::new("DELETE FROM chat WHERE id = ?1", id()),
         Statement::new("DELETE FROM read_position WHERE chat = ?1", id()),
-        Statement::new("DELETE FROM unread WHERE chat = ?1", id()),
+        // The trigger of `handled` takes them out of `unread`.
+        Statement::new(
+            "INSERT OR IGNORE INTO handled (event) SELECT id FROM unread WHERE chat = ?1",
+            id(),
+        ),
     ]
 }
 

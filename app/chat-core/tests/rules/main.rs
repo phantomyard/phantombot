@@ -2,6 +2,7 @@
 //! a real database, on relays and a clock that the test controls.
 mod changes;
 mod contacts;
+mod deletes;
 mod direct;
 mod frame;
 mod history;
