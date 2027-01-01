@@ -1080,7 +1080,11 @@ fn rel_041_exactly_a_full_page_in_one_second_stays_in_doubt() {
     let fetched = world.relays[0].fetched;
     world.wait(HOUR);
     assert_eq!(world.relays[0].fetched, fetched);
-    // At a start it is tried again, and the relay has become more generous.
+    // At a start it is tried again. Beside it come the others, once, and the live feed.
+    world.restart(ben);
+    world.wait(10 * MINUTE);
+    assert_eq!(world.relays[0].fetched - fetched, 500 + 20 + 1);
+    // And when the relay has become more generous:
     world.relays[0].page = None;
     world.restart(ben);
     world.wait(10 * MINUTE);
@@ -1101,6 +1105,24 @@ fn rel_041_an_old_second_that_did_not_fit_is_tried_again() {
     world.wait(HOUR);
     assert_eq!(count(&mut world, ben), 521);
     assert!(moment(&mut world, ben) > Some(second + 90 * 3_600));
+}
+
+/// Twenty are enough to ask whether there were more, and that stays cheap.
+#[test]
+fn rel_041_a_few_in_one_second_do_not_bring_back_the_past() {
+    let mut world = World::new();
+    old_events(&mut world, 1_000);
+    let ben = world.device("ben");
+    world.wait(HOUR);
+    let fetched = world.relays[0].fetched;
+    for event in crowd(25, world.now() / 1_000) {
+        world.publish(0, event);
+    }
+    world.wait(10 * MINUTE);
+    // About nine looks: twice these, and four times as many to get past them.
+    let fetched = world.relays[0].fetched - fetched;
+    assert!(fetched <= 9 * 6 * 25, "{fetched}");
+    assert!(moment(&mut world, ben) > Some(world.now() / 1_000 - 600));
 }
 
 /// For three hours a stranger sends 60 with one date every five minutes, and the
