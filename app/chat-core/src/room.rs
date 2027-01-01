@@ -192,10 +192,11 @@ impl State {
         last.or(times.first()).is_some_and(|(_, here)| *here)
     }
 
-    /// Whether they were invited, perhaps again, after this time.
-    pub(crate) fn came_after(&self, who: &str, at: u64) -> bool {
-        let times = self.members.get(who).map_or(&[][..], |times| times);
-        times.iter().any(|(time, here)| *here && *time > at)
+    /// When they were last invited, if that was after this time.
+    pub(crate) fn came_after(&self, who: &str, at: u64) -> Option<u64> {
+        let times = self.members.get(who)?.iter().rev();
+        let mut came = times.filter(|(_, here)| *here).map(|(time, _)| *time);
+        came.next().filter(|time| *time > at)
     }
 
     /// Whether they ever were a member, as far as we know.

@@ -919,34 +919,81 @@ fn grp_040_046_who_is_invited_hears_who_had_left_before() {
 }
 
 /// Carl leaves and tells Dora too. But she had just been removed, and is invited again
-/// by an admin who has not heard of it yet.
+/// by an admin who has not heard of it yet, and perhaps makes Carl the admin.
 #[test]
 fn grp_040_045_who_is_invited_again_hears_who_left_meanwhile() {
-    let mut world = World::new();
-    let [anna, dora] = ["anna", "dora"].map(|name| world.device(name));
-    world.settle();
-    let group = world.group(anna, "Harbour", &["carl", "dora"]);
-    world.wait(3_000);
-    world.command(anna, remove(&group, "dora"));
-    world.settle();
-    let left = world.now();
-    world.wait(3_000);
-    world.command(anna, add(&group, &["dora"]));
-    world.settle();
-    let to = [id("anna"), id("dora")];
-    for who in ["anna", "dora"] {
-        let leave = json!({"type": "group_leave", "groupId": group}).to_string();
-        let tags: [&[&str]; 4] = [
-            &["control", "true"],
-            &["group", &group],
-            &["p", &to[0]],
-            &["p", &to[1]],
-        ];
-        world.deliver(by_hand("carl", who, &leave, &tags, left));
+    for hands_over in [false, true] {
+        let mut world = World::new();
+        let [anna, dora] = ["anna", "dora"].map(|name| world.device(name));
+        world.settle();
+        let group = world.group(anna, "Harbour", &["carl", "dora"]);
+        world.wait(3_000);
+        world.command(anna, remove(&group, "dora"));
+        world.settle();
+        let left = world.now();
+        world.wait(3_000);
+        world.command(anna, add(&group, &["dora"]));
+        world.settle();
+        if hands_over {
+            world.command(anna, admin(&group, "carl"));
+            world.settle();
+        }
+        let to = [id("anna"), id("dora")];
+        for who in ["anna", "dora"] {
+            let leave = json!({"type": "group_leave", "groupId": group}).to_string();
+            let tags: [&[&str]; 4] = [
+                &["control", "true"],
+                &["group", &group],
+                &["p", &to[0]],
+                &["p", &to[1]],
+            ];
+            world.deliver(by_hand("carl", who, &leave, &tags, left));
+        }
+        world.settle();
+        for device in [anna, dora] {
+            let expected = faced("Harbour", "anna", &["anna", "dora"]);
+            assert_eq!(face(&world, device, &group), expected);
+        }
     }
+}
+
+/// The same, but Anna invited her, and only Ben, who is the admin now, hears that Carl left.
+#[test]
+fn grp_040_046_the_new_admin_puts_an_older_invitation_right() {
+    let mut world = World::new();
+    let [ben, dora] = ["ben", "dora"].map(|name| world.device(name));
     world.settle();
-    for device in [anna, dora] {
-        let expected = faced("Harbour", "anna", &["anna", "dora"]);
+    let (group, now) = (own_id("anna"), world.now());
+    for reader in ["ben", "dora"] {
+        let whole = || create("Harbour", &["anna", "ben", "carl", "dora"]);
+        let hands_over = handed("anna", "ben", &group, now + 6_000);
+        let again = if reader == "dora" {
+            whole()
+        } else {
+            added("dora")
+        };
+        let news = [
+            (whole(), 0),
+            (removed("dora"), 1_000),
+            (again, 4_000),
+            (hands_over, 6_000),
+        ];
+        for (content, at) in news {
+            world.deliver(control("anna", reader, &group, content, now + at));
+            world.settle();
+        }
+    }
+    let leave = json!({"type": "group_leave", "groupId": group}).to_string();
+    let tags: [&[&str]; 3] = [
+        &["control", "true"],
+        &["group", &group],
+        &["p", &id("dora")],
+    ];
+    world.wait(10_000);
+    world.deliver(by_hand("carl", "ben", &leave, &tags, now + 2_000));
+    world.settle();
+    for device in [ben, dora] {
+        let expected = faced("Harbour", "ben", &["anna", "ben", "dora"]);
         assert_eq!(face(&world, device, &group), expected);
     }
 }

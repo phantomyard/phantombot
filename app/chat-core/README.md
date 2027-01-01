@@ -113,7 +113,7 @@ up with the same group, and a change from someone who was not admin at that mome
 - **Handing over** (GRP-046): the key in the group's id proves who the first admin was. Each hand-over has an event, signed by the
   admin of that time (kind 78, never sent by itself), and an invitation has all of them. So a new member can check the later admin.
 - Someone who changes a group may not know all its members yet. The app of the admin then tells the others: `Core::pass_on`.
-  So does whoever was admin when a member left, as of that moment. Not for a change
+  So does whoever was admin when a member left, as of that moment; and for somebody they invited after it, as of the invitation, which still had the one who left. Not for a change
   by another own device: what comes in may be old, and passed on with a new date it would undo what came after it. So two own devices
   that change the members in the same moment can leave a member with an older list.
 - **An old-style id** (GRP-084) has no key in it, so nobody can prove to be admin. Such a group can be read and deleted on the own

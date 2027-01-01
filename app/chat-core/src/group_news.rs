@@ -175,7 +175,8 @@ impl Core {
             let who = who.to_hex();
             let named = |tag: &Vec<String>| tag.len() > 1 && tag[0] == "p" && tag[1] == who;
             // Who was invited after that got the members as they were known then.
-            let heard = rumor.tags.iter().any(named) && !room.state.came_after(&who, fact.at);
+            let heard =
+                rumor.tags.iter().any(named) && room.state.came_after(&who, fact.at).is_none();
             who == rumor.pubkey || heard
         };
         let mut missed = self.others(room);
@@ -199,11 +200,14 @@ impl Core {
         if missed.is_empty() || !is_so {
             return Vec::new();
         }
-        // Who is not admin any more can only tell it as of then.
-        let at = if room.admin() == self.me() {
-            self.next_time(out)
-        } else {
-            fact.at
+        let came = |who: &PublicKey| room.state.came_after(&who.to_hex(), fact.at);
+        let invited = missed.iter().filter_map(came).max();
+        let at = match invited.filter(|at| room.facts.until(*at).admin == self.me()) {
+            // Puts our own invitation right as of then: they may know a later admin.
+            Some(at) => at,
+            None if room.admin() == self.me() => self.next_time(out),
+            // Who is not admin any more can only tell it as of then.
+            None => fact.at,
         };
         self.tell(room, what, &missed, at)
     }
