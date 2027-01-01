@@ -613,7 +613,11 @@ impl Facts {
                 let mut with_it = self.clone();
                 with_it.add(fact.clone());
                 let chain = with_it.until(u64::MAX).proofs;
-                !proofs::is_taken(&now.proofs, proof) && chain.contains(proof)
+                // Who had gone by then, as we know already, hands over nothing. If we hear of their
+                // going later, they take the hand-over back: see [`Self::is_denied`].
+                state.has(&fact.by)
+                    && !proofs::is_taken(&now.proofs, proof)
+                    && chain.contains(proof)
             }
             what => state.admin == fact.by || state.gives_way(what),
         }

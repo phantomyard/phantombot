@@ -754,6 +754,69 @@ fn grp_041_047_an_admin_who_left_takes_nothing_from_the_next_one() {
     }
 }
 
+/// Who went signs a hand-over with a later date, to somebody else or to themselves.
+#[test]
+fn grp_041_046_who_went_hands_over_nothing() {
+    let (group, now) = (own_id("anna"), World::new().now());
+    let all = ["anna", "ben", "carl", "dora"];
+    for goes in [
+        json!({"type": "group_leave"}),
+        left("anna", "ben", &group, now + 4_000),
+        removed("anna"),
+    ] {
+        let known = [
+            ("anna", create("Harbour", &all), 1_000),
+            ("anna", goes, 4_000),
+            ("ben", named("Pier"), 9_000),
+        ];
+        let old = ["anna", "dora", "ben"]
+            .map(|heir| ("anna", handed("anna", heir, &group, now + 6_000), 6_000));
+        sends_an_old(&known, &old, faced("Pier", "ben", &all[1..]));
+    }
+    let first = handed("anna", "ben", &group, now + 2_000);
+    let second = handed_on(&first, "ben", "dora", &group, now + 4_000);
+    let mut old = Vec::new();
+    for before in [&json!(null), &first, &second] {
+        for heir in ["ben", "carl", "dora"] {
+            let hands_over = handed_on(before, "ben", heir, &group, now + 7_000);
+            old.push(("ben", hands_over, 7_000));
+        }
+    }
+    let known = [
+        ("anna", create("Harbour", &all), 1_000),
+        ("anna", first, 2_000),
+        ("ben", second, 4_000),
+        ("dora", removed("ben"), 6_000),
+        ("dora", named("Pier"), 9_000),
+    ];
+    let expected = faced("Pier", "dora", &["anna", "carl", "dora"]);
+    sends_an_old(&known, &old, expected);
+}
+
+/// Who was admin, went, was added again and is admin again can hand over.
+#[test]
+fn grp_046_who_is_back_as_admin_hands_over_in_every_order() {
+    let (group, now) = (own_id("anna"), World::new().now());
+    let all = ["anna", "ben", "carl", "dora"];
+    let leaves = left("anna", "ben", &group, now + 2_000);
+    let back = handed_on(&leaves, "ben", "anna", &group, now + 5_000);
+    let on = handed_on(&back, "anna", "carl", &group, now + 7_000);
+    let events = [
+        ("anna", create("Harbour", &all), 1_000),
+        ("anna", leaves, 2_000),
+        ("ben", added("anna"), 4_000),
+        ("ben", back, 5_000),
+        ("anna", on, 7_000),
+    ]
+    .map(|(by, what, at)| control(by, "dora", &group, what, now + at));
+    for order in orders(&events) {
+        let mut world = World::new();
+        world.sleep(20_000);
+        let dora = hears_between_restarts(&mut world, "dora", &order);
+        assert_eq!(face(&world, dora, &group), faced("Harbour", "carl", &all));
+    }
+}
+
 /// What has the same date has an order too, and that is not the one in which it arrives.
 #[test]
 fn grp_046_048_changes_of_one_moment_count_in_one_order() {
