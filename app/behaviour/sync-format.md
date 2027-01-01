@@ -100,7 +100,7 @@ A field you do not know must survive: keep it and write it back.
 | `kind` | 78 (data of one app, NIP-78) |
 | `pubkey`, `sig` | of the admin who hands over |
 | `content` | the group's id |
-| `tags` of a hand-over | `[["p", "<public key of the new admin>"], ["after", "<id of the event before it in the list>"]]`. `after` is empty in the first one |
+| `tags` of a hand-over | `[["p", "<public key of the new admin>"], ["after", "<id of the event before it in the list>"]]`. `after` is empty in the first one. And `["at", "<milliseconds>"]`, the date of the hand-over |
 | `tags` of a leaving | `[["left", "<milliseconds>"], ["p", "<who is admin next>"], ["after", "<id>"]]`. `left` is the same moment as the date of the leaving (`group_leave`) |
 | `created_at` | **seconds**, when |
 
@@ -109,7 +109,7 @@ A field you do not know must survive: keep it and write it back.
 - An admin who leaves with today's app signs nothing. Who is admin then (GRP-047) can still hand over, and the event names the last one in the list. It proves nothing to somebody who is not in the group, because its signer is not the one whom the event before names.
 - If two name the same one before them, a member keeps the first they got. But one by who was named wins from one by who was not.
 
-Today's app does not know these fields. It keeps `adminProofs` and `adminIsSaid` in the record of the group and writes them back, and ignores `proof` in a message. The event is never sent to a relay by itself. It is only inside other things: in this field, in the field of the same name of an invitation (`group_create`), and as `proof` in the message that hands over (`group_admin_transfer`) or says that somebody left (`group_leave`). Those two are encrypted messages to the members.
+Today's app does not know these fields. It keeps `adminProofs` and `adminIsSaid` in the record of the group and writes them back, and ignores `proof` in a message. The event is never sent to a relay by itself. It is only inside other things: in this field, in the field of the same name of an invitation (`group_create`), and as `proof` in the message that hands over (`group_admin_transfer`) or says that somebody left (`group_leave`), and in the one in which an admin passes on that somebody left (`group_remove_member`). Any member can also pass it on by itself, as `{"type": "group_signed", "groupId": "<id>", "proof": <the event>}`. That counts as if the signer had sent it then. Today's app ignores a type it does not know. All of these are encrypted messages to the members.
 
 ## 2c. Read state
 

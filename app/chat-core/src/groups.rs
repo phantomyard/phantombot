@@ -317,6 +317,7 @@ impl Core {
             target_pubkey: who.into(),
             as_of: None,
             said_at: None,
+            proof: None,
         };
         let packets = self.tell(&mut room, what, &to, now);
         self.save_room(room, packets, how, out);
@@ -337,6 +338,7 @@ impl Core {
         let what = What::Admin {
             admin_pubkey: who.into(),
             proof: Some(json!(proof)),
+            told: Vec::new(),
         };
         let to = self.others(&room);
         let packets = self.tell(&mut room, what, &to, now);

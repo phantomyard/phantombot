@@ -157,6 +157,7 @@ pub fn hand_over<R: Rng + CryptoRng>(
     let tags = vec![
         vec!["p".into(), to.to_hex()],
         vec!["after".into(), after.into()],
+        vec!["at".into(), now_ms.to_string()],
     ];
     signed(random, admin, HAND_OVER, group.into(), tags, now_ms)
 }

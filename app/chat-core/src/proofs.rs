@@ -10,6 +10,14 @@ pub(crate) fn tag<'a>(proof: &'a Json, name: &str) -> Option<&'a str> {
     tags.find(|tag| tag[0] == name)?[1].as_str()
 }
 
+/// When it was, in milliseconds.
+pub(crate) fn at(proof: &Json) -> Option<u64> {
+    tag(proof, "at")
+        .or_else(|| tag(proof, "left"))?
+        .parse()
+        .ok()
+}
+
 /// What the next hand-over has to name.
 pub(crate) fn last(chain: &[Json]) -> Option<&str> {
     chain.last()?["id"].as_str()

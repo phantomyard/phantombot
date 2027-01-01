@@ -6,7 +6,7 @@ use phantomyard_chat_protocol::crypto::unwrap_nip17;
 use serde_json::Value;
 
 use crate::groups::{control, create, text};
-use crate::members::{handed, history, inner, orders, own_id, removed};
+use crate::members::{handed, history, inner, names, orders, own_id, removed};
 use crate::world::{id, keys, World};
 
 const ALL: [&str; 3] = ["anna", "ben", "dora"];
@@ -356,8 +356,12 @@ fn msg_020_grp_044_what_waits_goes_on_with_the_own_copy() {
         emoji: "👍".into(),
         on: true,
     });
-    let hands_over = handed("anna", "ben", &it.group, it.start + 2_000);
-    it.hears(&it.news(hands_over, 2_000), true);
+    let at = it.start + 2_000;
+    let hands_over = handed("anna", "ben", &it.group, at);
+    it.hears(
+        &names("anna", "dora", &it.group, hands_over, &ALL, at),
+        true,
+    );
     assert!(it.is_out_of_sight());
     it.hears(&own, true);
     it.refuses(false);

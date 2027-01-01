@@ -148,6 +148,10 @@ up with the same group, and a change from someone who was not admin at that mome
   - `Core::catch_up`: what came in says that we were admin earlier than we knew, or that somebody was a member earlier. Then the changes after it that were ours to tell go to
     those who may have missed them, with their own date. `Leave.told` keeps whom the one who left has told.
   - Only news that was not here yet does this, so nothing is told again after a restart or at a later change.
+  - `Core::pass_signed`: a hand-over and a leaving are signed, so every member can pass them on (`group_signed`), and it counts as if the signer had sent it. `told` in the change has who knows of it. If the admin is not
+    among them, everyone who has it tells the others who were members then: nobody knows who of them will be there. Each does that once. So a leaving that the admin does not hear of costs one envelope from each
+    member who was told. Otherwise only the admin does it. A member who is back keeps their place, because it says when they left, and not that they are out now.
+  - `Core::pass_missed`: a name, an addition or a removal is not signed. `Facts::missed` has who may not have heard of it. Its writer tells them, and if they are not in the group any more, the admin of now does.
   - **A date of its own for what is passed on.** The admin of now cannot sign for the time before, so `pass_on` sends the news with a later date, and `asOf` says when it was changed.
     Every app compares by `asOf`. So it undoes nothing that was changed in between, also if that comes later. Today's app does not know `asOf` and goes by the later date.
   - **From when messages count** is `asOf` too, for a leaving and for an addition, whoever passes it on. A leaving ends the stay of that time and no later one (`State::left_before`): that begins
@@ -309,13 +313,11 @@ A message that has failed is not in memory any more; only "try again" brings it 
 - Somebody who leaves with today's app, and is made admin by one who has not heard of it: who hears of the leaving only from that one still has them as admin. The hand-over is signed, and the leaving is not.
 - Two devices of one admin that hand over to different people without knowing of each other: each member keeps the one they heard of first. Any rule that chooses one could be used by somebody who was admin to take the
   group back.
-- Somebody who leaves without knowing the newest admin, when those who were admin before have left too, or never hear of it: the newest admin and whom they invite still have them as a
-  member until they remove them. It is the same if the newest admin had just removed them and added them again.
-- Somebody who left and was added again before the admin heard of the leaving: who was not told of it by themselves may still see what they wrote in between. The admin does not pass it on, because
-  for who knows of the addition only by the list in their invitation, that person would be out.
+- With today's app nobody signs a leaving. So if somebody leaves with it and does not know the newest admin, and those who were admin before have left too or never hear of it, the newest admin and whom they invite
+  still have them as a member until they remove them. And if they were added again before the admin heard of the leaving, who was not told of it by themselves may still see what they wrote in between: today's app
+  would take a word of the admin about it as a new removal.
 - A device that knows a group only from the record of the account: that has who is in it now, and no dates. So nothing is shown of who left before, and all of who came back.
 - Who was invited later cannot know when the group was made, or when the others came. If a wrong `asOf` of a leaving is from before that, everything that person wrote goes out of sight there. This app never sends one.
-- Somebody who was admin, and leaves the group before they hear of a new member: what they changed without knowing that member may be missing there.
 - A message that is too large for any envelope is given up for the new member. If it is edited to a short one just then, before the store has noted that, it does not go either.
 - A task gets its name from its first text (GRP-022). That is the name of the group then: it is sent, and stays, also if the message is deleted.
 - A new member has to trust the admin for the earlier conversation (GRP-043, GRP-044). Who wrote a message did not sign the copy that
