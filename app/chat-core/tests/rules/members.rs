@@ -231,12 +231,7 @@ fn grp_042_048_a_new_member_gets_the_same_group_whatever_comes_first() {
         "payload": old.content,
     });
     let history = json!({"type": "group_history_backfill", "historyTargetPubkey": id("dora"),
-        "historyItems": [item.to_string()]});
-    let history = match history["historyItems"][0].as_str() {
-        Some(_) => json!({"type": "group_history_backfill", "historyTargetPubkey": id("dora"),
-            "historyItems": [item]}),
-        None => unreachable!(),
-    };
+        "historyItems": [item]});
     let to = |who: &str, content: Value, at: u64| control(who, "dora", &group, content, now + at);
     let events = [
         to("anna", create("Harbour", &["anna", "ben", "dora"]), 0),
