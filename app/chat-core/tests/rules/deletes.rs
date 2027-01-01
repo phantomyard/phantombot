@@ -710,6 +710,48 @@ fn del_081_a_delete_counts_only_in_its_own_chat() {
     assert_eq!(world.messages(anna, "ben")[0].state, Some(State::Delivered));
 }
 
+/// The store fails while it saves a message that is dated ahead, and does it again after
+/// the delete.
+#[test]
+fn del_005_020_a_write_that_is_repeated_does_not_bring_anything_back() {
+    let mut world = World::new();
+    let anna = world.device("anna");
+    world.settle();
+    let group = world.group(anna, "Harbour", &["ben", "carl"]);
+    let ahead = world.now() + 50_000;
+    let react = json!({"type": "react", "targetEventId": "missing", "emoji": "👍"});
+    let in_group = crate::groups::text("carl", "anna", &group, "private", ahead);
+    let direct = by_hand("ben", "anna", "private", &[], ahead);
+    let edit = by_hand(
+        "ben",
+        "anna",
+        "private",
+        &[&["phantomchat-edit", "x"]],
+        ahead,
+    );
+    let react = by_hand("ben", "anna", &react.to_string(), &[], ahead);
+    world.store_is_stuck(anna, true);
+    for event in [direct, in_group, edit, react] {
+        world.deliver(event);
+    }
+    world.settle();
+    for _ in 0..4 {
+        world.step_store(anna);
+    }
+    while world.is_storing(anna) {
+        world.fail_store(anna);
+    }
+    world.store_is_stuck(anna, false);
+    world.command(anna, delete_contact("ben"));
+    world.command(anna, Command::DeleteGroup { group });
+    world.settle();
+    world.wait(600_000);
+    for table in ["message", "early", "reaction", "chat"] {
+        let select = format!("SELECT * FROM {table}").leak();
+        assert_eq!(world.sql(anna, select, &[]), [], "{table}");
+    }
+}
+
 /// Press, store and relays in any order: what was deleted is never back, and what was
 /// written after it is there.
 #[test]

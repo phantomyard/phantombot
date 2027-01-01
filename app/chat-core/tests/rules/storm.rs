@@ -169,6 +169,9 @@ fn storm(seed: u64) {
                 group,
                 &format!("seed {seed}, round {round}"),
             );
+            let is_there = |device| world.chat(device, group).is_some();
+            let back = over.contains(group) && devices.iter().copied().any(is_there);
+            assert!(!back, "seed {seed}: a deleted group is there");
         }
         for (device, number) in devices.iter().zip([0, 1, 2, 3, 0]) {
             for group in &groups {
@@ -188,28 +191,6 @@ fn storm(seed: u64) {
                     }
                 }
             }
-        }
-        if round == 0 {
-            let live = groups
-                .iter()
-                .filter(|g| devices.iter().any(|d| world.chat(*d, g).is_some()))
-                .count();
-            let sure = sent
-                .iter()
-                .filter(|s| {
-                    !over.contains(&s.group)
-                        && s.members
-                            .iter()
-                            .all(|m| !went.contains(&(s.group.clone(), *m)))
-                })
-                .count();
-            println!(
-                "STAT {seed} groups {} live {live} sent {} sure {sure} went {} over {}",
-                groups.len(),
-                sent.len(),
-                went.len(),
-                over.len()
-            );
         }
         for device in &devices {
             world.sql(*device, "DELETE FROM handled", &[]);

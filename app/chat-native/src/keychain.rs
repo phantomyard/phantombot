@@ -92,4 +92,4 @@ pub fn remove(account: &PublicKey) -> Result<(), KeychainError> {
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

@@ -679,6 +679,13 @@ impl World {
         self.give(device, Input::Stored { ticket, answer });
     }
 
+    /// The store does not do the next batch.
+    pub fn fail_store(&mut self, device: usize) {
+        let (ticket, _) = self.devices[device].queue.0.pop_front().unwrap();
+        let answer = Err(StoreError("the disk is full".into()));
+        self.give(device, Input::Stored { ticket, answer });
+    }
+
     /// Another chat was drawn over it.
     pub fn clear_screen(&mut self, device: usize) {
         self.devices[device].screen.clear();

@@ -16,7 +16,7 @@ struct Fake;
 struct FakeEntry(String);
 
 /// The accounts for which the keychain cannot be used, or forgets what it gets.
-const BROKEN: u8 = 101;
+pub(crate) const BROKEN: u8 = 101;
 const FORGETS: u8 = 102;
 
 impl CredentialBuilderApi for Fake {
@@ -66,14 +66,14 @@ impl CredentialApi for FakeEntry {
     }
 }
 
-fn fake() {
+pub(crate) fn fake() {
     static ONCE: Once = Once::new();
     ONCE.call_once(|| keyring::set_default_credential_builder(Box::new(Fake)));
 }
 
 const WORDS: &str = "one two three four five six seven eight nine ten eleven twelve";
 
-fn account(number: u8) -> Account {
+pub(crate) fn account(number: u8) -> Account {
     let keys = Keys::new(SecretKey::from_slice(&[number; 32]).unwrap());
     Account { keys, words: None }
 }
