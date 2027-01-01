@@ -260,7 +260,8 @@ What you press around an icon is 40, 44 on touch. The text is `field` in `text`;
   - Not sent (FIL-023): the second line says "Not sent" in `danger`, with `circle-alert` 16 before it. The files after it keep their normal second line.
   - Refused (FIL-002): it gets no row. Below the list one sentence for each, in `body-small`, `danger`, with the name and the reason,
     8 from the edges of the box; a long one goes on to a next line. 4 above each, also below the last file; 8 above the first if there are no files. 0 between the last one and the row with the text.
-    Each adds 4 + 19 for every line to the height of the box. It goes at the next choice of files or when you send.
+    Each adds its gap above and 19 for every line to the height of the box: 23 for one line, but 27 for the first if there are no files, with or without an answer block.
+    It goes at the next choice of files or when you send.
   - Little room, as on a phone with the keyboard open: the whole box takes at most half of the height between the bar above the chat and the keyboard. First the text
     scrolls, from 2 lines, then the list, up and down, never sideways. At least one whole row, the answer block and one line of text stay in sight, also if that takes more than half.
     If the list scrolls, "3 files" stands above it in `second-line`, `muted`, so you know there are more. It has a line of its own that does not scroll: 8 above it, 17 high, 4 below it,
