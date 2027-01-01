@@ -574,6 +574,71 @@ impl World {
         self.settle();
     }
 
+    /// Makes a group with these people and returns its id.
+    pub fn group(&mut self, device: usize, name: &str, members: &[&str]) -> String {
+        self.changes(device);
+        let command = Command::NewGroup {
+            name: name.into(),
+            members: members.iter().map(|name| id(name)).collect(),
+        };
+        self.command(device, command);
+        self.settle();
+        self.added(device)
+    }
+
+    /// The chat that the device said to go to.
+    pub fn added(&mut self, device: usize) -> String {
+        let changes = self.changes(device);
+        let mut added = changes.iter().filter_map(|change| match change {
+            Change::Added { chat } => Some(chat.clone()),
+            _ => None,
+        });
+        let chat = added.next();
+        assert!(added.next().is_none(), "only one was added");
+        chat.unwrap_or_else(|| panic!("nothing was added: {changes:?}"))
+    }
+
+    /// In a group, or anywhere by the id of the chat.
+    pub fn write(&mut self, device: usize, chat: &str, text: &str) {
+        let command = Command::Send {
+            chat: chat.into(),
+            text: text.into(),
+            reply_to: None,
+        };
+        self.command(device, command);
+    }
+
+    /// The texts that the store of this device has for a chat, oldest first.
+    pub fn stored(&mut self, device: usize, chat: &str) -> Vec<String> {
+        let texts = "SELECT text FROM message WHERE chat = ?1 ORDER BY written_at, id";
+        let rows = self.sql(device, texts, &[chat]);
+        rows.iter()
+            .map(|row| row.text(0).unwrap().to_owned())
+            .collect()
+    }
+
+    /// Every table with what is in it, as text.
+    pub fn tables(&mut self, device: usize) -> Vec<(String, String)> {
+        let tables = "SELECT name FROM sqlite_schema WHERE type = 'table'";
+        let names = self.sql(device, tables, &[]);
+        let names = names.iter().map(|row| row.text(0).unwrap().to_owned());
+        let names: Vec<String> = names.collect();
+        let mut all = Vec::new();
+        for name in names {
+            let select = format!("SELECT * FROM \"{name}\"");
+            let rows = self.sql(device, select.leak(), &[]);
+            all.push((name, format!("{rows:?}")));
+        }
+        all
+    }
+
+    /// The tables that have this text anywhere.
+    pub fn tables_with(&mut self, device: usize, text: &str) -> Vec<String> {
+        let mut tables = self.tables(device);
+        tables.retain(|(_, rows)| rows.contains(text));
+        tables.into_iter().map(|(name, _)| name).collect()
+    }
+
     /// Everyone this device can name.
     pub fn people(&self, device: usize) -> &[Person] {
         &self.devices[device].people
@@ -599,6 +664,11 @@ impl World {
             self.post(0, device, What::Text(text.to_string()));
         }
         self.relays[0].events.push(event);
+    }
+
+    /// Whether the store has something to do.
+    pub fn is_storing(&self, device: usize) -> bool {
+        !self.devices[device].queue.0.is_empty()
     }
 
     /// The store works off one batch.

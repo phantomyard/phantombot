@@ -107,15 +107,9 @@ fn msg_008_sending_works_right_after_a_restart() {
 
 const SECRET: &str = "correct-horse-battery";
 
-/// Every text in every table, and everything the devices showed.
+/// What the device showed since this was last asked, and everything it stored.
 fn everything(world: &mut World, device: usize) -> String {
-    let mut all = format!("{:?}", world.changes(device));
-    let tables = "SELECT name FROM sqlite_schema WHERE type = 'table'";
-    for table in world.sql(device, tables, &[]) {
-        let select = format!("SELECT * FROM \"{}\"", table.text(0).unwrap());
-        all += &format!("{:?}", world.sql(device, select.leak(), &[]));
-    }
-    all
+    format!("{:?} {:?}", world.changes(device), world.tables(device))
 }
 
 #[test]

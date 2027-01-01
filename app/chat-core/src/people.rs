@@ -11,7 +11,7 @@ use crate::groups::usable_name;
 use crate::messages::row;
 use crate::records::{Contact, Entry};
 use crate::store::{Answer, Row, Statement, StoreError, Value};
-use crate::{Change, Core, Outside, Write};
+use crate::{Change, Command, Core, Held, Outside, Write};
 
 /// What a contact is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -310,6 +310,20 @@ impl Core {
             Ok(id) => id,
             Err(why) => return self.failed(why),
         };
+        if self.changing.contains(&id) {
+            // Without a contact yet, this is a second press (CNT-004).
+            if self.people.is_contact(&id) {
+                let (address, name) = (address.to_owned(), name.to_owned());
+                let again = Command::AddContact {
+                    address,
+                    name,
+                    role,
+                    muted,
+                };
+                self.held.push((id, Held::Command(again)));
+            }
+            return;
+        }
         let now = out.clock.now_ms();
         let name = Some(usable_name(name)).filter(|name| !name.is_empty());
         let mut known = match self.people.contacts.get(&id) {
