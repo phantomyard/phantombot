@@ -87,10 +87,11 @@ report anything of that connection any more. There is one place for everything t
 
 ### Where a look starts
 
-For each relay the table `relay` has the moment up to which everything is in. A question starts two
-minutes before it, because clocks differ. The moment moves to the start of the question when all of the answer is
+For each relay the table `relay` has the moment `reached`. A question starts two
+minutes before it, because clocks differ. It moves to the start of the question when all of the answer is
 stored, never before. Fetching a lot goes in pages, newest first, and after each page the store knows
-how far back it came, so a stop halfway costs one page.
+how far back it came, so a stop halfway costs one page. A page with fewer than 20 is the last one.
+The next page starts at the date of the last envelope of this one.
 
 That is not enough for the apps that put a date of up to two days back on the envelope (SEC-022): what
 came in while we were away can have a date before any such moment. So a *wide* look starts 50 hours before
@@ -113,6 +114,29 @@ minutes at most, so a crash can make this five minutes more.
 "Stored" means that its envelope is not in `Core::in_hand` any more. It is in there while it is looked up, opened, waiting
 in `later` or waiting for a store that failed. An envelope from the live feed may have an older date than anything in
 the look, so the moment is only written while nothing at all is in hand.
+
+### A second that does not fit in a page
+
+Questions to a relay know no finer step than a second. When one second fills a whole page, the next page would be the
+same again. Then we ask once for everything up to that second with a limit four times as large. If something older
+comes along, the whole second is in. If not, nothing tells whether there was more:
+
+- The second goes into `relay.full`. The moment up to which everything is in (`relay.complete`) does not pass the oldest of
+  those. The store works it out from the list, so it is right after a restart too.
+- The look goes on below it. Later looks ask around the seconds in `full` and do not fetch them again.
+- Each look for blurred dates tries one of them again with the large question: so at every start, and at most once an hour
+  after an interruption. That brings 2,000 envelopes at most, and two pages more if the second is of the last two days.
+- It has room for 100. Then the oldest goes and is not tried any more, and `complete` stays at it for good (`given_up`).
+- A relay that refuses the large question, ignores it or hangs up at it is not asked again before the next try.
+
+**What stays impossible:** when more envelopes have one date than the relay gives at once (often 500, and we never ask
+for more than 2,000), we get the same ones every time, and no question brings the others. They only come by the live feed if
+we are connected when they are sent, or from another relay. A stranger can do this on purpose, and so hide a message
+of exactly that second from a device that was away. Exactly a full page looks the same as more than that, unless
+the relay gives something older with it. Nothing is shown about it: `complete` is only behind.
+
+What a stranger can make it cost: a new second that does not fit is fetched with two pages and the large question, and then not again but for the tries.
+A poll has one more question for each that it passes.
 
 ### What cannot be read yet
 
