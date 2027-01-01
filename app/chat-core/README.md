@@ -120,7 +120,8 @@ the look, so the moment is only written while nothing at all is in hand.
 Questions to a relay know no finer step than a second. When one second fills a whole page, the next page would be the
 same again. What counts is how many the relay gives, which may be only 40. Then we ask once for everything up to that second
 with a larger limit: 2,000, or in the looks every 15 seconds four times what came. If something older
-comes along, the whole second is in. If not, nothing tells whether there was more:
+comes along, the whole second is in, and the look goes on from the last one that came. If not, nothing tells whether there
+was more. How many came says nothing here: a relay that gives 40 to a question for 500 may give 10, or none, to one for 2,000. So:
 
 - The second goes into `relay.full`. The moment up to which everything is in (`relay.complete`) does not pass the oldest of
   those. The store works it out from the list, so it is right after a restart too.
@@ -128,10 +129,12 @@ comes along, the whole second is in. If not, nothing tells whether there was mor
 - Each look for blurred dates ends with the large question for one of them: so at every start, and at most once an hour
   after an interruption. That brings 2,000 envelopes at most.
 - It has room for 100. Then the oldest goes and is not tried any more, and `complete` stays at it for good (`given_up`).
-- A relay that refuses the large question, ignores it or hangs up at it is not asked again before the next try.
+- A relay that refuses the large question, ignores it, hangs up at it or gives an empty answer is not asked again before the
+  next try, and the second stays in `full`. That is also so when the relay has thrown that second away in the meantime: an empty answer does not
+  tell the difference. It costs one question at each try.
 
 **What stays impossible:** when more envelopes have one date than the relay gives at once (often 500, and we never ask
-for more than 2,000), we get the same ones every time, and no question brings the others. They only come by the live feed if
+for more than 2,000, for which some relays give even less), we get the same ones every time, and no question brings the others. They only come by the live feed if
 we are connected when they are sent, or from another relay. A stranger can do this on purpose, and so hide a message
 of exactly that second from a device that was away. Exactly a full page looks the same as more than that, unless
 the relay gives something older with it. Nothing is shown about it: `complete` is only behind.
