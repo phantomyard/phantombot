@@ -4246,7 +4246,7 @@ fn grp_043_046_del_065_what_waits_for_who_is_out_stays_for_30_days() {
 }
 
 /// A text that says who gets it.
-fn writes(by: &str, to: &str, group: &str, words: &str, others: &[&str], at: u64) -> Event {
+pub fn writes(by: &str, to: &str, group: &str, words: &str, others: &[&str], at: u64) -> Event {
     let content = json!({"type": "text", "content": words, "id": at.to_string()});
     let others = ids(others);
     let mut tags = vec![vec!["group", group]];

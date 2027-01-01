@@ -248,7 +248,7 @@ impl Core {
             return;
         };
         // Who comes back wrote some of it.
-        let batch = vec![history::last(&room, &[&room.members(), &*members].concat())];
+        let batch = vec![history::last(&room, &members)];
         self.changing.insert(group.into());
         let after = crate::After::Adding(group.into(), members, how);
         self.submit(batch, after, out);

@@ -7,7 +7,7 @@ use phantomyard_chat_protocol::crypto::unwrap_nip17;
 use serde_json::{json, Value};
 
 use crate::groups::{control, create, text};
-use crate::members::{added, handed, history, own_id, removed};
+use crate::members::{added, handed, history, own_id, removed, writes};
 use crate::ticks::by_hand;
 use crate::world::{id, keys, World};
 
@@ -686,6 +686,62 @@ fn grp_043_msg_006_everything_that_an_app_lets_you_write_fits() {
 }
 
 /// Older than several full envelopes.
+/// A text of Carl gets here after Dora was added, or is out of sight until then. She gets it if
+/// an invitation of now would have it: what nobody has, and what somebody wrote who was out when
+/// she came, takes no room from it.
+#[test]
+fn grp_043_a_late_message_is_measured_as_an_invitation_does() {
+    let cases = [(400, 1), (9, 4_000)];
+    for (writer, waits) in [
+        ("anna", true),
+        ("anna", false),
+        ("emil", true),
+        ("emil", false),
+        ("carl", true),
+        ("carl", false),
+    ] {
+        for (many, long) in cases {
+            let mut it = harbour(1);
+            if waits {
+                it.hides(0);
+            }
+            it.adds(0, &["emil"]);
+            let (group, now) = (it.groups[0].clone(), it.world.now());
+            for n in 0..many {
+                let words = "a".repeat(long);
+                let event = text(writer, "anna", &group, &words, now + n);
+                it.world.deliver(event);
+            }
+            it.world.wait(5_000);
+            if writer == "anna" {
+                let failed = "UPDATE message SET state = -1 WHERE text LIKE 'a%' RETURNING 1";
+                assert!(it.count(failed) >= many as usize);
+            }
+            let member = id("emil");
+            it.command(Command::RemoveMember { group, member });
+            it.adds(0, &["dora"]);
+            it.world.wait(LONG);
+            let late = match waits {
+                true => "hidden 0",
+                false => "late 0",
+            };
+            assert!(!it.got("dora").contains(&late.to_owned()));
+            if waits {
+                it.shows(0);
+            } else {
+                let others = ["anna", "ben"];
+                let at = it.start + 6_500;
+                let event = writes("carl", "anna", &it.groups[0], late, &others, at);
+                it.hears(event);
+            }
+            it.world.wait(LONG);
+            let got = it.got("dora").iter().filter(|text| *text == late).count();
+            let expected = usize::from(writer != "carl");
+            assert_eq!(got, expected, "{writer} {waits} {many}");
+        }
+    }
+}
+
 #[test]
 fn grp_043_what_is_too_large_comes_after_full_envelopes() {
     for restarts in [false, true] {

@@ -8,7 +8,7 @@ use serde_json::{json, Value as Json};
 use crate::groups::{text, AHEAD_MS};
 use crate::messages::{folded, named, tag, views, Message, State};
 use crate::relays::Packet;
-use crate::room::{key, Room};
+use crate::room::{key, Room, ALWAYS};
 use crate::sending::early;
 use crate::store::{Answer, Row, Statement};
 use crate::{After, Core, Outside, Write};
@@ -22,8 +22,26 @@ const MOST_TEXT: usize = 32 * 1024;
 /// fits that an app lets somebody write in one message (MSG-006).
 const PART: usize = 40_000;
 
+/// Whether the message `n` is one for a new member who comes at `$at`: somebody has it, and its
+/// writer was in the group at that time, or is one of the `$new` ones who come with them.
+macro_rules! counts {
+    ($at:literal, $new:literal) => {
+        concat!(
+            "(n.state IS NULL OR n.state >= 0) AND n.sender NOT IN (SELECT who FROM away
+                 WHERE away.chat = n.chat AND since <= ",
+            $at,
+            " AND until > ",
+            $at,
+            " AND who NOT IN (",
+            $new,
+            "))"
+        )
+    };
+}
+pub(crate) use counts;
+
 /// Whether the message `$m` was too old for somebody who came at `$since`: more than a new
-/// member gets had been written after it.
+/// member gets had been written after it. In the order of [`last`].
 macro_rules! too_old {
     ($m:literal, $since:literal) => {
         concat!(
@@ -32,25 +50,34 @@ macro_rules! too_old {
             $m,
             ".chat AND n.written_at >= ",
             $m,
-            ".written_at AND n.written_at < ",
+            ".written_at AND (n.written_at > ",
+            $m,
+            ".written_at OR n.id >= ",
+            $m,
+            ".id) AND n.written_at < ",
             $since,
+            " AND ",
+            $crate::history::counts!($since, "''"),
             " ORDER BY n.written_at LIMIT 401))"
         )
     };
 }
 pub(crate) use too_old;
 
-/// Which are the last messages of these people, newest first, with their size.
-pub(crate) fn last(room: &Room, members: &[String]) -> Statement {
+/// Which are the last messages for these `new` members, newest first, with their size.
+pub(crate) fn last(room: &Room, new: &[String]) -> Statement {
     Statement::new(
-        "SELECT id, length(CAST(text AS BLOB)) FROM message
-         WHERE chat = ?1 AND sender IN (SELECT value FROM json_each(?2))
-             AND (state IS NULL OR state >= 0)
-         ORDER BY written_at DESC, id DESC LIMIT ?3",
+        concat!(
+            "SELECT id, length(CAST(text AS BLOB)) FROM message AS n WHERE chat = ?1 AND ",
+            counts!("?4", "SELECT value FROM json_each(?2)"),
+            " ORDER BY written_at DESC, id DESC LIMIT ?3"
+        ),
         [
             (&*room.entry.id).into(),
-            (&*json!(members).to_string()).into(),
+            (&*json!(new).to_string()).into(),
             (MOST as i64).into(),
+            // Who is out now has no end of it.
+            (ALWAYS as i64 - 1).into(),
         ],
     )
 }
