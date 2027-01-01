@@ -1,17 +1,25 @@
 //! The rules of the new chat app (#1283), without a screen, socket, file,
 //! thread or clock. `README.md` says how it runs and how a new part plugs in.
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 use nostr::secp256k1::rand::{CryptoRng, RngCore};
 use nostr::Keys;
+use phantomyard_chat_protocol::crypto::{Rumor, V2Context};
 
 mod messages;
+mod reactions;
+mod receiving;
 pub mod records;
 mod relays;
+mod search;
+mod sending;
 pub mod store;
+mod unread;
 
-pub use messages::{Chat, Message, Place, State};
-use relays::Relays;
+pub use messages::{Chat, Message, Page, Place, Quote, Reaction, State};
+use relays::{Packet, Relays};
+pub use search::{Kind, Search};
+use sending::Act;
 use store::{Answer, Statement, StoreError};
 
 /// The database. It works off the batches in the order they came, each as a
@@ -69,30 +77,68 @@ pub enum Command {
     Send {
         chat: String,
         text: String,
+        /// The id of the message it answers.
+        reply_to: Option<String>,
     },
-    /// The newest messages of a chat, or the ones before a place in it.
+    /// "Try again" on a message that has failed.
+    Retry {
+        id: String,
+    },
+    /// Changes an own text.
+    Edit {
+        id: String,
+        text: String,
+    },
+    /// Puts a reaction on a message, or takes the own one off.
+    React {
+        id: String,
+        emoji: String,
+        on: bool,
+    },
+    /// This chat is on screen now, and no other. Gives its newest messages.
+    Open {
+        chat: String,
+    },
+    /// No chat can be seen: back in the list, or the app is hidden.
+    Leave,
+    MarkRead {
+        chat: String,
+    },
     History {
         chat: String,
-        before: Option<Place>,
+        page: Page,
     },
+    Search(Search),
+    /// "Show when I read, work and am online" (REL-075), so far for "read".
+    ShowActivity(bool),
 }
 
 /// What a screen has to show. Never holds a secret.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Change {
-    /// The whole list, once, as this device knows it.
+    /// The whole list, as this device knows it, the newest on top.
     Chats(Vec<Chat>),
-    /// A new message, or a new state of one that is already on screen.
+    /// A new row, or what has become of one. Its place follows from its last message.
+    Chat(Chat),
+    /// Everything in this chat is read: its number goes.
+    Read { chat: String },
+    /// An own message, or any message in the open chat: new, or what has become of
+    /// one that is on screen.
     Message(Message),
-    /// An own message that is on screen got further.
-    State { id: String, state: State },
     /// This message was not saved: take it away and say so.
     NotSent { id: String },
     /// Oldest first.
     History {
         chat: String,
         messages: Vec<Message>,
+        /// The times of the oldest and the newest message that is stored.
+        span: Option<(i64, i64)>,
+        /// The message to go to, for [`Page::Around`].
+        at: Option<String>,
     },
+    /// The answer to the last search only: how many there are, and the next of them,
+    /// newest first.
+    Found { count: i64, messages: Vec<Message> },
     /// Something the person asked for did not work.
     Failed(String),
 }
@@ -107,25 +153,59 @@ enum After {
 /// A write of something that nobody will tell us again. It is repeated until the
 /// store has done it.
 struct Write {
-    /// What it is about. The name says it all: the same name is the same write, so
-    /// while there is one, another is dropped.
+    /// What it is about. There is one write at a time with a name, and of two that
+    /// wait the later one stays, because it has all that the earlier one had:
+    /// - an envelope: `in_hand` lets no second one come this far;
+    /// - `<id> <reader>` and `<id> failed`: the same statements every time;
+    /// - `read <chat>`: made from all that is unread in the store, and an earlier
+    ///   write that is not done left its messages unread there.
     name: String,
+    /// Ends as [`Core::show`] wants it, if there is something to show or send.
     batch: Vec<Statement>,
-    /// To show when it is done, if the first statement returned a row.
-    change: Change,
+    /// To send, if the batch saved them.
+    packets: Vec<Packet>,
+    /// A message that a relay has now. The other device did not confirm it yet if
+    /// the first statement returned a row.
+    unconfirmed: Option<Packet>,
     attempts: u32,
     next_at: u64,
+}
+
+impl Write {
+    fn new(name: String, batch: Vec<Statement>) -> Self {
+        Self {
+            name,
+            batch,
+            packets: Vec::new(),
+            unconfirmed: None,
+            attempts: 0,
+            next_at: 0,
+        }
+    }
 }
 
 pub struct Core {
     keys: Keys,
     relays: Relays,
+    /// Opens the envelopes of today's app.
+    v2: V2Context,
+    /// The contacts, and what each is.
+    people: BTreeMap<String, String>,
+    /// The chat on screen.
+    open: Option<String>,
+    /// Whether read receipts may go out.
+    shows_activity: bool,
     /// When the last own message was written: the next one is later.
     last_written: u64,
+    /// The envelopes that are being handled, by id.
+    in_hand: BTreeSet<String>,
+    /// Opened envelopes for chats that are not on screen. They have time.
+    later: VecDeque<(String, Rumor)>,
+    /// How many searches there were.
+    searches: u64,
     waiting: BTreeMap<u64, After>,
-    /// The names of all writes that are not done, waiting or in flight, and of the
-    /// envelopes that are being looked up.
-    busy: BTreeSet<String>,
+    /// The names of the writes the store has now, each with the one to do next.
+    writing: BTreeMap<String, Option<Write>>,
     /// Writes that failed, by name.
     failed: BTreeMap<String, Write>,
     tickets: u64,
@@ -141,10 +221,17 @@ impl Core {
     pub fn new(keys: Keys, relays: &[&str]) -> Option<Self> {
         Some(Self {
             relays: Relays::new(&keys, relays)?,
+            v2: V2Context::new(keys.clone()),
             keys,
+            people: BTreeMap::new(),
+            open: None,
+            shows_activity: true,
             last_written: 0,
+            in_hand: BTreeSet::new(),
+            later: VecDeque::new(),
+            searches: 0,
             waiting: BTreeMap::new(),
-            busy: BTreeSet::new(),
+            writing: BTreeMap::new(),
             failed: BTreeMap::new(),
             tickets: 0,
             started: false,
@@ -165,14 +252,13 @@ impl Core {
                 None => {}
             },
             input if !self.started => self.early.push(input),
-            Input::Command(Command::Send { chat, text }) => self.send(chat, text, out),
-            Input::Command(Command::History { chat, before }) => self.history(chat, before, out),
+            Input::Command(command) => self.command(command, out),
             Input::Connected { relay } => self.relays.connected(&relay, out),
             Input::Disconnected { relay } => self.relays.disconnected(&relay),
             Input::Heard { relay, text } => {
                 let heard = self.relays.heard(&relay, &text, out);
                 for packet in heard.confirmed {
-                    self.confirmed(&packet, out);
+                    self.confirmed(packet, out);
                 }
                 if let Some(event) = heard.event {
                     self.envelope(event, out);
@@ -180,17 +266,47 @@ impl Core {
             }
             Input::Wake => {
                 self.write_again(out);
-                self.relays.wake(&self.keys, out);
+                for packet in self.relays.wake(&self.keys, out) {
+                    self.gave_up(&packet, out);
+                }
+                let some = self.later.len().min(relays::AT_ONCE);
+                for (envelope, rumor) in self.later.drain(..some).collect::<Vec<_>>() {
+                    self.take_in(envelope, rumor, out);
+                }
             }
         }
         std::mem::take(&mut self.changes)
+    }
+
+    fn command(&mut self, command: Command, out: &mut Outside) {
+        match command {
+            Command::Send {
+                chat,
+                text,
+                reply_to,
+            } => self.send(chat, text, reply_to, out),
+            Command::Retry { id } => self.retry(id, out),
+            Command::Edit { id, text } => self.act(id, Act::Edit(text), out),
+            Command::React { id, emoji, on } => self.act(id, Act::React { emoji, on }, out),
+            Command::Open { chat } => {
+                self.open = Some(chat.clone());
+                self.history(chat.clone(), None, out);
+                self.read_chat(chat, false, out);
+            }
+            Command::Leave => self.open = None,
+            Command::MarkRead { chat } => self.read_chat(chat, true, out),
+            Command::History { chat, page } => self.history(chat, Some(page), out),
+            Command::Search(search) => self.search(search, out),
+            Command::ShowActivity(on) => self.show_activity(on, out),
+        }
     }
 
     /// When to call with [`Input::Wake`]. Ask again after every input. A time that
     /// has passed means "as soon as nothing else is waiting".
     pub fn next_wake(&self) -> Option<u64> {
         let writes = self.failed.values().map(|write| write.next_at);
-        writes.chain(self.relays.next_wake()).min()
+        let later = self.later.front().map(|_| 0);
+        writes.chain(self.relays.next_wake()).chain(later).min()
     }
 
     fn submit(&mut self, batch: Vec<Statement>, after: After, out: &mut Outside) {
@@ -199,33 +315,41 @@ impl Core {
         out.store.submit(self.tickets, batch);
     }
 
-    /// Submits a batch that must not get lost when the store fails.
-    fn keep(&mut self, name: String, batch: Vec<Statement>, change: Change, out: &mut Outside) {
-        if !self.busy.insert(name.clone()) {
-            return;
+    /// Submits a write that must not get lost when the store fails. While another
+    /// with its name is not done, it waits for that one, and no longer than that one.
+    fn keep(&mut self, mut write: Write, out: &mut Outside) {
+        if let Some(failed) = self.failed.get_mut(&write.name) {
+            (write.attempts, write.next_at) = (failed.attempts, failed.next_at);
+            *failed = write;
+        } else if let Some(next) = self.writing.get_mut(&write.name) {
+            *next = Some(write);
+        } else {
+            self.writing.insert(write.name.clone(), None);
+            self.submit(write.batch.clone(), After::Kept(write), out);
         }
-        let write = Write {
-            name,
-            batch: batch.clone(),
-            change,
-            attempts: 0,
-            next_at: 0,
-        };
-        self.submit(batch, After::Kept(write), out);
     }
 
-    fn written(&mut self, mut write: Write, answer: Answer, out: &mut Outside) {
+    fn written(&mut self, write: Write, answer: Answer, out: &mut Outside) {
+        let now = out.clock.now_ms();
+        let next = self.writing.remove(&write.name).flatten();
         match answer {
             Ok(rows) => {
-                self.busy.remove(&write.name);
-                if !rows[0].is_empty() {
-                    self.changes.push(write.change);
+                self.in_hand.remove(&write.name);
+                let did = self.show(&rows, write.packets, out);
+                if let Some(packet) = write.unconfirmed.filter(|_| did) {
+                    self.repeat(&packet, now);
+                }
+                if let Some(next) = next {
+                    self.keep(next, out);
                 }
             }
             Err(_) => {
-                write.next_at = out.clock.now_ms() + relays::wait_ms(write.attempts);
-                write.attempts += 1;
-                self.failed.insert(write.name.clone(), write);
+                let failed = Write {
+                    next_at: now + relays::wait_ms(write.attempts),
+                    attempts: write.attempts + 1,
+                    ..next.unwrap_or(write)
+                };
+                self.failed.insert(failed.name.clone(), failed);
             }
         }
     }
@@ -236,7 +360,7 @@ impl Core {
         let names = due.take(relays::AT_ONCE).map(|write| write.name.clone());
         for name in names.collect::<Vec<_>>() {
             if let Some(write) = self.failed.remove(&name) {
-                self.submit(write.batch.clone(), After::Kept(write), out);
+                self.keep(write, out);
             }
         }
     }
@@ -250,8 +374,16 @@ impl Core {
         let batch = vec![
             store::open_account(&self.keys.public_key().to_hex(), device),
             store::account(),
+            relays::without_receipts(),
+            // The app stopped while a secret was on its way, and nobody has it now.
+            Statement::new(
+                "UPDATE message SET state = -1 WHERE state = 0
+                     AND NOT EXISTS (SELECT 1 FROM outgoing WHERE outgoing.id = message.id)",
+                [],
+            ),
             messages::chats(),
             relays::outgoing(),
+            receiving::people(),
         ];
         self.submit(batch, After::Start, out);
     }
@@ -273,8 +405,10 @@ impl Core {
             Err(error) => return self.changes.push(Change::Failed(error.0)),
         };
         self.started = true;
-        self.changes.push(messages::chat_list(&rows[2]));
-        self.relays.read(&rows[3]);
+        self.shows_activity = rows[1][0].integer(1) != Ok(0);
+        self.changes.push(messages::chat_list(&rows[4]));
+        self.relays.read(&rows[5]);
+        self.read_people(&rows[6]);
         for input in std::mem::take(&mut self.early) {
             self.changes = self.handle(input, out);
         }

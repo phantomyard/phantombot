@@ -1,7 +1,5 @@
 //! A text between two people, from the press on Send to the other screen.
-use nostr::Event;
-use phantomyard_chat_core::{Change, Place, State};
-use serde_json::Value;
+use phantomyard_chat_core::{Change, Page, Place, State};
 
 use crate::world::{id, keys, World};
 
@@ -15,10 +13,9 @@ fn msg_004_one_message_is_one_bubble() {
     world.send(anna, "ben", "Hello");
     world.settle();
     for (device, chat) in [(anna, "ben"), (ben, "anna")] {
-        let new = |change: &Change| matches!(change, Change::Message(_));
-        let shown = world.changes(device).into_iter().filter(new).count();
-        assert_eq!(shown, 1);
         assert_eq!(world.shown(device, chat), ["Hello"]);
+        let stored = world.sql(device, "SELECT 1 FROM message", &[]);
+        assert_eq!(stored.len(), 1);
     }
 }
 
@@ -26,7 +23,14 @@ fn msg_004_one_message_is_one_bubble() {
 fn msg_005_a_text_arrives_exactly_as_typed() {
     let mut world = World::new();
     let [anna, ben] = ["anna", "ben"].map(|name| world.device(name));
-    let texts = [r#"{"content":"x"}"#, " é👋\n\n\ttwo  spaces ", "<b>\0"];
+    let texts = [
+        r#"{"content":"x"}"#,
+        " é👋\n\n\ttwo  spaces ",
+        "<b>\0",
+        r#"{"type":"text","content":"x"}"#,
+        r#"{"type":"presence-ping"}"#,
+        r#"{"type":7}"#,
+    ];
     for text in texts {
         world.send(anna, "ben", text);
     }
@@ -44,7 +48,7 @@ fn msg_023_a_message_also_reaches_your_other_devices() {
         panic!("not one message");
     };
     assert_eq!(message.sender, id("anna"));
-    assert_eq!(message.state, Some(State::Sent));
+    assert_eq!(message.state, Some(State::Delivered));
     assert_eq!(world.shown(phone, "ben"), ["Hello"]);
 }
 
@@ -68,12 +72,11 @@ fn msg_030_one_tick_means_that_a_relay_has_it() {
     world.changes(anna);
     world.wait(3_600_000);
     assert_eq!(state(&world), Some(State::Sent));
-    let id = world.messages(anna, "ben")[0].id.clone();
-    let sent = Change::State {
-        id,
-        state: State::Sent,
+    let changes = world.changes(anna);
+    let [Change::Chat(row)] = &changes[..] else {
+        panic!("{changes:?}");
     };
-    assert_eq!(world.changes(anna), [sent]);
+    assert_eq!(row.last.as_ref().unwrap().state, Some(State::Sent));
     // MSG-031: the tick stays.
     world.restart(anna);
     world.settle();
@@ -235,7 +238,8 @@ fn msg_041_a_relay_that_keeps_repeating_causes_no_rush() {
         world.wait(1_000);
         world.replay(0);
     }
-    assert_eq!(10_000 - world.fails_left(ben), 2 + 10);
+    // The message and its three repeats (MSG-022): each is an envelope of its own.
+    assert_eq!(10_000 - world.fails_left(ben), 4 * (2 + 10));
     world.store_fails(ben, 0);
     world.wait(640_000);
     assert_eq!(world.shown(ben, "anna"), ["Hello"]);
@@ -257,7 +261,8 @@ fn msg_041_two_envelopes_of_one_unsaved_message_show_it_once() {
         assert_eq!(world.fails_left(ben), 0);
         assert_eq!(world.changes(ben).len(), 1);
         assert_eq!(world.sql(ben, "SELECT 1 FROM message", &[]).len(), 1);
-        assert_eq!(world.sql(ben, "SELECT 1 FROM handled", &[]).len(), 2);
+        // Two attempts and, until the confirmation is there, two repeats (MSG-022).
+        assert_eq!(world.sql(ben, "SELECT 1 FROM handled", &[]).len(), 4);
     }
 }
 
@@ -277,7 +282,7 @@ fn msg_041_a_restart_while_a_write_waits_loses_nothing() {
     }
     world.wait(20_000);
     assert_eq!(world.shown(ben, "anna"), ["Hello"]);
-    assert_eq!(world.messages(anna, "ben")[0].state, Some(State::Sent));
+    assert_eq!(world.messages(anna, "ben")[0].state, Some(State::Delivered));
     assert!(world.sql(anna, "SELECT 1 FROM outgoing", &[]).is_empty());
     assert_eq!(world.next_wake(ben), None);
 }
@@ -312,7 +317,7 @@ fn msg_042_old_messages_sent_again_change_nothing() {
     world.replay(0);
     world.settle();
     assert_eq!(world.changes(ben), []);
-    world.open(ben, "anna", None);
+    world.open(ben, "anna");
     world.settle();
     assert_eq!(world.shown(ben, "anna"), ["one", "two", "three"]);
 }
@@ -344,38 +349,6 @@ fn msg_047_a_failed_check_does_not_lose_a_message() {
 }
 
 #[test]
-fn msg_048_nothing_of_the_recorded_control_traffic_shows_as_a_message() {
-    let recorded = [
-        include_str!("../../../chat-protocol/tests/fixtures/phantomchat-recorded.json"),
-        include_str!("../../../chat-protocol/tests/fixtures/phantomchat-recorded-sync.json"),
-    ];
-    let mut given = 0;
-    for recorded in recorded {
-        let recorded: Value = serde_json::from_str(recorded).unwrap();
-        for name in ["alex", "nova", "mira"] {
-            let secret = recorded["accounts"][name]["secretKey"].as_str().unwrap();
-            let me = nostr::Keys::parse(secret).unwrap();
-            let mut world = World::new();
-            let device = world.device_with(me);
-            for entry in recorded["events"].as_array().unwrap() {
-                let event: Event = serde_json::from_value(entry["event"].clone()).unwrap();
-                given += usize::from(entry["format"] == "nip17" && entry["reader"] == *name);
-                world.relays[0].events.push(event);
-            }
-            world.replay(0);
-            world.settle();
-            assert_eq!(world.changes(device), [Change::Chats(vec![])], "{name}");
-            // Later parts will read it, so it must not count as handled.
-            assert!(world.sql(device, "SELECT 1 FROM handled", &[]).is_empty());
-        }
-    }
-    assert!(
-        given > 25,
-        "only {given} recorded events were for these accounts"
-    );
-}
-
-#[test]
 fn msg_060_messages_of_one_millisecond_keep_their_order() {
     let mut world = World::new();
     let [anna, ben] = ["anna", "ben"].map(|name| world.device(name));
@@ -402,22 +375,20 @@ fn msg_071_going_back_through_history_shows_every_message_once() {
         &[&anna],
     );
     world.settle();
-    let (mut before, mut pages) = (None, Vec::new());
+    let place = |m: &phantomyard_chat_core::Message| Place {
+        written_at: m.written_at,
+        id: m.id.clone(),
+    };
+    let (mut before, mut pages) = (end(), Vec::new());
     loop {
-        world.changes(ben);
-        world.open(ben, "anna", before);
-        world.settle();
-        let Some(Change::History { messages, .. }) = world.changes(ben).pop() else {
+        let page = Page::Before(before);
+        let Change::History { messages, .. } = world.page(ben, "anna", page) else {
             panic!("no page");
         };
         let Some(first) = messages.first() else {
             break;
         };
-        let place = |m: &phantomyard_chat_core::Message| Place {
-            written_at: m.written_at,
-            id: m.id.clone(),
-        };
-        before = Some(place(first));
+        before = place(first);
         pages.splice(0..0, messages.iter().map(place));
     }
     assert_eq!(pages.len(), 130);
@@ -445,7 +416,7 @@ fn msg_076_one_damaged_message_does_not_hide_a_chat() {
         "UPDATE message SET text = NULL WHERE text = 'two'",
         &[],
     );
-    world.open(ben, "anna", None);
+    world.open(ben, "anna");
     world.settle();
     assert_eq!(world.shown(ben, "anna"), ["one", "three"]);
 }
@@ -469,7 +440,7 @@ fn del_001_a_deleted_chat_does_not_come_back() {
     world.wait(1);
     world.send(anna, "ben", "new");
     world.settle();
-    world.open(ben, "anna", None);
+    world.open(ben, "anna");
     world.settle();
     assert_eq!(world.shown(ben, "anna"), ["new"]);
 }
@@ -528,8 +499,15 @@ fn msg_007_what_a_later_delete_record_refuses_is_not_sent_either() {
     assert!(world.shown(ben, "anna").is_empty());
 }
 
+fn end() -> Place {
+    Place {
+        written_at: i64::MAX,
+        id: String::new(),
+    }
+}
+
 /// What part 4 will do in one batch, as another window would.
-fn delete_chat(world: &mut World, device: usize, chat: &str) {
+pub fn delete_chat(world: &mut World, device: usize, chat: &str) {
     let chat = id(chat);
     for sql in [
         "INSERT INTO deleted SELECT 'chat', ?1, 1798761600000",

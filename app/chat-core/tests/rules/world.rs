@@ -50,6 +50,8 @@ pub struct Relay {
     pub doubles: bool,
     /// Wants to know who is there before it does anything.
     pub asks_sign_in: bool,
+    /// Does not accept who that is.
+    pub refuses_sign_in: bool,
     /// Every answer and delivery takes this long.
     pub delay_ms: u64,
     pub events: Vec<Event>,
@@ -84,7 +86,8 @@ impl Relay {
         match message[0].as_str().unwrap() {
             "AUTH" => {
                 let event: Event = serde_json::from_value(message[1].clone()).unwrap();
-                connection.signed_in = event.verify().is_ok() && event.kind.as_u16() == 22242;
+                connection.signed_in =
+                    event.verify().is_ok() && event.kind.as_u16() == 22242 && !self.refuses_sign_in;
                 out.push((from, json!(["OK", event.id, connection.signed_in, ""])));
             }
             "REQ" if locked => {
@@ -182,6 +185,9 @@ struct Running {
     changes: Vec<Change>,
     /// What the changes so far add up to on the screen.
     screen: BTreeMap<Place, Message>,
+    rows: BTreeMap<String, Chat>,
+    clock_off: i64,
+    most_changes: usize,
 }
 
 /// One text on its way from a relay to a device.
@@ -255,6 +261,9 @@ impl World {
             store_fails: 0,
             changes: Vec::new(),
             screen: BTreeMap::new(),
+            rows: BTreeMap::new(),
+            clock_off: 0,
+            most_changes: 0,
         }
     }
 
@@ -274,7 +283,9 @@ impl World {
         self.mail.retain(|_, mail| mail.device != device);
         let old = &self.devices[device];
         let (keys, file) = (old.keys.clone(), old.file.clone());
+        let clock_off = old.clock_off;
         self.devices[device] = self.run(keys, file);
+        self.devices[device].clock_off = clock_off;
         self.start(device);
     }
 
@@ -347,13 +358,95 @@ impl World {
     }
 
     pub fn send(&mut self, device: usize, to: &str, text: &str) {
-        let (chat, text) = (id(to), text.into());
-        self.give(device, Input::Command(Command::Send { chat, text }));
+        self.answer(device, to, text, None);
     }
 
-    pub fn open(&mut self, device: usize, chat: &str, before: Option<Place>) {
+    /// Sends an answer to the message with this id.
+    pub fn answer(&mut self, device: usize, to: &str, text: &str, reply_to: Option<&str>) {
+        let command = Command::Send {
+            chat: id(to),
+            text: text.into(),
+            reply_to: reply_to.map(str::to_owned),
+        };
+        self.command(device, command);
+    }
+
+    pub fn command(&mut self, device: usize, command: Command) {
+        self.give(device, Input::Command(command));
+    }
+
+    /// Puts this chat on screen.
+    pub fn open(&mut self, device: usize, chat: &str) {
+        self.command(device, Command::Open { chat: id(chat) });
+    }
+
+    /// Asks for a part of the history and returns what came.
+    pub fn page(&mut self, device: usize, chat: &str, page: Page) -> Change {
+        self.changes(device);
         let chat = id(chat);
-        self.give(device, Input::Command(Command::History { chat, before }));
+        self.command(device, Command::History { chat, page });
+        self.settle();
+        let mut changes = self.changes(device);
+        assert_eq!(changes.len(), 1, "{changes:?}");
+        changes.remove(0)
+    }
+
+    /// Makes `name` a contact, as part 4 will, and starts the app again.
+    pub fn knows(&mut self, device: usize, name: &str, kind: &str) {
+        self.sql(
+            device,
+            "INSERT INTO contact (id, entry, kind) VALUES (?1, '{}', nullif(?2, ''))",
+            &[&id(name), kind],
+        );
+        self.restart(device);
+        self.settle();
+    }
+
+    pub fn now(&self) -> u64 {
+        self.now
+    }
+
+    /// The first relay gets this event from somewhere else.
+    pub fn deliver(&mut self, event: Event) {
+        for (device, text) in self.relays[0].live(&event) {
+            self.post(0, device, text.to_string());
+        }
+        self.relays[0].events.push(event);
+    }
+
+    /// The store works off one batch.
+    pub fn step_store(&mut self, device: usize) {
+        let running = &mut self.devices[device];
+        let (ticket, batch) = running.queue.0.pop_front().unwrap();
+        let answer = running.database.run(&batch);
+        self.give(device, Input::Stored { ticket, answer });
+    }
+
+    /// Another chat was drawn over it.
+    pub fn clear_screen(&mut self, device: usize) {
+        self.devices[device].screen.clear();
+    }
+
+    /// The most changes that came out at one time.
+    pub fn most_changes(&self, device: usize) -> usize {
+        self.devices[device].most_changes
+    }
+
+    /// This device's clock is wrong by so much.
+    pub fn clock_is_off(&mut self, device: usize, ms: i64) {
+        self.devices[device].clock_off = ms;
+    }
+
+    /// The row of this chat as it is on screen now.
+    pub fn row(&self, device: usize, chat: &str) -> Option<&Chat> {
+        self.devices[device].rows.get(&id(chat))
+    }
+
+    /// The chats in the list, from top to bottom.
+    pub fn list(&self, device: usize) -> Vec<&str> {
+        let mut rows: Vec<&Chat> = self.devices[device].rows.values().collect();
+        rows.sort_by_key(|row| row.last.as_ref().map(|m| std::cmp::Reverse(m.written_at)));
+        rows.iter().map(|row| &*row.id).collect()
     }
 
     /// Hands one thing to a device, and what it sends to the relays. What it
@@ -364,10 +457,12 @@ impl World {
         let mut out = Outside {
             store: &mut running.queue,
             sockets: &mut wire,
-            clock: &Time(self.now),
+            clock: &Time(self.now.saturating_add_signed(running.clock_off)),
             random: &mut running.random,
         };
-        for change in running.core.handle(input, &mut out) {
+        let changes = running.core.handle(input, &mut out);
+        running.most_changes = running.most_changes.max(changes.len());
+        for change in changes {
             running.show(&change);
             running.changes.push(change);
         }
@@ -424,7 +519,7 @@ impl World {
             self.give(device, Input::Heard { relay, text });
             return true;
         }
-        let due = |device: &Running| device.core.next_wake().is_some_and(|at| at <= self.now);
+        let due = |device: &Running| device.next_wake().is_some_and(|at| at <= self.now);
         if let Some(device) = self.devices.iter().position(due) {
             self.give(device, Input::Wake);
             return true;
@@ -438,7 +533,7 @@ impl World {
         loop {
             self.settle();
             let mail = self.mail.keys().next().map(|(at, _)| *at);
-            let wakes = self.devices.iter().filter_map(|d| d.core.next_wake());
+            let wakes = self.devices.iter().filter_map(Running::next_wake);
             match wakes.chain(mail).min().filter(|at| *at <= end) {
                 Some(at) => self.now = at,
                 None => break,
@@ -448,7 +543,8 @@ impl World {
         self.settle();
     }
 
-    /// The texts on screen in the chat with `chat`, from top to bottom.
+    /// The texts that were on screen in the chat with `chat`, or in its row, from top
+    /// to bottom.
     pub fn shown(&self, device: usize, chat: &str) -> Vec<&str> {
         let messages = self.messages(device, chat).into_iter();
         messages.map(|message| &*message.text).collect()
@@ -477,18 +573,33 @@ impl World {
 }
 
 impl Running {
+    /// By the world's clock, not by its own.
+    fn next_wake(&self) -> Option<u64> {
+        let at = self.core.next_wake()?;
+        Some(at.saturating_add_signed(-self.clock_off))
+    }
+
     fn show(&mut self, change: &Change) {
         let messages = match change {
             Change::Message(message) => vec![message],
             Change::History { messages, .. } => messages.iter().collect(),
-            Change::Chats(chats) => chats.iter().filter_map(|c| c.last.as_ref()).collect(),
-            Change::NotSent { id } => return self.screen.retain(|place, _| place.id != *id),
-            Change::State { id, state } => {
-                let shown = self.screen.values_mut().find(|m| m.id == *id);
-                shown.unwrap().state = Some(*state);
+            Change::Chats(chats) => {
+                let rows = chats.iter().map(|chat| (chat.id.clone(), chat.clone()));
+                self.rows = rows.collect();
+                chats.iter().filter_map(|c| c.last.as_ref()).collect()
+            }
+            Change::Chat(chat) => {
+                self.rows.insert(chat.id.clone(), chat.clone());
+                chat.last.iter().collect()
+            }
+            Change::Read { chat } => {
+                if let Some(row) = self.rows.get_mut(chat) {
+                    row.unread = 0;
+                }
                 return;
             }
-            Change::Failed(_) => return,
+            Change::NotSent { id } => return self.screen.retain(|place, _| place.id != *id),
+            Change::Found { .. } | Change::Failed(_) => return,
         };
         for message in messages {
             let place = Place {
