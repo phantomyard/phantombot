@@ -69,8 +69,14 @@ pub(crate) enum What {
     Remove {
         #[serde(deserialize_with = "a_key")]
         target_pubkey: String,
+        /// May also be later than this news: then they left after the time in which its
+        /// sender was admin.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         as_of: Option<u64>,
+        /// The date of such news, if the admin of now passes it on. It still undoes nothing
+        /// that was changed after that.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        said_at: Option<u64>,
     },
     #[serde(rename = "group_leave")]
     Leave {
@@ -137,7 +143,7 @@ pub(crate) struct State {
     pub(crate) admin: String,
     /// Who became admin, and when.
     admins: Vec<(u64, String)>,
-    /// When each came and went.
+    /// When each came and went, in order.
     members: BTreeMap<String, Vec<(u64, bool)>>,
     /// As of when each was last added or went, other than in a list of all members.
     moved: BTreeMap<String, (u64, bool)>,
@@ -179,22 +185,28 @@ impl State {
         let gone =
             matches!(self.moved.get(who), Some((gone, false)) if gone / 1000 >= as_of / 1000);
         if !gone {
-            let times = self.members.entry(who.into()).or_default();
-            times.push((at, true));
+            self.note(who, at, true);
         }
         !gone
     }
 
-    fn go(&mut self, who: &str, at: u64, as_of: u64) {
+    /// What was noted for later than this does not count any more: see [`Self::go`].
+    fn note(&mut self, who: &str, at: u64, here: bool) {
+        let times = self.members.entry(who.into()).or_default();
+        times.retain(|(time, _)| *time <= at);
+        times.push((at, here));
+    }
+
+    /// `left` may be later than the change that says so: then what they wrote until then
+    /// counts. For all else they are out as of the change.
+    fn go(&mut self, who: &str, (at, left): (u64, u64), as_of: u64) {
         // Was added again since.
         if matches!(self.moved.get(who), Some((came, true)) if came / 1000 > as_of / 1000) {
             return;
         }
-        self.moved.insert(who.into(), (as_of, false));
-        self.members
-            .entry(who.into())
-            .or_default()
-            .push((at, false));
+        let before = self.moved.get(who).map_or(0, |(time, _)| *time);
+        self.moved.insert(who.into(), (as_of.max(before), false));
+        self.note(who, left, false);
         // Every app chooses the same new admin (GRP-047).
         if self.admin == who {
             let next = self.members().next();
@@ -331,13 +343,16 @@ impl State {
                 let named_at = Some(*group_name_at).filter(|at| *at > 0);
                 self.call(group_name, auto, named_at.unwrap_or(fact.at));
             }
-            What::Leave { .. } => self.go(&fact.by, fact.at, fact.at),
+            What::Leave { .. } => self.go(&fact.by, (fact.at, fact.at), fact.at),
             // Without an admin it is from the second in which we were invited.
             What::Remove {
                 target_pubkey,
                 as_of,
+                said_at,
             } if is_admin || *target_pubkey == fact.by || self.admin.is_empty() => {
-                self.go(target_pubkey, fact.at, since(as_of));
+                let left = as_of.unwrap_or(0).max(fact.at);
+                let since = since(as_of).min(said_at.unwrap_or(ALWAYS));
+                self.go(target_pubkey, (fact.at, left), since);
             }
             _ if !is_admin => {}
             What::Add {
@@ -381,10 +396,13 @@ impl Facts {
             .list
             .iter()
             .find(|fact| matches!(fact.what, What::Start { .. }));
-        let state = self.until(fact.at.max(first.map_or(0, |fact| fact.at)));
+        let at = fact.at.max(first.map_or(0, |fact| fact.at));
+        let state = self.until(at);
         match &fact.what {
-            What::Leave { .. } => state.has(&fact.by),
-            What::Remove { target_pubkey, .. } if *target_pubkey == fact.by => state.has(&fact.by),
+            What::Leave { .. } => state.had(&fact.by, at),
+            What::Remove { target_pubkey, .. } if *target_pubkey == fact.by => {
+                state.had(&fact.by, at)
+            }
             _ => state.admin == fact.by,
         }
     }

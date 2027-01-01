@@ -134,7 +134,10 @@ up with the same group, and a change from someone who was not admin at that mome
   - `Core::pass_on`: a change that came in now. It goes to all whom its writer did not name, and to those we invited after it and so without it, also after we handed the group over.
     Any other change by another own device is that device's to tell.
   - `State::tells`: who leaves may not know the newest admin. Then the last admin whom they told passes it on. The later admins believe that one only for the time
-    in which they were admin, so it is dated at the end of that time, and `asOf` has the real date. The sender's own devices do not get it: there it is known when they left.
+    in which they were admin, so it is dated at the end of that time, and `asOf` has the real date.
+    Who it says has left is out of the list as of the date of the news. But what they wrote counts until `asOf`, unless the later admin decided something else before that.
+    An `asOf` more than a minute after the envelope was made is not believed, and then the date of the news counts. One that is ahead of this clock waits, as GRP-049 says.
+  - If the admin of now passes such news on, `saidAt` has its date. So it undoes nothing that was changed after that, as if it came from the earlier admin.
   - `Core::catch_up`: what came in says that we were admin earlier than we knew, or that somebody was a member earlier. Then the changes after it that were ours to tell go to
     those who may have missed them, with their own date. `Leave.told` keeps whom the one who left has told.
   - Only news that was not here yet does this, so nothing is told again after a restart or at a later change.

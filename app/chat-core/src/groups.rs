@@ -120,13 +120,7 @@ impl Core {
     ) -> Vec<Packet> {
         let content = content(what, &self.me(), room);
         let rumor = self.group_control(&room.entry.id, know, content, at);
-        let mut packets = self.packets(rumor, to, "");
-        // Dated before they left, for who believes us no later. The own devices would take
-        // out what was written until then.
-        if matches!(what, What::Remove { as_of: Some(left), .. } if *left > at) {
-            packets.retain(|packet| packet.reader != self.keys.public_key());
-        }
-        packets
+        self.packets(rumor, to, "")
     }
 
     /// The group, if this account is its admin.
@@ -320,6 +314,7 @@ impl Core {
         let what = What::Remove {
             target_pubkey: who.into(),
             as_of: None,
+            said_at: None,
         };
         let packets = self.tell(&mut room, what, &to, now);
         self.save_room(room, packets, how, out);

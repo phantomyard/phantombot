@@ -95,7 +95,11 @@ fn was_in(facts: &[Value], who: &str, at: i64) -> bool {
                 .contains(&who.into())
         };
         if kind == "group_leave" && fact["by"] == *who || kind == "group_remove_member" && named {
-            (is_in, left) = (Some(false), time);
+            left = time;
+            // They may have left after the time of who tells it.
+            if fact["asOf"].as_i64().unwrap_or(0) <= at {
+                is_in = Some(false);
+            }
         } else if (kind == "group_add_member" && named || kind == "group_create" && invited())
             && time / 1000 > left / 1000
         {
@@ -150,6 +154,8 @@ fn storm(seed: u64) {
     let mut went: BTreeSet<(String, usize)> = BTreeSet::new();
     let mut over: BTreeSet<String> = BTreeSet::new();
     let mut claims: Vec<Claim> = Vec::new();
+    // What a relay took from somebody who left a moment later.
+    let mut early: Vec<String> = Vec::new();
     for n in 0..70 {
         let who = random.gen_range(0..4);
         let device = devices[who];
@@ -222,7 +228,69 @@ fn storm(seed: u64) {
             }
             (10, Some(group)) if !is_admin => {
                 went.insert((group.clone(), who));
-                world.command(device, Command::LeaveGroup { group });
+                let (_, admin, all) = face(&world, device, &group).unwrap();
+                let facts = facts(&mut world, device, &group);
+                let gave = facts.iter().rfind(|fact| fact["adminPubkey"] == *admin);
+                let gave = gave.map(|fact| fact["by"].as_str().unwrap().to_owned());
+                let gave = gave.filter(|gave| all.contains(gave) && *gave != id(NAMES[who]));
+                let away = world.relays.iter().any(|relay| relay.away);
+                if gave.is_none() || away || n % 2 == 0 {
+                    world.command(device, Command::LeaveGroup { group });
+                    continue;
+                }
+                // A device of theirs does not know who is admin now, and leaves between
+                // two texts from the other.
+                for relay in &mut world.relays {
+                    relay.announces_nothing = true;
+                }
+                let mut left = 0;
+                for part in ["early", "late"] {
+                    left = world.now();
+                    world.wait(1_500);
+                    if world.chat(device, &group).is_none() {
+                        break;
+                    }
+                    let text = format!("{part} {n}");
+                    let members = members(&world, device, &group);
+                    let (chat, reply_to) = (group.clone(), None);
+                    let words = text.clone();
+                    let command = Command::Send {
+                        chat,
+                        text,
+                        reply_to,
+                    };
+                    world.command(device, command);
+                    world.wait(1_500);
+                    let taken = "SELECT 1 FROM message WHERE text = ?1 AND state > 0";
+                    let went_out = !world.sql(device, taken, &[&words]).is_empty();
+                    let (group, by) = (group.clone(), who);
+                    let text = words;
+                    let sent_one = Sent {
+                        text,
+                        group,
+                        by,
+                        members,
+                    };
+                    if went_out && part == "early" {
+                        early.push(sent_one.text.clone());
+                    }
+                    sent.push(sent_one);
+                }
+                let told: Vec<String> = all.into_iter().filter(|who| *who != admin).collect();
+                let mut tags = vec![vec!["control", "true"], vec!["group", &group]];
+                tags.extend(told.iter().map(|who| vec!["p", &**who]));
+                let tags: Vec<&[&str]> = tags.iter().map(|tag| &**tag).collect();
+                let leave = json!({"type": "group_leave", "groupId": group}).to_string();
+                for to in NAMES.iter().filter(|name| told.contains(&id(name))) {
+                    world.deliver(by_hand(NAMES[who], to, &leave, &tags, left));
+                }
+                for relay in 0..2 {
+                    world.relays[relay].announces_nothing = false;
+                    world.relays[relay].events.shuffle(&mut random);
+                    world.replay(relay);
+                }
+                // Who was admin before has to hear it before they leave too (../../README.md).
+                world.wait(5_000);
             }
             (11, Some(group)) if is_admin && random.gen_bool(0.3) => {
                 over.insert(group.clone());
@@ -464,6 +532,7 @@ fn storm(seed: u64) {
                     assert!(counts || !has, "seed {seed}: {name} has {}", sent.text);
                     // Who hears that they were removed loses what no relay has yet.
                     let went_out = !went(sent.by)
+                        || early.contains(&sent.text)
                         || world.stored(devices[sent.by], group).contains(&sent.text);
                     let gets = went_out && sent.members.contains(&number) && !went(number);
                     assert!(

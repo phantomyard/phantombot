@@ -121,10 +121,26 @@ impl Core {
         &mut self,
         event: &Event,
         rumor: &Rumor,
-        (group, fact): (String, Fact),
+        (group, mut fact): (String, Fact),
         out: &mut Outside,
     ) {
         let (me, by, envelope) = (self.me(), fact.by.clone(), event.id.to_hex());
+        let mut last = fact.at;
+        if let What::Remove {
+            target_pubkey,
+            as_of,
+            ..
+        } = &mut fact.what
+        {
+            // Nobody can tell a leaving before it. The date of the envelope says when they
+            // told it, whenever it gets here. And when we are out, that is at once.
+            let sent = event.created_at.as_secs().saturating_mul(1000);
+            let most = sent.saturating_add(999 + AHEAD_MS);
+            if as_of.is_some_and(|left| left > last && (left > most || *target_pubkey == me)) {
+                *as_of = None;
+            }
+            last = last.max(as_of.unwrap_or(0));
+        }
         let known = by == me || self.people.is_contact(&by);
         let mut room = self.rooms.get(&group).cloned();
         let mut room = room.take().unwrap_or_else(|| Room::new(&group));
@@ -145,7 +161,7 @@ impl Core {
             matches!(&fact.what, What::Start { member_pubkeys, admin_proofs, .. }
                 if known && invited(member_pubkeys, admin_proofs))
         };
-        if !counts || fact.at > out.clock.now_ms() + AHEAD_MS {
+        if !counts || last > out.clock.now_ms() + AHEAD_MS {
             return self.wait_for(event, rumor, out);
         }
         let by_other = by != me;
@@ -189,6 +205,7 @@ impl Core {
                     let what = What::Remove {
                         target_pubkey: fact.by.clone(),
                         as_of: Some(fact.at),
+                        said_at: None,
                     };
                     (what, &told[..], at, tells(before) == Some(at))
                 }
@@ -247,6 +264,7 @@ impl Core {
             What::Leave { .. } => What::Remove {
                 target_pubkey: rumor.pubkey.clone(),
                 as_of: None,
+                said_at: None,
             },
             what => what,
         };
@@ -276,17 +294,19 @@ impl Core {
         {
             as_of.get_or_insert(fact.at);
         }
+        if let What::Remove { as_of, said_at, .. } = &mut what {
+            if *as_of > Some(fact.at) {
+                said_at.get_or_insert(fact.at);
+            }
+        }
         know.extend(&missed);
         let packets = self.say(room, &what, (&missed, &know), at);
-        // Here it is known when they left.
-        if at >= fact.at {
-            room.facts.add(Fact {
-                at,
-                by: me.clone(),
-                what,
-            });
-            room.settle(&me, at);
-        }
+        room.facts.add(Fact {
+            at,
+            by: me.clone(),
+            what,
+        });
+        room.settle(&me, at);
         packets
     }
 

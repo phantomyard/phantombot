@@ -1852,6 +1852,229 @@ fn grp_046_048_the_new_admin_hears_what_was_changed_without_knowing_them() {
     }
 }
 
+/// Ben's laptop is behind: it knows neither Dora nor Emil, and leaves. His phone knows both
+/// and has written to them, and to Gus whom Dora invited. That stays.
+#[test]
+fn del_065_grp_046_what_was_written_before_a_leaving_stays_for_who_is_told_later() {
+    let mut world = World::new();
+    let [anna, ben, carl] = members(&mut world);
+    let [dora, emil, gus] = ["dora", "emil", "gus"].map(|who| world.device(who));
+    world.settle();
+    let group = world.group(anna, "Harbour", &["ben", "carl"]);
+    for (device, command) in [
+        (anna, add(&group, &["dora", "emil"])),
+        (anna, admin(&group, "dora")),
+        (dora, add(&group, &["gus"])),
+    ] {
+        world.command(device, command);
+        world.wait(3_000);
+    }
+    world.write(ben, &group, "Before");
+    world.wait(3_000);
+    let left = world.now();
+    world.wait(3_000);
+    world.write(ben, &group, "After");
+    world.settle();
+    for who in ["anna", "carl"] {
+        let leave = json!({"type": "group_leave"});
+        world.deliver(names("ben", who, &group, leave, &["anna", "carl"], left));
+    }
+    world.wait(3_000);
+    let to_ben = sent_to(&world, "ben");
+    world.write(dora, &group, "Hello");
+    world.settle();
+    assert_eq!(sent_to(&world, "ben"), to_ben);
+    for device in [anna, carl, dora, emil, gus] {
+        world.restart(device);
+        world.settle();
+        let everyone = ["anna", "carl", "dora", "emil", "gus"];
+        let expected = faced("Harbour", "dora", &everyone);
+        assert_eq!(face(&world, device, &group), expected);
+        assert_eq!(world.stored(device, &group), ["Before", "Hello"]);
+    }
+}
+
+/// Anna was admin until the fourth second. She says then that Ben left at `left`.
+fn left_later(group: &str, now: u64, left: u64) -> Event {
+    let mut content = removed("ben");
+    content["asOf"] = (now + left).into();
+    control("anna", "dora", group, content, now + 3_999)
+}
+
+/// Gives Dora a group that Anna handed over to her, and these, in every order. Ben writes
+/// at each of these times, and only what he wrote at the `counting` ones may be there.
+fn dora_hears(news: &[(&str, Value, u64)], left: u64, writes: &[u64], counting: &[u64]) {
+    let (group, now) = (own_id("anna"), World::new().now());
+    let to = |by: &str, content: Value, at: u64| control(by, "dora", &group, content, now + at);
+    let whole = create("Harbour", &["anna", "ben", "carl", "dora"]);
+    let mut events = vec![
+        to("anna", whole, 1_000),
+        to("anna", handed("anna", "dora", &group, now + 4_000), 4_000),
+        left_later(&group, now, left),
+    ];
+    events.extend(news.iter().map(|(by, what, at)| to(by, what.clone(), *at)));
+    let say = |at: &u64| text("ben", "dora", &group, &at.to_string(), now + at);
+    events.extend(writes.iter().map(say));
+    let stays = news.iter().any(|(_, what, _)| *what == added("ben"));
+    let members: &[&str] = match stays {
+        true => &["anna", "ben", "carl", "dora"],
+        false => &["anna", "carl", "dora"],
+    };
+    let counting: Vec<String> = counting.iter().map(u64::to_string).collect();
+    for (n, order) in orders(&events).iter().enumerate() {
+        let mut world = World::new();
+        world.sleep(20_000);
+        let dora = match n % 2 {
+            0 => hears(&mut world, "dora", order),
+            _ => hears_between_restarts(&mut world, "dora", order),
+        };
+        for _ in 0..2 {
+            let expected = faced("Harbour", "dora", members);
+            assert_eq!(face(&world, dora, &group), expected);
+            assert_eq!(world.stored(dora, &group), counting);
+            let unread = world.chat(dora, &group).unwrap().unread;
+            assert_eq!(unread, counting.len() as i64);
+            world.restart(dora);
+            world.settle();
+        }
+        let to_ben = sent_to(&world, "ben");
+        world.write(dora, &group, "Hello");
+        world.settle();
+        assert_eq!(sent_to(&world, "ben") > to_ben, stays);
+    }
+}
+
+#[test]
+fn del_065_grp_046_a_leaving_that_is_passed_on_counts_from_when_it_was() {
+    dora_hears(&[], 6_000, &[5_000, 7_000], &[5_000]);
+    // Ben told it himself as well, and that is earlier.
+    let leave = json!({"type": "group_leave"});
+    dora_hears(&[("ben", leave, 6_000)], 7_000, &[5_000, 6_500], &[5_000]);
+}
+
+/// Dora added Ben again, before or after the time at which he is said to have left.
+#[test]
+fn grp_045_046_who_is_added_again_before_they_are_said_to_have_left_stays() {
+    let writes = [5_000, 6_500, 9_000];
+    dora_hears(&[("dora", added("ben"), 6_000)], 8_000, &writes, &writes);
+    let back = [("dora", added("ben"), 10_000)];
+    dora_hears(&back, 8_000, &[5_000, 9_000, 10_500], &[5_000, 10_500]);
+}
+
+/// Dora removed Ben herself, and perhaps added him again, before that time.
+#[test]
+fn grp_041_046_who_handed_over_keeps_nobody_for_longer_than_the_admin() {
+    let goes = ("dora", removed("ben"), 5_500);
+    dora_hears(
+        std::slice::from_ref(&goes),
+        8_000,
+        &[5_000, 6_000, 9_000],
+        &[5_000],
+    );
+    let back = ("dora", added("ben"), 7_000);
+    let news = [goes.clone(), back];
+    dora_hears(&news, 8_000, &[5_000, 6_000, 7_500], &[5_000, 7_500]);
+    // An addition from before her removal, which she only passes on, does not count either.
+    let mut older = added("ben");
+    older["asOf"] = (World::new().now() + 5_000).into();
+    let news = [goes, ("dora", older, 25_000)];
+    dora_hears(&news, 8_000, &[5_000, 6_000], &[5_000]);
+}
+
+/// Ben himself hears that he is out, and that Dora invited him again before that time.
+#[test]
+fn grp_045_046_who_was_invited_again_before_that_time_comes_back() {
+    let (group, now) = (own_id("anna"), World::new().now());
+    let hands_over = handed("anna", "dora", &group, now + 4_000);
+    let everyone = ["anna", "ben", "carl", "dora"];
+    let mut invites = create("Harbour", &everyone);
+    invites["adminProofs"] = json!([hands_over["proof"]]);
+    let mut notice = removed("ben");
+    notice["asOf"] = (now + 8_000).into();
+    let to = |by: &str, content: Value, at: u64| control(by, "ben", &group, content, now + at);
+    let start = [
+        to("anna", create("Harbour", &everyone), 1_000),
+        to("anna", hands_over, 4_000),
+    ];
+    let events = [
+        to("anna", notice, 3_999),
+        to("dora", added("ben"), 6_000),
+        to("dora", invites, 6_000),
+    ];
+    for order in orders(&events) {
+        let mut world = World::new();
+        world.sleep(20_000);
+        let ben = hears(&mut world, "ben", &[&start[..], &order].concat());
+        world.restart(ben);
+        world.settle();
+        let expected = faced("Harbour", "dora", &everyone);
+        assert_eq!(face(&world, ben, &group), expected);
+    }
+}
+
+/// Nobody can tell that somebody leaves before they do. Then only the date of the news
+/// counts, also if it gets here after that time.
+#[test]
+fn grp_049_a_leaving_that_is_told_before_it_does_not_count_for_later() {
+    let (group, now) = (own_id("anna"), World::new().now());
+    for left in [4_000 + 62_000, 365 * 24 * 3_600_000] {
+        dora_hears(&[], left, &[3_000, 5_000, 9_000], &[3_000]);
+        let mut world = World::new();
+        world.sleep(3_600_000);
+        let whole = create("Harbour", &["anna", "ben", "carl", "dora"]);
+        let news = [
+            control("anna", "dora", &group, whole, now + 1_000),
+            left_later(&group, now, left),
+            text("ben", "dora", &group, "late", now + 9_000),
+        ];
+        let dora = hears(&mut world, "dora", &news);
+        assert!(world.stored(dora, &group).is_empty());
+    }
+}
+
+/// Anna tells it as it happens, and Dora's clock is behind. By half a minute it makes no
+/// difference. By more, the news waits as every change from the future does.
+#[test]
+fn grp_046_049_a_leaving_is_heard_with_a_clock_that_is_behind() {
+    for behind in [30_000, 120_000] {
+        let mut world = World::new();
+        let (group, now) = (own_id("anna"), world.now());
+        let whole = create("Harbour", &["anna", "ben", "carl", "dora"]);
+        let news = [
+            control("anna", "dora", &group, whole, now),
+            control(
+                "anna",
+                "dora",
+                &group,
+                handed("anna", "dora", &group, now + 4_000),
+                now + 4_000,
+            ),
+        ];
+        let dora = hears(&mut world, "dora", &news);
+        world.wait(600_000);
+        world.clock_is_off(dora, -behind);
+        world.deliver(text("ben", "dora", &group, "Before", world.now() - 1_000));
+        let mut content = removed("ben");
+        (content["asOf"], content["groupId"]) = (world.now().into(), (&*group).into());
+        let tags = [["control", "true"], ["group", &group]];
+        let tags = tags.map(|tag| tag.map(str::to_owned).to_vec()).to_vec();
+        let by = keys("anna");
+        let rumor = create_rumor(&by, content.to_string(), tags, now + 3_999).unwrap();
+        let mut random = StdRng::seed_from_u64(1);
+        let to = keys("dora").public_key();
+        world.deliver(envelope(&mut random, &rumor, &by, &to, world.now()).unwrap());
+        world.settle();
+        let (_, _, members) = face(&world, dora, &group).unwrap();
+        assert_eq!(members.len(), if behind < 60_000 { 3 } else { 4 });
+        world.wait(200_000);
+        world.restart(dora);
+        world.settle();
+        let expected = faced("Harbour", "dora", &["anna", "carl", "dora"]);
+        assert_eq!(face(&world, dora, &group), expected);
+        assert_eq!(world.stored(dora, &group), ["Before"]);
+    }
+}
+
 /// Ben leaves and does not know Dora, but has been added again since: by Anna on another device, or by Carl
 /// while he was still the admin.
 #[test]
