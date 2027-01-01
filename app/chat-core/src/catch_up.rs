@@ -93,6 +93,8 @@ impl Look {
         let from = self.from(full);
         let more = self.more.take();
         let mut next = if len < SMALL && more.is_none() {
+            // Nothing leaves `full`: `from` is after every full second up to `until`, so
+            // there was none in this question.
             from.and_then(|from| from.checked_sub(1))
         } else if self.last < until {
             full.retain(|second| *second > until || *second <= self.last);
@@ -110,7 +112,8 @@ impl Look {
             next = next.and_then(|second| second.checked_sub(1));
         }
         if next.is_none() || next < self.since {
-            // Unless a large answer on the way has brought all of it.
+            // Unless it left `full` on the way: an answer reached below it, or it was the
+            // oldest of too many, and `given_up` has it or an earlier one.
             next = Some(self.again.take().filter(|second| full.contains(second))?);
             self.more = Some(4 * PAGE);
             // And nothing after it.
