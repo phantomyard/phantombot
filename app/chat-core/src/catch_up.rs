@@ -36,7 +36,7 @@ pub(crate) struct Look {
     since: Option<u64>,
     until: Option<u64>,
     wide: bool,
-    /// The full second that is tried again at the end or on the way.
+    /// The full second that is tried again at the end.
     again: Option<u64>,
     /// Asks for more than a page, and whatever its date: `until` is a second that
     /// filled one. Only something older shows that all of that second has come.
@@ -77,17 +77,12 @@ impl Look {
         self.end = None;
     }
 
-    fn skips(&self, second: u64, full: &BTreeSet<u64>) -> bool {
-        full.contains(&second) && self.again != Some(second)
-    }
-
     /// Where the question begins: after the next full second.
     fn from(&self, full: &BTreeSet<u64>) -> Option<u64> {
         if self.more.is_some() {
             return None;
         }
-        let mut below = full.range(..=self.until.unwrap_or(u64::MAX)).rev();
-        let below = below.find(|second| self.skips(**second, full));
+        let below = full.range(..=self.until.unwrap_or(u64::MAX)).next_back();
         below.map(|second| second.saturating_add(1)).max(self.since)
     }
 
@@ -103,19 +98,21 @@ impl Look {
             full.retain(|second| *second > until || *second <= self.last);
             Some(self.last)
         } else if more.is_none() {
-            self.more = Some(4 * len.min(PAGE));
+            // Every 15 seconds only as much as it takes to get past this second.
+            self.more = Some(4 * if self.wide { PAGE } else { len.min(PAGE) });
             Some(until)
         } else {
             full.insert(until);
             until.checked_sub(1)
         };
-        while next.is_some_and(|second| self.skips(second, full)) {
+        while next.is_some_and(|second| full.contains(&second)) {
             next = next.and_then(|second| second.checked_sub(1));
         }
         if next.is_none() || next < self.since {
-            let left = |second: &u64| *second < until && full.contains(second);
-            next = Some(self.again.take().filter(left)?);
+            next = Some(self.again.take()?);
             self.more = Some(4 * PAGE);
+            // And nothing after it.
+            self.since = Some(u64::MAX);
         }
         self.until = next;
         let other = self.name == OLDER[0];
@@ -146,7 +143,6 @@ impl Relay {
             let mut look = Look::new(started, 0, self, true);
             look.until = Some(until);
             look.name = OLDER[0];
-            look.again = self.full.get(&until).copied().or(look.again);
             self.look = Some(look);
         }
     }
@@ -280,7 +276,7 @@ impl Relays {
                 relay.given_up = relay.given_up.or(oldest).min(oldest);
             }
             if goes_on {
-                // Below the beginning there is only a second that is tried again.
+                // Not while a full second is tried again: the look itself is done.
                 if look.until >= look.since {
                     self.saves.push(relay.save_place(url));
                 }

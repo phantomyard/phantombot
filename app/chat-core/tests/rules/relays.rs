@@ -996,6 +996,33 @@ fn rel_041_the_moment_does_not_pass_a_second_that_did_not_fit() {
     }
 }
 
+/// The limit that counts is that of the relay, here 40, and not the 500 we ask for.
+#[test]
+fn rel_041_fifty_in_one_second_at_a_relay_that_gives_forty() {
+    for more_on_request in [false, true] {
+        let mut world = World::new();
+        world.relays[0].page = Some(40);
+        world.relays[0].more_on_request = more_on_request;
+        old_events(&mut world, 400);
+        for event in &mut world.relays[0].events[100..150] {
+            *event = from_group(&event.id.to_hex(), world_second() * 1_000);
+        }
+        let ben = world.device("ben");
+        world.wait(MINUTE);
+        let start = world.now() / 1_000 - 60;
+        if more_on_request {
+            // Everything is in, and the moment is that of the look.
+            assert_eq!(count(&mut world, ben), 400);
+            assert_eq!(moment(&mut world, ben), Some(start));
+        } else {
+            // Ten of that second never come. The moment stays there, also later.
+            assert_eq!(count(&mut world, ben), 390);
+            world.wait(3 * HOUR);
+            assert_eq!(moment(&mut world, ben), Some(world_second()));
+        }
+    }
+}
+
 #[test]
 fn rel_041_a_stop_does_not_forget_the_second_that_did_not_fit() {
     let (mut world, second) = relay_with_a_crowd(501);
@@ -1102,11 +1129,11 @@ fn rel_041_a_flood_in_single_seconds_costs_a_fixed_number_of_times_its_size() {
     let asks = |line: &&String| line.contains(r#"> wss://relay0.test ["REQ","#);
     let asked = world.log[start..].iter().filter(asks).count();
     // Three pages when it is new, and when it is tried again.
-    assert!(fetched < 36 * 150 + 4 * 150 + 100, "{fetched}");
+    assert!(fetched < 36 * 150 + 4 * 50 + 100, "{fetched}");
     assert!(asked < 1_500, "{asked}");
     let fetched = world.relays[0].fetched;
     world.wait(HOUR);
-    assert!(world.relays[0].fetched - fetched <= 150);
+    assert!(world.relays[0].fetched - fetched <= 50);
 }
 
 /// What is remembered of them has a limit, and the moment stays where it was.

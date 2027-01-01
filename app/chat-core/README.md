@@ -118,14 +118,15 @@ the look, so the moment is only written while nothing at all is in hand.
 ### A second that does not fit in a page
 
 Questions to a relay know no finer step than a second. When one second fills a whole page, the next page would be the
-same again. Then we ask once for everything up to that second with a limit four times as large. If something older
+same again. What counts is how many the relay gives, which may be only 40. Then we ask once for everything up to that second
+with a larger limit: 2,000, or in the looks every 15 seconds four times what came. If something older
 comes along, the whole second is in. If not, nothing tells whether there was more:
 
 - The second goes into `relay.full`. The moment up to which everything is in (`relay.complete`) does not pass the oldest of
   those. The store works it out from the list, so it is right after a restart too.
 - The look goes on below it. Later looks ask around the seconds in `full` and do not fetch them again.
-- Each look for blurred dates tries one of them again with the large question: so at every start, and at most once an hour
-  after an interruption. That brings 2,000 envelopes at most, and two pages more if the second is of the last two days.
+- Each look for blurred dates ends with the large question for one of them: so at every start, and at most once an hour
+  after an interruption. That brings 2,000 envelopes at most.
 - It has room for 100. Then the oldest goes and is not tried any more, and `complete` stays at it for good (`given_up`).
 - A relay that refuses the large question, ignores it or hangs up at it is not asked again before the next try.
 
