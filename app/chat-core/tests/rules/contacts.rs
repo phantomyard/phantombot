@@ -23,7 +23,7 @@ fn rename(chat: &str, name: &str) -> Command {
 }
 
 /// What someone says about themselves, in the form a phantom publishes.
-fn says(world: &mut World, who: &str, name: &str, bot: bool) {
+pub fn says(world: &mut World, who: &str, name: &str, bot: bool) {
     let content = json!({"name": name, "display_name": name, "bot": bot}).to_string();
     let metadata: Metadata = serde_json::from_str(&content).unwrap();
     let event = EventBuilder::metadata(&metadata)
@@ -38,7 +38,7 @@ fn person<'a>(world: &'a World, device: usize, who: &str) -> Option<&'a Person> 
     world.people(device).iter().find(|person| person.id == who)
 }
 
-fn name<'a>(world: &'a World, device: usize, who: &str) -> &'a str {
+pub fn name<'a>(world: &'a World, device: usize, who: &str) -> &'a str {
     &person(world, device, who).unwrap().name
 }
 

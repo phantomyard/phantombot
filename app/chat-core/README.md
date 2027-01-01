@@ -45,7 +45,11 @@ envelope, and gets a new one at every attempt (MSG-021).
   the keychain are in `../chat-native`. The section "Connections" says more.
 - **Contacts, groups, tasks, deletes** (4): the section "People and groups". **Own devices** (5): a file of its own. It hands
   the entries it got in with `Input::Learned`, and fills `read_position.elsewhere`: new messages up to that position are
-  not unread. To send, it finds every entry ready in `contact`, `group_chat` and `catalog`.
+  not unread. To send, it finds every entry ready in `contact`, `group_chat` and `catalog`. Three things are left for it to do or decide:
+  - "Delete for me" of a message does not reach the own other devices yet.
+  - A direct chat cannot be archived: the records of today's app have no place for it.
+  - A contact learned from another device has no row in the list until somebody writes, so it cannot be muted or pinned before that.
+    What does the list show then?
 - **To write and send in one step**: a batch whose first statement returns a row if it did anything, then a
   `Packet::save` for each packet, then `views`. `Core::show` reads the answer: it sends what was saved and tells
   the screen. A packet is saved only if the message it is about is there.
@@ -76,8 +80,18 @@ next change starts from, and a press sees what the press before it did. A change
 end in `free`, also when it fails.
 
 **Who may write** is decided in `Core::take_in`, and for groups in `Core::take_in_group` (MSG-046, GRP-013). Besides that, triggers
-in the schema let nothing into `message`, `reaction` and `early` for a chat that is no live contact or group: for a write that failed
-before a delete and is repeated after it, and for a second window.
+in the schema look again at the moment of writing: for a write that failed before a delete and is repeated after it, and for a second window.
+
+| Table | Takes only |
+|---|---|
+| `message`, `reaction`, `early` | what is for a live contact or group; a tick also from a member |
+| `message` in a group | not what somebody wrote after they left or were removed |
+| `unconfirmed` | who is in the group |
+| `profile` | live contacts and members of live groups. When somebody is neither any more, it goes (`contact_written`, `group_written`) |
+
+`People` has the same profiles in memory, and `Core::people_changed` takes out the same ones. An envelope that waits in `unread` may be
+written after its sender was deleted; so after a delete all of those are looked at again, and `Core::take_in` throws away what a deleted contact sent. What stays is a change
+to a shared group that waits: they may be its admin by then.
 
 **A group is the sum of its changes.** `group_chat.facts` has every change that counted, by whom and when, in the form in which it is
 sent. `Facts` goes through them by date, whatever order they came in, and knows at each moment who was admin: so all members end
@@ -234,7 +248,8 @@ A message that has failed is not in memory any more; only "try again" brings it 
 - After a restart, a message that a relay took is not sent again when the other device never confirmed it (MSG-022).
 - A message that was written before its writer knew of a new member does not reach that member, unless it is in the part of the
   conversation that the admin's app sends (GRP-043).
-- A direct chat cannot be archived: today's app has no place for it in the records.
+- A new member has to trust the admin for the earlier conversation (GRP-043, GRP-044). Who wrote a message did not sign the copy that
+  the admin sends, so a dishonest admin can change it or make one up, also in the name of the new member.
 
 ## Search
 
@@ -252,7 +267,7 @@ relay, so a field we do not know survives, and a deleted one stays as a deleted 
 |---|---|
 | `account` | whose file it is (SYN-048), this device's place in the catalog (SYN-047), the switch of REL-075 |
 | `contact` | CNT-001, CNT-006, CNT-074, SYN-001, SYN-016, DEL-020 to DEL-022, DEL-040 to DEL-043 |
-| `profile` | CNT-006, CNT-073, CNT-074, GRP-011 |
+| `profile` | CNT-006, CNT-073, CNT-074, GRP-011, DEL-020, DEL-022 |
 | `group_chat` | GRP-004, GRP-025, GRP-040 to GRP-049, GRP-061, GRP-084, DEL-060 to DEL-065, SYN-014, SYN-015 |
 | `chat` | DEL-008, DEL-009, NTF-002, SYN-001, SYN-002, LST-032, LST-043 |
 | `message` | MSG-002, MSG-004, MSG-031, MSG-060 to MSG-062, MSG-070, MSG-071, MSG-080, MSG-100, MSG-101, FIL-015, SRC-003 to SRC-005 |

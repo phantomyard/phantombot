@@ -4,7 +4,7 @@ use phantomyard_chat_core::records::{Contact, Entry};
 use phantomyard_chat_core::{Change, Command, Input, Role, State};
 use serde_json::{json, Value};
 
-use crate::contacts::attempts;
+use crate::contacts::{attempts, name, says};
 use crate::ticks::by_hand;
 use crate::world::{id, World};
 
@@ -751,6 +751,200 @@ fn del_005_020_a_write_that_is_repeated_does_not_bring_anything_back() {
     for table in ["message", "early", "reaction", "chat"] {
         let select = format!("SELECT * FROM {table}").leak();
         assert_eq!(world.sql(anna, select, &[]), [], "{table}");
+    }
+}
+
+/// Nothing of what `who` said about themselves is stored or known any more: when they
+/// are added and no relay answers, they have no name.
+fn has_no_name(world: &mut World, device: usize, who: &str, at: &str) {
+    assert!(world.tables_with(device, "Captain").is_empty(), "{at}");
+    for _ in 0..2 {
+        world.relay_goes_away(0);
+        let command = Command::AddContact {
+            address: id(who),
+            name: String::new(),
+            role: None,
+            muted: false,
+        };
+        world.command(device, command);
+        world.settle();
+        let now = name(world, device, who);
+        assert!(now.starts_with("npub1"), "{at}: {now}");
+        world.restart(device);
+        world.settle();
+    }
+}
+
+/// What a contact says about themselves crosses the delete, in every order the store can
+/// have, and the store may fail at it.
+#[test]
+fn del_020_022_a_name_that_crosses_the_delete_does_not_come_back() {
+    for (first, fails) in [(false, false), (true, false), (true, true)] {
+        for steps in 0..3 {
+            let mut world = World::new();
+            let anna = world.device("anna");
+            world.settle();
+            world.store_is_stuck(anna, true);
+            if first {
+                says(&mut world, "ben", "Captain", true);
+                world.settle();
+            }
+            if fails {
+                world.fail_store(anna);
+            }
+            world.command(anna, delete_contact("ben"));
+            for _ in 0..steps {
+                if world.is_storing(anna) {
+                    world.step_store(anna);
+                }
+            }
+            if !first {
+                says(&mut world, "ben", "Captain", true);
+                world.settle();
+            }
+            world.store_is_stuck(anna, false);
+            world.wait(600_000);
+            let at = format!("{first} {fails} {steps}");
+            assert!(!is_contact(&world, anna, "ben"), "{at}");
+            has_no_name(&mut world, anna, "ben", &at);
+        }
+    }
+}
+
+/// Kai is no contact of Anna, and has a name as long as there is a group with both.
+#[test]
+fn del_020_060_who_is_in_no_group_with_us_any_more_has_no_name_here() {
+    for (end, fails) in (0..4).flat_map(|end| [(end, false), (end, true)]) {
+        let mut world = World::new();
+        let [anna, ben] = ["anna", "ben"].map(|name| world.device(name));
+        world.settle();
+        world.knows(ben, "kai", None);
+        let groups = ["Harbour", "Pier"].map(|n| world.group(ben, n, &["anna", "kai"]));
+        world.wait(5_000);
+        says(&mut world, "kai", "Kai", false);
+        world.settle();
+        assert_eq!(name(&world, anna, "kai"), "Kai");
+        let tick: [&[&str]; 2] = [&["e", "missing"], &["receipt-type", "delivery"]];
+        world.deliver(by_hand("kai", "anna", "", &tick, world.now()));
+        // A new name, for which the store has no room until both groups are gone.
+        world.wait(2_000);
+        world.store_is_stuck(anna, fails);
+        says(&mut world, "kai", "Captain", false);
+        world.settle();
+        if fails {
+            world.fail_store(anna);
+            world.store_is_stuck(anna, false);
+        }
+        for (left, group) in [(1, &groups[0]), (0, &groups[1])] {
+            let group = group.clone();
+            let member = id("kai");
+            match end {
+                0 => world.command(ben, Command::RemoveMember { group, member }),
+                1 => world.command(ben, Command::DeleteGroup { group }),
+                2 => world.command(anna, Command::LeaveGroup { group }),
+                _ => {
+                    let leaves = json!({"type": "group_leave"});
+                    let now = world.now();
+                    world.deliver(crate::groups::control("kai", "anna", &group, leaves, now));
+                }
+            }
+            world.settle();
+            let there = world.sql(anna, "SELECT 1 FROM profile", &[]).len();
+            assert_eq!(there, left, "{end} {fails}");
+            let ticks = world.sql(anna, "SELECT 1 FROM early", &[]).len();
+            assert_eq!(ticks, left, "{end} {fails}");
+        }
+        world.wait(600_000);
+        has_no_name(&mut world, anna, "kai", &format!("{end} {fails}"));
+    }
+}
+
+/// Also what is kept for a message, or for a version, that is not here yet.
+#[test]
+fn del_020_what_waits_and_is_saved_again_after_the_delete_does_not_stay() {
+    let mut world = World::new();
+    let anna = world.device("anna");
+    world.settle();
+    let tick: [&[&str]; 2] = [&["e", "missing"], &["receipt-type", "delivery"]];
+    let events = [
+        by_hand("ben", "anna", "", &tick, world.now()),
+        by_hand("ben", "anna", r#"{"type":"later"}"#, &[], world.now()),
+    ];
+    world.store_is_stuck(anna, true);
+    for event in events {
+        world.deliver(event);
+    }
+    world.settle();
+    for _ in 0..2 {
+        world.step_store(anna);
+    }
+    world.settle();
+    for _ in 0..2 {
+        world.fail_store(anna);
+    }
+    world.store_is_stuck(anna, false);
+    world.command(anna, delete_contact("ben"));
+    world.wait(600_000);
+    assert_eq!(left(&mut world, anna), ["contact"]);
+}
+
+/// The store of Carl fails at what Ben writes, and does it when Carl has heard that Ben
+/// was removed.
+#[test]
+fn del_065_grp_013_a_repeated_write_brings_no_message_of_who_was_removed() {
+    let mut world = World::new();
+    let [anna, carl] = ["anna", "carl"].map(|name| world.device(name));
+    world.settle();
+    let group = world.group(anna, "Harbour", &["ben", "carl"]);
+    world.wait(5_000);
+    let now = world.now();
+    world.store_is_stuck(carl, true);
+    for (words, at) in [("before", now - 1_000), ("after", now + 1_000)] {
+        world.deliver(crate::groups::text("ben", "carl", &group, words, at));
+    }
+    world.settle();
+    for _ in 0..2 {
+        world.step_store(carl);
+    }
+    world.settle();
+    for _ in 0..2 {
+        world.fail_store(carl);
+    }
+    world.store_is_stuck(carl, false);
+    let gone = json!({"type": "group_remove_member", "targetPubkey": id("ben")});
+    world.deliver(crate::groups::control("anna", "carl", &group, gone, now));
+    world.wait(600_000);
+    assert_eq!(world.stored(carl, &group), ["before"]);
+}
+
+/// The same for what Anna wrote on her other device: it does not wait for Ben for ever.
+#[test]
+fn grp_009_a_repeated_write_does_not_wait_for_who_was_removed() {
+    let mut world = World::new();
+    let [anna, _, other] = ["anna", "carl", "anna"].map(|name| world.device(name));
+    world.settle();
+    let group = world.group(anna, "Harbour", &["ben", "carl"]);
+    world.wait(5_000);
+    world.store_is_stuck(other, true);
+    world.write(anna, &group, "Hello");
+    world.settle();
+    world.step_store(other);
+    world.settle();
+    // The ticks are there too.
+    while world.is_storing(other) {
+        world.fail_store(other);
+    }
+    assert!(world.stored(other, &group).is_empty());
+    let member = id("ben");
+    world.command(anna, Command::RemoveMember { group, member });
+    world.settle();
+    world.store_is_stuck(other, false);
+    world.wait(600_000);
+    for device in [anna, other] {
+        let state = world.sql(device, "SELECT state FROM message", &[]);
+        assert_eq!(state[0].integer(0), Ok(State::Delivered as i64));
+        let waits = "SELECT 1 FROM unconfirmed WHERE reader = ?1";
+        assert!(world.sql(device, waits, &[&id("ben")]).is_empty());
     }
 }
 

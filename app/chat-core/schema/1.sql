@@ -73,6 +73,31 @@ CREATE VIEW live (id) AS
 CREATE TRIGGER message_known BEFORE INSERT ON message
 WHEN NOT EXISTS (SELECT 1 FROM live WHERE id = new.chat) BEGIN SELECT RAISE(IGNORE); END;
 
+-- Who is in a live group, and everyone we know: those and the live contacts.
+CREATE VIEW member (chat, id) AS
+  SELECT group_chat.id, value FROM group_chat, json_each(entry, '$.data.members')
+  WHERE json_extract(entry, '$.deleted') IS NOT 1;
+CREATE VIEW known (id) AS SELECT id FROM live UNION ALL SELECT id FROM member;
+CREATE TRIGGER profile_known BEFORE INSERT ON profile
+WHEN NOT EXISTS (SELECT 1 FROM known WHERE id = new.id) BEGIN SELECT RAISE(IGNORE); END;
+-- Every change of a contact or a group is written as a whole new row.
+CREATE TRIGGER contact_written AFTER INSERT ON contact BEGIN
+  DELETE FROM profile WHERE id = new.id AND NOT EXISTS (SELECT 1 FROM known WHERE id = new.id);
+END;
+CREATE TRIGGER group_written AFTER INSERT ON group_chat BEGIN
+  DELETE FROM profile WHERE id NOT IN (SELECT id FROM known);
+  DELETE FROM early WHERE what = 'tick' AND sender NOT IN (SELECT id FROM known);
+END;
+
+-- What someone wrote after they left a group, or were removed.
+CREATE TRIGGER message_of_member BEFORE INSERT ON message
+WHEN EXISTS (SELECT 1 FROM group_chat, json_each(facts, '$.list') WHERE group_chat.id = new.chat
+    AND value ->> 'at' < new.written_at AND new.sender = CASE value ->> 'type'
+      WHEN 'group_leave' THEN value ->> 'by'
+      WHEN 'group_remove_member' THEN value ->> 'targetPubkey' END)
+  AND NOT EXISTS (SELECT 1 FROM member WHERE chat = new.chat AND id = new.sender)
+BEGIN SELECT RAISE(IGNORE); END;
+
 -- The members who have to confirm an own message in a group. When all have, the
 -- message is delivered and the rows go.
 CREATE TABLE unconfirmed (
@@ -82,6 +107,10 @@ CREATE TABLE unconfirmed (
   PRIMARY KEY (message, reader)
 ) STRICT, WITHOUT ROWID;
 CREATE INDEX unconfirmed_reader ON unconfirmed (reader);
+CREATE TRIGGER unconfirmed_member BEFORE INSERT ON unconfirmed
+WHEN NOT EXISTS (SELECT 1 FROM message JOIN member USING (chat)
+    WHERE message.id = new.message AND member.id = new.reader)
+BEGIN SELECT RAISE(IGNORE); END;
 
 -- Ticks, edits and deletes of a message that is not here yet. One row for each
 -- sender, because only the message itself will say whose tick or edit counts. A
@@ -115,7 +144,8 @@ CREATE TRIGGER reaction_known BEFORE INSERT ON reaction
 WHEN NOT EXISTS (SELECT 1 FROM live WHERE id = new.chat) BEGIN SELECT RAISE(IGNORE); END;
 -- A tick may be from a member of a group who is no contact.
 CREATE TRIGGER early_known BEFORE INSERT ON early
-WHEN new.what != 'tick' AND NOT EXISTS (SELECT 1 FROM live WHERE id = new.chat)
+WHEN NOT EXISTS (SELECT 1 FROM live WHERE id = new.chat)
+  AND NOT (new.what = 'tick' AND EXISTS (SELECT 1 FROM known WHERE id = new.chat))
 BEGIN SELECT RAISE(IGNORE); END;
 
 -- Kept for ever. Deleting a chat adds the chat and each of its messages.

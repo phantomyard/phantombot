@@ -229,6 +229,7 @@ impl Core {
             // It fails for something that is no key, and nobody can write with that.
             let _ = self.v2.warm(key);
         }
+        self.people.profiles.retain(|id, _| everyone.contains(id));
         self.relays.follow(keys, out);
         self.show_people();
     }
@@ -446,12 +447,11 @@ impl Core {
                 if here {
                     self.show_row(rows.last());
                 } else {
-                    self.people.profiles.remove(&id);
                     self.chat_gone(&id, false);
                 }
                 self.people_changed(out);
-                if is_new {
-                    // What they wrote before may be readable now.
+                if is_new || !here {
+                    // What they wrote before may be readable now, or nobody wants it.
                     self.read_waiting(None);
                 }
                 if after.added {
@@ -480,15 +480,12 @@ impl Known {
     }
 }
 
-/// Everything there is of a contact, except the record that they were deleted.
+/// Everything there is of a contact, except the record that they were deleted, and the
+/// profile: a trigger takes that, unless they are in a group with us.
 fn forget(id: &str, at: u64) -> Vec<Statement> {
     let mut batch = wipe(id, at, false);
     batch.push(Statement::new(
         "INSERT OR IGNORE INTO handled (event) SELECT id FROM unread WHERE control_by = ?1",
-        [id.into()],
-    ));
-    batch.push(Statement::new(
-        "DELETE FROM profile WHERE id = ?1",
         [id.into()],
     ));
     batch
