@@ -719,7 +719,8 @@ fn del_005_020_a_write_that_is_repeated_does_not_bring_anything_back() {
     world.settle();
     let group = world.group(anna, "Harbour", &["ben", "carl"]);
     let ahead = world.now() + 50_000;
-    let react = json!({"type": "react", "targetEventId": "missing", "emoji": "👍"});
+    let react = json!({"type": "reaction", "targetEventId": "missing", "emoji": "👍",
+        "removed": false});
     let in_group = crate::groups::text("carl", "anna", &group, "private", ahead);
     let direct = by_hand("ben", "anna", "private", &[], ahead);
     let edit = by_hand(
@@ -738,7 +739,8 @@ fn del_005_020_a_write_that_is_repeated_does_not_bring_anything_back() {
     for _ in 0..4 {
         world.step_store(anna);
     }
-    while world.is_storing(anna) {
+    world.settle();
+    for _ in 0..4 {
         world.fail_store(anna);
     }
     world.store_is_stuck(anna, false);
