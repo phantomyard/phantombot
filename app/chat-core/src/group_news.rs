@@ -140,9 +140,12 @@ impl Core {
         let mut packets = Vec::new();
         // What another own device changed is its own to tell: here it may be old, and would
         // get a new date.
-        let may_miss = by_other && room.admin() == me && room.face() != before.face();
+        // Who leaves may not know who became admin: then whoever was it has to tell them.
+        let was_admin = before.facts.until(fact.at).admin == me;
+        let may_tell = by_other && (was_admin || room.admin() == me);
+        let may_miss = may_tell && room.face() != before.face();
         if may_miss && room.is_live() && before.is_live() {
-            packets = self.pass_on(&mut room, rumor, fact.what, out);
+            packets = self.pass_on(&mut room, rumor, fact, out);
         }
         let (batch, went) = self.room_batch(&room, Some(&envelope), &packets);
         self.changing.insert(group);
@@ -162,7 +165,7 @@ impl Core {
         &mut self,
         room: &mut Room,
         rumor: &Rumor,
-        what: What,
+        fact: Fact,
         out: &mut Outside,
     ) -> Vec<Packet> {
         let told = |who: &PublicKey| {
@@ -172,7 +175,7 @@ impl Core {
         };
         let mut missed = self.others(room);
         missed.retain(|who| !told(who));
-        let what = match what {
+        let what = match fact.what {
             What::Leave => What::Remove {
                 target_pubkey: rumor.pubkey.clone(),
             },
@@ -191,8 +194,13 @@ impl Core {
         if missed.is_empty() || !is_so {
             return Vec::new();
         }
-        let now = self.next_time(out);
-        self.tell(room, what, &missed, now)
+        // Who is not admin any more can only tell it as of then.
+        let at = if room.admin() == self.me() {
+            self.next_time(out)
+        } else {
+            fact.at
+        };
+        self.tell(room, what, &missed, at)
     }
 
     /// Groups as another device of this account has them. All that belongs together

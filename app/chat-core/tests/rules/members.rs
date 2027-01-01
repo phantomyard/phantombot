@@ -587,6 +587,56 @@ fn grp_047_everyone_finds_the_same_new_admin() {
     }
 }
 
+/// The one who leaves does not know the new member, who is admin by now.
+#[test]
+fn grp_040_046_a_new_admin_hears_who_left_in_the_same_moment() {
+    let mut world = World::new();
+    let [anna, ben, carl] = members(&mut world);
+    let dora = world.device("dora");
+    world.settle();
+    let group = world.group(anna, "Harbour", &["ben", "carl"]);
+    world.relays[0].announces_nothing = true;
+    world.command(anna, add(&group, &["dora"]));
+    world.settle();
+    world.sleep(2_000);
+    world.command(ben, leave(&group));
+    world.settle();
+    world.sleep(2_000);
+    world.command(anna, admin(&group, "dora"));
+    world.settle();
+    world.relays[0].announces_nothing = false;
+    world.replay(0);
+    world.wait(60_000);
+    let expected = faced("Harbour", "dora", &["anna", "carl", "dora"]);
+    for device in [anna, carl, dora] {
+        assert_eq!(face(&world, device, &group), expected);
+    }
+    assert!(world.chat(ben, &group).is_none());
+}
+
+/// The new admin had invited someone with a list that was too old.
+#[test]
+fn grp_040_046_who_is_invited_hears_who_had_left_before() {
+    let mut world = World::new();
+    let [ben, dora] = ["ben", "dora"].map(|name| world.device(name));
+    world.settle();
+    let (group, now) = (own_id("anna"), world.now());
+    let to_ben = |from: &str, content: Value, at: u64| control(from, "ben", &group, content, at);
+    let whole = create("Harbour", &["anna", "ben", "carl"]);
+    world.deliver(to_ben("anna", whole, now));
+    let hands_over = handed("anna", "ben", &group, now + 4_000);
+    world.deliver(to_ben("anna", hands_over, now + 4_000));
+    world.wait(10_000);
+    world.command(ben, add(&group, &["dora"]));
+    world.settle();
+    world.deliver(to_ben("carl", json!({"type": "group_leave"}), now + 2_000));
+    world.settle();
+    for device in [ben, dora] {
+        let expected = faced("Harbour", "ben", &["anna", "ben", "dora"]);
+        assert_eq!(face(&world, device, &group), expected);
+    }
+}
+
 #[test]
 fn grp_047_this_app_does_not_let_the_admin_leave() {
     let mut world = World::new();

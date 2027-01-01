@@ -257,7 +257,7 @@ impl State {
 }
 
 impl Facts {
-    fn until(&self, at: u64) -> State {
+    pub(crate) fn until(&self, at: u64) -> State {
         let mut state = State::default();
         let facts = self.list.iter().take_while(|fact| fact.at <= at);
         facts.for_each(|fact| state.add(fact));
