@@ -673,6 +673,126 @@ fn grp_046_048_the_admin_tells_what_somebody_changed_who_is_gone() {
     }
 }
 
+/// Who was taken out, or left, and is added again gets the earlier conversation as any new member.
+#[test]
+fn grp_043_045_who_is_added_again_gets_the_conversation() {
+    for leaves in [false, true] {
+        for restarts in [false, true] {
+            let mut world = World::new();
+            let all = members(&mut world);
+            let dora = world.device("dora");
+            world.knows(all[0], "dora", None);
+            world.settle();
+            let group = world.group(all[0], "Harbour", &["ben", "carl"]);
+            for (n, words) in ["of anna", "of ben", "of carl", "hidden by ben"]
+                .iter()
+                .enumerate()
+            {
+                world.sleep(2_000);
+                world.write(all[if n == 3 { 2 } else { n }], &group, words);
+                world.settle();
+            }
+            let rows = world.sql(
+                all[1],
+                "SELECT id FROM message WHERE text = 'hidden by ben'",
+                &[],
+            );
+            let ids = vec![rows[0].text(0).unwrap().to_owned()];
+            world.command(
+                all[1],
+                Command::DeleteMessages {
+                    ids,
+                    for_everyone: false,
+                },
+            );
+            world.settle();
+            world.sleep(5_000);
+            if leaves {
+                world.command(all[1], leave(&group));
+            } else {
+                world.command(all[0], remove(&group, "ben"));
+            }
+            world.settle();
+            assert!(world.chat(all[1], &group).is_none());
+            if restarts {
+                world.restart(all[1]);
+                world.settle();
+            }
+            world.sleep(5_000);
+            world.command(all[0], add(&group, &["ben", "dora"]));
+            world.settle();
+            world.wait(60_000);
+            for device in [all[1], dora] {
+                let stored = world.stored(device, &group);
+                let mut expected = vec!["of anna", "of ben", "of carl"];
+                if device == dora {
+                    expected.push("hidden by ben");
+                }
+                assert_eq!(stored, expected, "{leaves} {restarts}");
+            }
+        }
+    }
+}
+
+/// The same in every order, once and twice, and also if it was no removal but a false end. Only
+/// what the admin sends on since the last invitation comes, and nothing that was deleted.
+#[test]
+fn grp_043_045_del_060_what_comes_to_who_is_added_again_in_every_order() {
+    let (group, now) = (own_id("anna"), World::new().now());
+    let all = ["anna", "ben", "carl"];
+    let ids: Vec<String> = ["one", "mine", "gone", "stale"]
+        .iter()
+        .map(|words| {
+            create_rumor(&keys("carl"), *words, Vec::new(), now)
+                .unwrap()
+                .id
+        })
+        .collect();
+    let to = |by: &str, what: Value, at: u64| control(by, "ben", &group, what, now + at);
+    let item = |n: usize, by, words| (&*ids[n], by, now + 2_000, words);
+    let again = [
+        item(0, "carl", "one"),
+        item(1, "ben", "mine"),
+        item(2, "carl", "gone"),
+    ];
+    for twice in [false, true] {
+        let mut events = vec![
+            to("anna", create("Harbour", &all), 1_000),
+            to("anna", history("ben", &[item(3, "carl", "stale")]), 3_000),
+            to("anna", removed("ben"), 4_000),
+            to("anna", create("Harbour", &all), 6_000),
+            to("anna", history("ben", &again), 6_500),
+        ];
+        if twice {
+            events.push(to("anna", removed("ben"), 8_000));
+            events.push(to("anna", create("Harbour", &all), 10_000));
+            events.push(to("anna", history("ben", &again), 10_500));
+        }
+        let deletes = json!({"type": "group_delete_message", "eventIds": [ids[2]]});
+        events.push(to("carl", deletes, 12_000));
+        for order in some_orders(&events) {
+            let mut world = World::new();
+            world.sleep(20_000);
+            let ben = hears(&mut world, "ben", &[]);
+            let mut was_out = false;
+            for event in &order {
+                let was_in = world.chat(ben, &group).is_some();
+                world.deliver(event.clone());
+                world.settle();
+                was_out |= was_in && world.chat(ben, &group).is_none();
+                world.restart(ben);
+                world.settle();
+            }
+            assert_eq!(face(&world, ben, &group), faced("Harbour", "anna", &all));
+            let mut stored = world.stored(ben, &group);
+            stored.sort();
+            // Who hears of the removal after the invitation was never out.
+            stored.retain(|words| was_out || words != "stale");
+            assert_eq!(stored, ["mine", "one"]);
+        }
+    }
+}
+
 /// Somebody was admin once. What they send now with a date from then takes the group from
 /// nobody, and no right from who is admin now.
 fn sends_an_old(

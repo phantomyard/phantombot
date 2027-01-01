@@ -128,7 +128,8 @@ up with the same group, and a change from someone who was not admin at that mome
   somebody who was not admin then, as far as we know, waits in `early` and is carried out when that changes.
 - When we leave, are removed, or the group is deleted, the changes go and only their date stays, in `facts.gone`. What is not later
   than that second is old. An invitation that is later brings the group back, whatever came first: what waits for the group is opened again when it goes, and
-  messages from after that second go into `outside`, where they count again with the invitation (DEL-061).
+  messages from after that second go into `outside`, where they count again with the invitation (DEL-061). The earlier conversation comes from the admin again, as for any new member: what counts
+  against the record of the chat is when it was sent on, and not when it was written (GRP-043).
 - **Who is admin is proven by signatures** (`proofs.rs`, GRP-046, GRP-047). The key in the group's id says who the first one was. Each hand-over and each leaving has an event, signed by who
   does it (kind 78, never sent by itself), and an invitation has those that made somebody admin. The form is in `../behaviour/sync-format.md`.
   - Each names the one before it, so a hand-over that comes before the one it follows waits, and no date can put another one in its place. Whoever knows one keeps to it (`proofs::is_taken`).
@@ -329,8 +330,7 @@ A message that has failed is not in memory any more; only "try again" brings it 
 - The admin sends on an older message as it was changed, without saying so: if the writer's own first copy still comes and the edit does not, the first text is there.
 - Someone who is removed and edits an older message of their own before they hear of it: who hears of the edit first keeps the new text, and
   who hears of the removal first keeps the old one. To undo the edit, the earlier text of every edited message would have to be kept.
-- Someone who was removed and added again: what was in the group before that stays gone for them (DEL-003, DEL-060), also if the admin sends it on as older messages. What they wrote
-  before the removal and no relay has yet is gone too.
+- Someone who was removed and added again: what they wrote before the removal and no relay has yet is gone.
 - A reaction that waits, to an older message that the admin sent on and that is out of sight: if the writer's own copy comes then, the reaction goes out after the next start only.
 - Someone who takes a reaction back or gives it again while they are not in the group: the earlier one does not come back.
 

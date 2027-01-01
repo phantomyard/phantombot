@@ -155,7 +155,13 @@ END;
 CREATE TRIGGER message_given BEFORE INSERT ON message WHEN new.given_by IS NOT NULL
   AND (EXISTS (SELECT 1 FROM message WHERE id = new.id)
     OR EXISTS (SELECT 1 FROM outside WHERE id = new.id AND chat != new.chat))
-BEGIN SELECT RAISE(IGNORE); END;
+BEGIN
+  -- We may turn out to have been out between the two times at which it was sent on.
+  UPDATE message SET given_at = new.given_at WHERE id = new.id AND chat = new.chat
+    AND given_by = new.given_by AND given_at < new.given_at AND EXISTS (SELECT 1 FROM reign
+      WHERE chat = new.chat AND who = new.given_by AND new.given_at >= since AND new.given_at < until);
+  SELECT RAISE(IGNORE);
+END;
 
 -- The members who have to confirm an own message in a group. When all have, the
 -- message is delivered and the rows go.

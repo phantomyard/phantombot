@@ -17,9 +17,8 @@ const MOST_TEXT: usize = 32 * 1024;
 /// as large, and takes no more than 65,535.
 const PART: usize = 34_000;
 
-/// Which are the last messages of the people who are in the group now, newest first, with
-/// their size.
-pub(crate) fn last(room: &Room) -> Statement {
+/// Which are the last messages of these people, newest first, with their size.
+pub(crate) fn last(room: &Room, members: &[String]) -> Statement {
     Statement::new(
         "SELECT id, length(CAST(text AS BLOB)) FROM message
          WHERE chat = ?1 AND sender IN (SELECT value FROM json_each(?2))
@@ -27,7 +26,7 @@ pub(crate) fn last(room: &Room) -> Statement {
          ORDER BY written_at DESC, id DESC LIMIT ?3",
         [
             (&*room.entry.id).into(),
-            (&*json!(room.members()).to_string()).into(),
+            (&*json!(members).to_string()).into(),
             (MOST as i64).into(),
         ],
     )
@@ -211,7 +210,9 @@ pub(crate) fn take_in(
             reactions: Vec::new(),
         };
         let position = message_position(seconds, None, &message.id);
-        batch.extend(message.save(position, message.written_at, &[], Some((by, sent_at))));
+        // It is from before we came, and may be from before we were out. What the admin sends
+        // on since then counts.
+        batch.extend(message.save(position, sent_at, &[], Some((by, sent_at))));
         ids.push(message.id);
     }
     // However many of these somebody sends.

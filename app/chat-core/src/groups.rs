@@ -244,7 +244,8 @@ impl Core {
         let Some(room) = self.as_admin(group) else {
             return;
         };
-        let batch = vec![history::last(&room)];
+        // Who comes back wrote some of it.
+        let batch = vec![history::last(&room, &[&room.members(), &*members].concat())];
         self.changing.insert(group.into());
         let after = crate::After::Adding(group.into(), members, how);
         self.submit(batch, after, out);

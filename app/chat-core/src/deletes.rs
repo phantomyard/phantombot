@@ -22,8 +22,8 @@ pub(crate) enum After {
 }
 
 /// Deletes a chat with everything in it up to `until`. The triggers of `deleted` take each
-/// message and what hangs on it. What is later stays out of sight: an invitation may still
-/// come for which it counts (DEL-061). `at` is what nothing older comes back from.
+/// message and what hangs on it. What was written, or sent on by an admin, later stays out of
+/// sight: an invitation may still come for which it counts (DEL-061). `at` is what nothing older comes back from.
 /// The first statement returns a row, unless this is `only_if_there` and it is not.
 pub(crate) fn wipe(chat: &str, at: u64, until: u64, only_if_there: bool) -> Vec<Statement> {
     let id = || Vec::from([chat.into()]);
@@ -51,7 +51,7 @@ pub(crate) fn wipe(chat: &str, at: u64, until: u64, only_if_there: bool) -> Vec<
             upto(),
         ),
         Statement::new(
-            "DELETE FROM outside WHERE chat = ?1 AND written_at / 1000 <= ?2",
+            "DELETE FROM outside WHERE chat = ?1 AND coalesce(given_at, written_at) / 1000 <= ?2",
             upto(),
         ),
         Statement::new(
@@ -60,13 +60,13 @@ pub(crate) fn wipe(chat: &str, at: u64, until: u64, only_if_there: bool) -> Vec<
                 columns!(),
                 ", unread) SELECT ",
                 columns!(),
-                ", unread FROM message WHERE chat = ?1 AND written_at / 1000 > ?2
+                ", unread FROM message WHERE chat = ?1 AND coalesce(given_at, written_at) / 1000 > ?2
                  ON CONFLICT DO NOTHING"
             ),
             upto(),
         ),
         Statement::new(
-            "DELETE FROM message WHERE chat = ?1 AND written_at / 1000 > ?2",
+            "DELETE FROM message WHERE chat = ?1 AND coalesce(given_at, written_at) / 1000 > ?2",
             upto(),
         ),
         Statement::new(
