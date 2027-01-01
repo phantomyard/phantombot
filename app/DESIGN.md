@@ -54,6 +54,8 @@ typography:
   name: { size: 14, line: 20, weight: 600 }
   menu: { size: 14, line: 18, weight: 500 }
   body-small: { size: 13, line: 19, weight: 400 }
+  second-line: { size: 13, line: 17, weight: 400 }
+  steps: { size: 13, line: 18, weight: 400 }
   time-list: { size: 12, line: 16, weight: 400 }
   time: { size: 11, line: 11, weight: 400 }
   label: { size: 11, line: 14, weight: 600 }
@@ -127,11 +129,13 @@ The system's own font, so nothing is downloaded. Two weights do nearly everythin
 | Name | Use |
 |---|---|
 | `title` | Top of a settings page or pane |
-| `field` | Search, settings rows. Also the text box on a phone, so an iPhone does not zoom in |
-| `message` | Messages, and the text box on a computer |
+| `field` | Search, settings rows and the text box. Never smaller there, or an iPhone zooms in |
+| `message` | Messages |
 | `name` | Name in the list and above the chat |
 | `menu` | Menus on a computer. On a phone they use `field` |
-| `body-small` | Second line, cards, tables, quotes, code, name above a group message |
+| `body-small` | Last line in the list, cards, tables, code, name above a group message |
+| `second-line` | Second line above a chat, and quotes: closer together, because they belong to the line next to them |
+| `steps` | The activity bubble |
 | `time-list`, `time` | Time in the list; time under a message |
 | `label` | Folders, heads of tables, labels in a card |
 
@@ -155,7 +159,7 @@ from an older version does that row scroll sideways.
 | Bar at the top | 56 high, `line` below it | same |
 | Row in the list | 56 high, 8 from the edges, picture 28 | same |
 | Messages | 40 from the edges of the chat | 20 |
-| Text box | 54 high, 20 from the bottom | 46 high, 8 from the bottom |
+| Text box | 54 high, 20 from the bottom, 40 from the edges of the chat | 46 high, 8 from the bottom, 12 from the edges |
 | Send button | 54 round, 8 beside the text box | 46 round |
 | New chat button | 54 round, 20 from the corner | 54 round, 14 from the corner |
 | Row in a menu | 32 high, icon 20 | 48 high, icon 24 |
@@ -185,28 +189,35 @@ Parts that are not in the picture are our own choice, made from the same values.
 | Size | 56 wide, 72 high, 12 above the icon | equal parts, 44 high, 2 above the icon |
 | Icon | 26, name 5 below it | 22, name 2 below it |
 
-- Unread number: the same as in a row of the list, over the top right corner of the icon: it starts 15 from the icon's
-  left and 5 above it. Grey when every chat in it is muted (LST-003).
+- **Unread number** (see below), over the top right corner of the icon: it starts 15 from the icon's
+  left and 5 above it, and grows to the right. In the rail it never comes closer than 2 to the edge; a wider one moves to the left. Grey when every chat in it is muted (LST-003).
 - Icons: Chats `message-circle`, Groups `users`, Tasks `hash`, Archived `archive`.
 - An own folder stands between Tasks and Archived. It shows its emoji at the size of the icon, or the Lucide icon that
   stands for its old one; if there is none, `folder` (LST-010). In a row above the list it is 72 wide. The rail scrolls if it does not fit.
 - The menu button is at the top of the rail, 56 high, icon 24. With folders in a row it is left of search, 40 round.
 
-**Row in the list.** Picture, name, last line, time at the right, and under it the unread
-number: 18 high, `accent`, white 11/600. A muted chat has the same number in `control`, letters in `background`.
+**Unread number.** The same everywhere: in a row, on a folder, in the narrow list and on the "down" button. 18 high and at least 18 wide,
+`round`, 5 at the sides, so one figure is a circle and more figures make it wider. `accent`, with the number in the middle in `label`, `on-accent`.
+Above 99 it says "99+"; the full number is in its name for a screen reader. Muted: `control`, number in `background`.
+
+**Search.** 44 high, `raised`, no edge, corners `field`, 8 from the edges of the list. `search` 22 in `control`, 16 from the left, then 12, then the
+text in `field`. Empty: "Search" in `muted`. With text in it: `x` 20 in `control` at the right, in a place of 40.
+
+**Row in the list.** Picture, name, last line, time at the right, and under it the unread number.
 The open chat is `own` with a 1 wide edge in `own-line`. The edge may be faint: the name above the
 chat also says which chat is open. Its name, last line, time and ticks do meet LOK-011.
 
 - Inside: 12 at the sides, 10 between picture and text. The name is `name`, the last line `body-small` in `muted`, the time
   `time-list` in `muted`. Name and last line take one line and end in "…". Ticks are 15 and stand before the time.
 - The last line shows one thing, the first that is true: working, draft, last message.
-- **Working:** three dots and "working", or "typing" for a person, in `accent-text`, `body-small`. In a group the name comes first: "Nova is working" (LST-030).
+- **Working:** three dots and "working", or "typing" for a person, or "recording" for a voice note (REL-080), in `accent-text`, `body-small`. In a group the name comes first: "Nova is working" (LST-030).
 - **Draft:** "Draft:" in `text`, 600, then the text in `muted` (LST-032).
 - **Muted:** `bell-off`, 14, in `control`, 4 after the name. The name gets shorter, not the sign. The picture above does not show it yet.
 - **Pinned:** `pin`, 16, in `control`, under the time. With an unread number both stand there, the pin at the left, 4 apart.
 - **Marked as unread:** the unread number without a figure, a dot of 18. In `control` if the chat is muted.
 - List pulled in to pictures only: 72 wide, rows 56, picture 28 in the middle, the unread number over its top right corner.
-  Working is a dot of 8 in `accent-text` at the bottom right of the picture; it may blink.
+  At the bottom right of the picture is the place for one dot of 8 in `accent-text` (LST-051). Working: filled, and it may blink. An update is waiting: an open
+  ring, 2 wide, that stands still, so the two also differ with animations off. Both true: working. The number is above, the dot below, so they never touch.
 
 **Bar above a chat.** From left to right, all in the middle of the 56:
 
@@ -215,16 +226,32 @@ chat also says which chat is open. Its name, last line, time and ticks do meet L
 | Sides, and space between parts | 16, 12 | 8, 8 |
 | Back arrow | none | 40 round, icon 24 |
 | Picture | 32 | 32 |
-| Name, with a second line below it | `name`, `body-small` 17 high | same |
+| Name, with a second line below it | `name`, `second-line` | same |
 | Menu | 40 round, icon 24 | same |
 
 - With one chat in the list there is no picture, and the name moves to its place (LOK-020).
-- The second line shows the first that is true: working (as in the list), "online" in `accent-text`, the number of members in `muted`.
+- The second line shows the first that is true. In a direct chat: working or recording (as in the list), "online" in `accent-text`, "last seen" with its time in `muted`
+  (REL-071). In a group: who is working or recording, then the number of members in `muted`.
   With nothing to say the line goes, and the name stands in the middle.
 - Name and second line take one line and end in "…". Pressing picture or name opens the pane.
 
 **"Down" button.** 44 round, `raised`, a 1 wide edge in `line`, `chevron-down` 24 in `control`. 12 above the text box, in line with
 the right side of the send button. New messages: the unread number over the middle of its top edge.
+
+**Text box.** `raised`, no edge, corners `bubble`. From left to right: `smile` 24, the text, `paperclip` 22, both icons in `control`; 14 at the sides, 12 between.
+What you press around an icon is 40, 44 on touch. The text is `field` in `text`; empty it says "Message" in `muted`.
+
+- It grows with the text, up to 8 lines, and then scrolls inside. The icons and the round button stay at the bottom.
+- Answering or changing a message: on top, inside the box, 8 from its edges, the same block as in "Reply and quote" in `fill`, one line, with `reply` or
+  `pencil` 20 in `accent-text` before it and `x` 20 in `control` at the right (CMP-022). Chosen files wait in the same place (FIL-001).
+- **Round button beside it:** `accent`, icon 24 in `on-accent`. Empty box: `mic`. Text or a file in it, or recording: `send`. Changing a message: `check`.
+- **Recording:** in the box a dot of 8 in `danger`, the running time in `field`, and `trash-2` 22 in `control` at the right to throw it away. Around the round button
+  a ring in `own-line` of 2 to 8 wide moves with your voice; with less movement it stays at 2.
+
+**New chat button.** Round, `accent`, `plus` 26 in `on-accent`, no shadow.
+
+**Menu.** `raised`, a 1 wide edge in `line`, corners `field`, at least 190 wide. In a row: 16 at the sides, the icon, 16, the word in `menu` and `text`, icon too.
+A row that deletes is `danger`, icon and word, and comes last.
 
 **Messages.** Your own: `own`, corners 16, 4 above and below, 8 at the sides, at the right.
 Others: no bubble, at the left. In a group: picture 36 at the bottom of a series, name above
@@ -243,7 +270,7 @@ Ticks only on your own, in `muted`: waiting is a clock, one tick is sent, two is
   The eight usual ones and "More" (`plus`) (CMP-047). Computer: places of 32, emoji 20, one line. Touch: places of 44, emoji 24, on two lines
   if the screen is under 420 wide. Yours has `own` behind it.
 
-**Reply and quote.** A bar of 3 in `accent-text` at the left, `own-quote` or `fill` behind it, 13/17.
+**Reply and quote.** A bar of 3 in `accent-text` at the left, `own-quote` or `fill` behind it, in `second-line`.
 
 **Card.** A 1 wide edge in `line-strong`, corners 12. Head in `fill` with title and subtitle, then parts 8 apart
 with 12 at the sides. Main button `accent`; second button only an edge in `line-strong`. Fields are `fill` with a 1 wide edge in `control`. Buttons and fields 36 high, 44 on touch.
@@ -252,7 +279,7 @@ Under 360 wide, figures and buttons go below each other and a table becomes a li
 **Code.** `fill`, corners 4, head with the language, wrap and copy. Words in code use `text`, `muted`,
 `accent-text` and `good` only.
 
-**Activity bubble.** At the left, `hover` with an edge in `own-line`, corners 12, 13/18, in `muted`; the newest step or decision in `text`.
+**Activity bubble.** At the left, `hover` with an edge in `own-line`, corners 12, `steps`, in `muted`; the newest step or decision in `text`.
 
 **Buttons.** Main: `accent`, white, 600. Second: only an edge in `line-strong`. Danger: letters in `danger` with the edge of a second button, never filled.
 One main button per window or card.
@@ -268,7 +295,8 @@ One main button per window or card.
 **Wiping in progress (DEL-104).** The whole screen in `background`, above every other window, with nothing to press. In the middle, at most 312 wide:
 the `title` ("Removing your data from this device"), 8 below it one sentence in `field`, `muted` ("This takes a moment. Do not close the app."),
 24 below that a bar of 8 high, `round`, empty inside with a 1 wide edge in `control`, filled from the left in `accent-text` by the share that is done. No spinner.
-If it goes wrong, the bar makes way for what "Went wrong" says under "States".
+If a part goes wrong, the rest goes on (DEL-103): the bar stays, and 12 below it comes one sentence in `body-small`, `danger` ("Some data could not be removed."). No "Try again"
+here: the app restarts by itself whatever happens (DEL-100).
 
 **Settings.** The page stands in the place of the list; on a phone it takes the screen.
 
@@ -294,6 +322,9 @@ If it goes wrong, the bar makes way for what "Went wrong" says under "States".
 **Icons.** Lucide (ISC licence), lines of 2, rounded ends, 24 (20 in computer menus). One set, no mixing.
 The source and licence of every asset are recorded next to it.
 
+**Not here yet.** The pane, search results, photos, files and voice notes in a chat, the emoji picker, adding a contact, signing in and adding a device. Whoever builds one of these
+first adds its values here, in the same PR, made from the parts above, and shows a picture. Until then nobody guesses.
+
 ## States every screen needs
 
 | State | Looks like |
@@ -304,12 +335,12 @@ The source and licence of every asset are recorded next to it.
 | Loading | what we have, at once. Under 300 ms nothing; then grey lines in `fill`, no spinner over the screen |
 | Empty | an icon of 48 in `control`, one title, one sentence on what to do |
 | No connection, syncing | a small pill in `raised` with an edge, at the top of the list. It never covers a message |
-| Went wrong | one sentence in `danger` where it happened, with "Try again" |
+| Went wrong | one sentence in `danger` where it happened, with "Try again". Only the wiping screen has no button |
 
 ## Motion
 
 `quick` for colours, `normal` for menus and windows, `page` for changing screens on a phone. Nothing bounces,
-and nothing moves by itself except the three dots of "working" and its dot in the narrow list. With "less movement", here or in the system, all of it is off.
+and nothing moves by itself except the three dots of "working", its dot in the narrow list, and the ring while you record. With "less movement", here or in the system, all of it is off.
 
 ## Do and do not
 
