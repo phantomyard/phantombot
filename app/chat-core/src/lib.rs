@@ -335,8 +335,9 @@ struct Write {
     /// What it is about. There is one write at a time with a name, and of two that
     /// wait the later one stays, because it has all that the earlier one had:
     /// - an envelope: `in_hand` lets no second one come this far;
-    /// - `<id> <reader>` and `<id> failed`: the same statements every time, or, of older
-    ///   messages that are too large, what a later look found;
+    /// - `<id> <reader>` and `<id> failed`: the same statements every time;
+    /// - `older <chat> <reader>`: a second one comes only if they were added again, or a
+    ///   read crossed the first. What the first was about is gone then, or is found again;
     /// - `read <chat>`: made from all that is unread in the store, and an earlier
     ///   write that is not done left its messages unread there;
     /// - `unread` and `unread <chat>`: a second one while one is not done begins at the start;

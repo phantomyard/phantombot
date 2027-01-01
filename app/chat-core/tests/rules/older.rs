@@ -28,7 +28,10 @@ fn rumor(event: &Event) -> String {
 /// Anna's device with so many groups. Carl has written "before", at 4 seconds "hidden" and
 /// then "after" in each, with its number.
 fn harbour(groups: usize) -> Harbour {
-    let mut world = World::new();
+    harbour_in(World::new(), groups)
+}
+
+fn harbour_in(mut world: World, groups: usize) -> Harbour {
     let anna = world.device("anna");
     world.settle();
     let group = |n: usize| match n {
@@ -960,6 +963,148 @@ fn grp_043_rel_028_what_no_relay_takes_costs_little_in_the_background() {
     it.world.give(it.anna, Input::Visible(true));
     it.world.wait(1_000);
     assert_eq!(it.got("dora"), ["after 0", "before 0", "hidden 0"]);
+    assert_eq!(it.rows(), [""; 0]);
+}
+
+impl Harbour {
+    /// Carl writes every three seconds. The most seconds without a break that the app was
+    /// connected in this time.
+    fn longest_connection(&mut self, seconds: u64) -> u64 {
+        let (mut now, mut longest) = (0, 0);
+        for second in 0..seconds {
+            if second % 3 == 0 {
+                let (group, at) = (self.groups[0].clone(), self.world.now());
+                self.hears(text("carl", "anna", &group, &second.to_string(), at));
+            }
+            self.world.wait(1_000);
+            let relays = 0..self.world.relays.len();
+            let is_open = relays
+                .into_iter()
+                .any(|n| self.world.is_connected(self.anna, n));
+            now = if is_open { now + 1 } else { 0 };
+            longest = longest.max(now);
+        }
+        longest
+    }
+
+    /// No relay takes what is for Dora, for a day, and the last attempt was just now.
+    fn is_refused_for_a_day(&mut self) {
+        for relay in &mut self.world.relays {
+            relay.refuses_for = Some("dora".into());
+        }
+        self.adds(0, &["dora"]);
+        self.world.wait(26 * 3_600_000);
+        let line = self.world.log.len();
+        while self.sent_since(line, "dora").is_empty() {
+            self.world.wait(1_000);
+        }
+    }
+}
+
+#[test]
+fn grp_043_rel_028_older_messages_that_nobody_takes_keep_no_connection_open() {
+    let mut it = harbour(1);
+    it.is_refused_for_a_day();
+    let line = it.world.log.len();
+    it.world.give(it.anna, Input::Visible(false));
+    let longest = it.longest_connection(300);
+    assert!((58..=61).contains(&longest), "{longest}");
+    assert!(it.sent_since(line, "dora").is_empty());
+}
+
+/// One relay never says that it has given everything, so the look ends at its limit.
+#[test]
+fn grp_043_rel_028_nor_in_a_look_that_is_not_finished() {
+    let mut it = harbour_in(World::with_relays(2), 1);
+    it.is_refused_for_a_day();
+    let line = it.world.log.len();
+    it.world.give(it.anna, Input::Visible(false));
+    it.world.wait(61_000);
+    assert!(!it.world.is_connected(it.anna, 0));
+    let any = it.world.relays[0].events[0].clone();
+    it.world.publish(1, any);
+    it.world.relays[1].never_ends = true;
+    let longest = it.longest_connection(300);
+    assert!((15..=21).contains(&longest), "{longest}");
+    assert!(it.sent_since(line, "dora").is_empty());
+}
+
+/// What is new for a new member does: it connects, and stays a little longer.
+#[test]
+fn grp_043_rel_028_what_is_new_for_a_new_member_goes_in_the_background() {
+    let mut it = harbour(1);
+    it.refuses();
+    it.adds(0, &["dora"]);
+    it.hides(0);
+    it.connects();
+    assert_eq!(it.got("dora"), ["after 0", "before 0"]);
+    it.world.give(it.anna, Input::Visible(false));
+    it.world.wait(55_000);
+    it.shows(0);
+    assert_eq!(it.got("dora"), ["after 0", "before 0", "hidden 0"]);
+    it.world.wait(10_000);
+    assert!(it.world.is_connected(it.anna, 0));
+    it.world.wait(11_000);
+    assert!(!it.world.is_connected(it.anna, 0));
+    it.adds(0, &["emil"]);
+    it.world.wait(1_000);
+    assert_eq!(it.got("emil"), ["after 0", "before 0", "hidden 0"]);
+}
+
+/// The store cannot note that they are done. Until it can, others who write bring no new
+/// attempt and hold no connection.
+#[test]
+fn grp_043_rel_028_msg_020_what_is_done_is_not_done_again_before_it_is_noted() {
+    for too_large in [false, true] {
+        let mut it = harbour(1);
+        if too_large {
+            it.only_new_ones();
+            it.too_large(8_000);
+        }
+        it.count(
+            "CREATE TRIGGER broken BEFORE DELETE ON older
+             BEGIN SELECT RAISE(ABORT, 'the disk is full'); END",
+        );
+        it.world.ran.clear();
+        let line = it.world.log.len();
+        it.adds(0, &["dora"]);
+        it.world.give(it.anna, Input::Visible(false));
+        let longest = it.longest_connection(300);
+        assert!((58..=61).contains(&longest), "{longest}");
+        assert_eq!(it.reads(), 1);
+        let once = if too_large { 0 } else { 3 };
+        assert_eq!(it.sent_since(line, "dora").len(), once);
+        assert!(!it.rows().is_empty());
+        it.count("DROP TRIGGER broken");
+        it.world.wait(LONG);
+        assert_eq!(it.rows(), [""; 0]);
+        assert_eq!(it.sent_since(line, "dora").len(), once);
+    }
+}
+
+/// A message of Carl is being written when the relay says yes. The store finds the older ones
+/// there still, and they are done all the same.
+#[test]
+fn grp_043_msg_020_what_is_being_noted_as_done_is_not_read_again() {
+    let mut it = harbour(1);
+    it.world.relays[0].slow_yes_ms = 2_000;
+    it.world.ran.clear();
+    it.adds(0, &["dora"]);
+    assert_eq!((it.got("dora").len(), it.rows().len()), (3, 3));
+    it.world.store_is_stuck(it.anna, true);
+    it.hears(it.carls(0, "new", 11_000));
+    let writes = |it: &Harbour| {
+        let mut all = it.world.to_store(it.anna).iter();
+        all.any(|statement| statement.sql.starts_with("INSERT INTO message"))
+    };
+    while !writes(&it) {
+        it.world.step_store(it.anna);
+        it.world.settle();
+    }
+    it.world.wait(2_000);
+    it.world.store_is_stuck(it.anna, false);
+    it.world.wait(LONG);
+    assert_eq!(it.reads(), 1);
     assert_eq!(it.rows(), [""; 0]);
 }
 

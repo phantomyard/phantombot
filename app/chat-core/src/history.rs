@@ -44,6 +44,11 @@ pub(crate) fn newest(rows: &[Row]) -> Vec<String> {
     ids.collect()
 }
 
+/// The name of the write that notes what is done for a new member.
+fn done(chat: &str, reader: &str) -> String {
+    format!("older {chat} {reader}")
+}
+
 /// Who has to get something now: the chat, the person, and the date for it.
 pub(crate) fn waiting() -> Statement {
     Statement::new(
@@ -95,13 +100,14 @@ impl Core {
     /// Takes over what [`waiting`] found.
     pub(crate) fn older_waits(&mut self, rows: &[Row]) {
         let packets = rows.iter().filter_map(|row| {
-            let to = key(row.text(1).ok()?)?;
-            Some(self.older(
-                row.text(0).ok()?,
-                to,
-                Vec::new(),
-                row.integer(2).ok()? as u64,
-            ))
+            let (chat, reader) = (row.text(0).ok()?, row.text(1).ok()?);
+            // Some of these are done. That write looks again when the store has it.
+            let name = done(chat, reader);
+            if self.writing.contains_key(&name) || self.failed.contains_key(&name) {
+                return None;
+            }
+            let at = row.integer(2).ok()? as u64;
+            Some(self.older(chat, key(reader)?, Vec::new(), at))
         });
         self.relays.add(packets.collect(), self.now);
     }
@@ -146,7 +152,8 @@ impl Core {
     /// Nobody has to send the messages in this packet any more.
     pub(crate) fn older_done(&mut self, packet: &Packet, out: &mut Outside) {
         let batch = [packet.remove()].into_iter().chain(views(&[], ""));
-        let name = format!("{} {}", packet.event.id, packet.reader);
+        let chat = tag(&packet.event, "group").unwrap_or_default();
+        let name = done(chat, &packet.reader.to_hex());
         self.keep(Write::new(name, batch.collect()), out);
     }
 }

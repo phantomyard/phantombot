@@ -577,17 +577,18 @@ impl Relays {
     }
 
     pub(crate) fn add(&mut self, packets: Vec<Packet>, now: u64) {
-        if packets.iter().any(Packet::is_from_person) {
-            self.open_to_send(now);
-        }
         for packet in packets {
             let same = |p: &Packet| {
                 let group = |p: &Packet| tag(&p.event, "group").map(str::to_owned);
                 p.is_older() && p.reader == packet.reader && group(p) == group(&packet)
             };
-            // One for each new member: it takes all there is for them.
+            // One for each new member: it takes all there is for them. This comes with every
+            // write, so it must change nothing, not even the connection.
             if packet.is_older() && self.packets.values().any(same) {
                 continue;
+            }
+            if packet.is_from_person() {
+                self.open_to_send(now);
             }
             self.numbers += 1;
             let next_at = packet.next_at.max(now);

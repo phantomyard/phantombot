@@ -44,6 +44,8 @@ pub struct Relay {
     pub refuses: bool,
     /// Says no to envelopes for this account only.
     pub refuses_for: Option<String>,
+    /// Gives what it has and never says that this was all.
+    pub never_ends: bool,
     /// Stays connected, and does nothing with an event, not even answer.
     pub silent: bool,
     /// Delivers everything twice.
@@ -152,7 +154,9 @@ impl Relay {
                     out.push((from, serde_json::from_str(&text).unwrap()));
                     self.fetched += 1;
                 }
-                out.push((from, json!(["EOSE", id])));
+                if !self.never_ends {
+                    out.push((from, json!(["EOSE", id])));
+                }
                 connection.asked.extend(only.asked);
             }
             "CLOSE" => {
