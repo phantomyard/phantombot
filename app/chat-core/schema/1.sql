@@ -197,7 +197,7 @@ CREATE TRIGGER message_edited AFTER INSERT ON message BEGIN
   DELETE FROM early WHERE message = new.id AND what = 'edit' AND new.given_by IS NULL;
 END;
 
-CREATE INDEX early_delete ON early (chat) WHERE what = 'delete';
+CREATE INDEX early_chat ON early (chat);
 CREATE VIEW deleted_by_admin (message, chat, at) AS
   SELECT message, early.chat, rank FROM early JOIN reign ON reign.chat = early.chat
     AND who = sender AND rank >= since AND rank < until WHERE what = 'delete';
@@ -214,6 +214,7 @@ CREATE TABLE reaction (
   PRIMARY KEY (message, chat, sender, emoji)
 ) STRICT, WITHOUT ROWID;
 
+CREATE INDEX reaction_chat ON reaction (chat);
 CREATE TRIGGER reaction_known BEFORE INSERT ON reaction
 WHEN NOT EXISTS (SELECT 1 FROM live WHERE id = new.chat) BEGIN SELECT RAISE(IGNORE); END;
 -- A tick may be from a member of a group who is no contact.
@@ -231,11 +232,6 @@ CREATE TABLE deleted (
   PRIMARY KEY (what, id, chat)
 ) STRICT, WITHOUT ROWID;
 -- Whoever deletes does not have to think of these.
-CREATE TRIGGER deleted_chat AFTER INSERT ON deleted WHEN new.what = 'chat' BEGIN
-  DELETE FROM early WHERE chat = new.id;
-  DELETE FROM reaction WHERE chat = new.id;
-  DELETE FROM outside WHERE chat = new.id;
-END;
 CREATE TRIGGER deleted_message AFTER INSERT ON deleted WHEN new.what = 'message' BEGIN
   DELETE FROM message WHERE id = new.id;
   DELETE FROM early WHERE message = new.id AND (what = 'tick' OR chat = new.chat);

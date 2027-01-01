@@ -413,7 +413,7 @@ impl Core {
             ));
             batch.extend(sort_out(id));
         } else {
-            batch.extend(wipe(id, room.facts.gone, false));
+            batch.extend(wipe(id, room.facts.gone, room.facts.gone, false));
         }
         if !went.is_empty() {
             batch.extend(without(id, &json!(went).to_string()));
@@ -511,6 +511,8 @@ macro_rules! columns {
          given_by, given_at"
     };
 }
+
+pub(crate) use columns;
 
 /// Deletes what somebody deleted who was admin then, takes out what was written by
 /// somebody who was not in the group then, or sent on by somebody who was not admin, and

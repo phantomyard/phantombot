@@ -172,15 +172,11 @@ fn msg_020_del_065_what_is_out_of_sight_is_not_sent_until_it_counts() {
             it.refuses(false);
             it.world.relays[0].refuses_for = None;
             it.world.wait(LONG);
-            // Who hears first that she was removed has no group any more (DEL-060).
-            let is_lost = order[0].id == first[1].id;
-            assert_eq!(was_hidden, !is_lost && order[2].id == first[2].id);
-            if is_lost {
-                assert_eq!(it.readers(&message), before);
-            } else {
-                assert_eq!(it.readers(&message), ALL);
-                assert_eq!(it.state(&message), State::Sent as i64);
-            }
+            // Who hears first that she was removed has no group until she is invited.
+            let group_went = order[0].id == first[1].id;
+            assert_eq!(was_hidden, group_went || order[2].id == first[2].id);
+            assert_eq!(it.readers(&message), ALL);
+            assert_eq!(it.state(&message), State::Sent as i64);
             assert_eq!(it.count("SELECT 1 FROM outgoing"), 0);
         }
     }

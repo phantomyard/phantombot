@@ -248,6 +248,36 @@ fn grp_041_del_062_a_forged_group_is_not_made() {
     );
 }
 
+/// Gus is removed and invited again around a hand-over, and hears of it in any order. So his
+/// group may go while the later invitation waits, because its sender was not admin for him.
+#[test]
+fn grp_045_del_061_an_invitation_that_waits_survives_the_end_of_the_group() {
+    let (group, now) = (own_id("anna"), World::new().now());
+    let to = |by: &str, what: Value, at: u64| control(by, "gus", &group, what, now + at);
+    let hands_over = handed("anna", "ben", &group, now + 2_000);
+    let whole = create("Harbour", &["anna", "ben", "gus"]);
+    let mut again = whole.clone();
+    again["adminProofs"] = json!([hands_over["proof"]]);
+    for (by, at) in [("anna", 1_500), ("ben", 2_500)] {
+        let events = [
+            to("anna", whole.clone(), 0),
+            text("ben", "gus", &group, "first", now + 1_000),
+            to("anna", hands_over.clone(), 2_000),
+            to(by, removed("gus"), at),
+            to("ben", again.clone(), 4_000),
+            text("anna", "gus", &group, "again", now + 5_000),
+        ];
+        for order in orders(&events) {
+            let mut world = World::new();
+            world.sleep(10_000);
+            let gus = hears_between_restarts(&mut world, "gus", &order);
+            let expected = faced("Harbour", "ben", &["anna", "ben", "gus"]);
+            assert_eq!(face(&world, gus, &group), expected);
+            assert!(world.stored(gus, &group).contains(&"again".into()));
+        }
+    }
+}
+
 #[test]
 fn grp_042_048_a_new_member_gets_the_same_group_whatever_comes_first() {
     let group = own_id("anna");

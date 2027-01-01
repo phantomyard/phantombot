@@ -10,6 +10,7 @@ use crate::deletes::wipe;
 use crate::groups::usable_name;
 use crate::messages::row;
 use crate::records::{Contact, Entry};
+use crate::room::ALWAYS;
 use crate::store::{Answer, Row, Statement, StoreError, Value};
 use crate::{Change, Command, Core, Held, Outside, Write};
 
@@ -483,7 +484,7 @@ impl Known {
 /// Everything there is of a contact, except the record that they were deleted, and the
 /// profile: a trigger takes that, unless they are in a group with us.
 fn forget(id: &str, at: u64) -> Vec<Statement> {
-    let mut batch = wipe(id, at, false);
+    let mut batch = wipe(id, at, ALWAYS, false);
     batch.push(Statement::new(
         "INSERT OR IGNORE INTO handled (event) SELECT id FROM unread WHERE control_by = ?1",
         [id.into()],

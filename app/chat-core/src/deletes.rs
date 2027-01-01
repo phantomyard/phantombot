@@ -3,9 +3,11 @@
 use phantomyard_chat_protocol::envelope::{parse_envelope, Envelope, MAX_DELETE_IDS};
 use serde_json::json;
 
+use crate::groups::columns;
 use crate::messages::{tag, views_in};
 use crate::receiving::{chat_of, handled};
 use crate::relays::Packet;
+use crate::room::ALWAYS;
 use crate::store::{Answer, Row, Statement};
 use crate::{requests, Change, Core, Outside, Then, Write};
 
@@ -19,13 +21,14 @@ pub(crate) enum After {
     Chat(String),
 }
 
-/// Deletes a chat with everything in it. The triggers of `deleted` take each message
-/// and what hangs on it.
+/// Deletes a chat with everything in it up to `until`. The triggers of `deleted` take each
+/// message and what hangs on it. What is later stays out of sight: an invitation may still
+/// come for which it counts (DEL-061). `at` is what nothing older comes back from.
 /// The first statement returns a row, unless this is `only_if_there` and it is not.
-pub(crate) fn wipe(chat: &str, at: u64, only_if_there: bool) -> Vec<Statement> {
+pub(crate) fn wipe(chat: &str, at: u64, until: u64, only_if_there: bool) -> Vec<Statement> {
     let id = || Vec::from([chat.into()]);
+    let upto = || Vec::from([chat.into(), ((until / 1000) as i64).into()]);
     vec![
-        // Written anew, so that its trigger runs again too.
         Statement::new(
             "INSERT OR REPLACE INTO deleted (what, id, at) SELECT 'chat', ?1, max(?2, coalesce(
                  (SELECT at FROM deleted WHERE what = 'chat' AND id = ?1), 0))
@@ -38,15 +41,44 @@ pub(crate) fn wipe(chat: &str, at: u64, only_if_there: bool) -> Vec<Statement> {
             ],
         ),
         Statement::new(
+            "DELETE FROM early WHERE chat = ?1 AND (what = 'tick' OR rank / 1000 <= ?2)",
+            upto(),
+        ),
+        Statement::new(
+            "DELETE FROM reaction WHERE chat = ?1 AND at / 1000 <= ?2",
+            upto(),
+        ),
+        Statement::new(
+            "DELETE FROM outside WHERE chat = ?1 AND written_at / 1000 <= ?2",
+            upto(),
+        ),
+        Statement::new(
+            concat!(
+                "INSERT INTO outside (",
+                columns!(),
+                ", unread) SELECT ",
+                columns!(),
+                ", unread FROM message WHERE chat = ?1 AND written_at / 1000 > ?2
+                 ON CONFLICT DO NOTHING"
+            ),
+            upto(),
+        ),
+        Statement::new(
+            "DELETE FROM message WHERE chat = ?1 AND written_at / 1000 > ?2",
+            upto(),
+        ),
+        Statement::new(
             "INSERT OR IGNORE INTO deleted (what, id, chat, at)
              SELECT 'message', id, ?1, ?2 FROM message WHERE chat = ?1",
             [chat.into(), (at as i64).into()],
         ),
         Statement::new("DELETE FROM chat WHERE id = ?1", id()),
         Statement::new("DELETE FROM read_position WHERE chat = ?1", id()),
-        // The trigger of `handled` takes them out of `unread`.
+        // The trigger of `handled` takes them out of `unread`. What waits for a group is opened
+        // again: a later invitation may be among it (DEL-061).
         Statement::new(
-            "INSERT OR IGNORE INTO handled (event) SELECT id FROM unread WHERE chat = ?1",
+            "INSERT OR IGNORE INTO handled (event)
+             SELECT id FROM unread WHERE chat = ?1 AND length(?1) != 96",
             id(),
         ),
     ]
@@ -152,7 +184,7 @@ impl Core {
             }
             return self.delete_old_group(&chat, out);
         }
-        let batch = wipe(&chat, self.next_time(out), true);
+        let batch = wipe(&chat, self.next_time(out), ALWAYS, true);
         self.changing.insert(chat.clone());
         self.submit(batch, After::Chat(chat).into(), out);
     }

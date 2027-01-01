@@ -15,7 +15,7 @@ use crate::records::{Entry, Group};
 use crate::store::{Row, Statement};
 
 /// As far as a number in the store goes.
-const ALWAYS: u64 = i64::MAX as u64;
+pub(crate) const ALWAYS: u64 = i64::MAX as u64;
 /// No group is older: 2020, in milliseconds. A leaving from before it is a damaged date, such
 /// as 0 or one in seconds.
 const EARLIEST: u64 = 1_577_836_800_000;
@@ -625,17 +625,21 @@ impl Room {
     /// Works out what the group is now, for `me`. `now` in milliseconds.
     pub(crate) fn settle(&mut self, me: &str, now: u64) {
         self.state = self.facts.until(u64::MAX);
-        if self.state.over.is_some() || !self.state.has(me) {
+        while self.state.over.is_some() || !self.state.has(me) {
             let went = self.state.went().get(me).copied();
             let gone = self.state.over.or(went).unwrap_or(now);
             // No name, key or anything else of it stays, unless something later came
             // first: that is for when we are invited again.
-            self.facts.list.retain(|fact| fact.at > gone);
+            self.facts.list.retain(|fact| fact.at / 1000 > gone / 1000);
             self.facts.gone = gone;
             let seconds = (gone / 1000).max(self.entry.updated_at);
             self.entry = Entry::deleted(&self.entry.id, seconds);
-            self.state = State::default();
-            return;
+            // Perhaps that invitation is here, and its sender was not admin yet in what we knew.
+            self.state = self.facts.until(u64::MAX);
+            if !self.state.has(me) {
+                self.state = State::default();
+                return;
+            }
         }
         let last = self.facts.list.last().map_or(now, |fact| fact.at);
         let (start, task, old) = self.start();
