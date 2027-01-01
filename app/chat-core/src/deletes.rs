@@ -273,7 +273,7 @@ impl Core {
         envelope: String,
         ids: Vec<String>,
         (chat, who, rank): (&str, &str, i64),
-        named: &[&str],
+        named: Option<Vec<String>>,
         out: &mut Outside,
     ) {
         let now = self.next_time(out);
@@ -286,9 +286,9 @@ impl Core {
             .rooms
             .get(chat)
             .filter(|room| room.admin() == self.me());
-        if let Some(room) = room.filter(|_| !named.is_empty()) {
+        if let (Some(room), Some(named)) = (room, named) {
             missed = self.others(room);
-            missed.retain(|one| one.to_hex() != who && !named.contains(&&*one.to_hex()));
+            missed.retain(|one| one.to_hex() != who && !named.contains(&one.to_hex()));
         }
         write.then = Then::Deleted(chat.into(), missed);
         self.keep(write, out);

@@ -2375,9 +2375,10 @@ fn grp_040_046_the_new_admin_puts_an_older_invitation_right() {
         }
     }
     let leave = json!({"type": "group_leave", "groupId": group}).to_string();
-    let tags: [&[&str]; 3] = [
+    let tags: [&[&str]; 4] = [
         &["control", "true"],
         &["group", &group],
+        &["named", "all"],
         &["p", &id("dora")],
     ];
     world.wait(10_000);
@@ -2412,7 +2413,11 @@ pub fn names(
 ) -> Event {
     content["groupId"] = group.into();
     let others = ids(others);
-    let mut tags = vec![vec!["control", "true"], vec!["group", group]];
+    let mut tags = vec![
+        vec!["control", "true"],
+        vec!["group", group],
+        vec!["named", "all"],
+    ];
     tags.extend(others.iter().map(|who| vec!["p", &**who]));
     let tags: Vec<&[&str]> = tags.iter().map(|tag| &**tag).collect();
     by_hand(by, to, &content.to_string(), &tags, at)
@@ -4184,7 +4189,7 @@ fn grp_046_who_lost_the_group_to_an_earlier_admin_is_invited_again() {
             let mut world = World::new();
             world.sleep(60_000);
             let gus = hears(&mut world, "gus", &start);
-            let mut says = |world: &mut World, at: u64| {
+            let says = |world: &mut World, at: u64| {
                 world.deliver(to(what.clone(), at));
                 world.settle();
                 if restarts {
@@ -4277,6 +4282,104 @@ fn grp_043_del_082_what_somebody_does_who_does_not_know_a_new_member_reaches_the
             world.restart(anna);
             world.wait(60_000);
             assert_eq!(sent_to(&world, "dora"), sent);
+        }
+    }
+}
+
+/// Today's app writes a change once for each reader, and names only that one. That says nothing
+/// about the others, so the admin sends on only what has to be: that somebody left.
+#[test]
+fn grp_046_msg_100_del_082_what_todays_app_writes_for_each_reader_is_not_sent_on() {
+    let mut world = World::new();
+    let all = members(&mut world);
+    let dora = world.device("dora");
+    world.settle();
+    let everyone = ["anna", "ben", "carl", "dora"];
+    let group = world.group(all[0], "Harbour", &everyone[1..]);
+    for words in ["first", "gone"] {
+        world.wait(2_000);
+        world.write(all[2], &group, words);
+    }
+    world.wait(5_000);
+    let mut id_of = |words: &str| {
+        let sql = "SELECT id FROM message WHERE text = ?1";
+        world.sql(all[0], sql, &[words])[0]
+            .text(0)
+            .unwrap()
+            .to_owned()
+    };
+    let (first, gone) = (id_of("first"), id_of("gone"));
+    // Of this kind by Anna to Ben and Dora.
+    let sent = |world: &World, kind: &str| {
+        ["ben", "dora"].map(|who| {
+            let opened = world.relays[0].events.iter();
+            let opened = opened.filter_map(|event| unwrap_nip17(event, &keys(who)).ok());
+            let annas = opened.filter(|rumor| rumor.pubkey == id("anna"));
+            annas.filter(|rumor| rumor.content.contains(kind)).count()
+        })
+    };
+    let edit = json!({"type": "group_edit_message", "targetEventId": first, "newText": "second"});
+    let delete = json!({"type": "group_delete_message", "eventIds": [gone]});
+    let react = json!({"type": "group_reaction", "targetEventId": first, "emoji": "👍"});
+    for what in [edit, delete, react] {
+        let before = world.relays[0].events.len();
+        let now = world.now();
+        for reader in ["anna", "ben", "dora"] {
+            world.deliver(control("carl", reader, &group, what.clone(), now));
+        }
+        world.wait(60_000);
+        // And the two confirmations of nothing: it is no message.
+        assert_eq!(world.relays[0].events.len(), before + 3, "{what}");
+    }
+    for device in [all[0], all[1], dora] {
+        assert_eq!(world.stored(device, &group), ["second"]);
+    }
+    let now = world.now();
+    for reader in ["anna", "ben", "dora"] {
+        let leaves = json!({"type": "group_leave"});
+        world.deliver(control("carl", reader, &group, leaves, now));
+    }
+    world.wait(60_000);
+    assert_eq!(sent(&world, "group_remove_member"), [1, 1]);
+    for device in all.into_iter().chain([dora]) {
+        world.restart(device);
+    }
+    world.wait(60_000);
+    assert_eq!(sent(&world, "group_remove_member"), [1, 1]);
+}
+
+/// The admin has today's app, changes some things and leaves it. Ben is admin then, and hears
+/// each of these before that or after it.
+#[test]
+fn grp_046_047_what_an_admin_with_todays_app_changed_is_not_told_again() {
+    let (group, now) = (own_id("anna"), World::new().now());
+    let to = |what: Value, at: u64| control("anna", "ben", &group, what, now + at);
+    let everyone = ["anna", "ben", "carl", "dora"];
+    let events = [
+        to(named("Pier"), 1_000),
+        to(added("emil"), 2_000),
+        to(removed("carl"), 3_000),
+        to(json!({"type": "group_leave"}), 4_000),
+    ];
+    for order in orders(&events) {
+        let mut world = World::new();
+        world.sleep(40_000);
+        let first = to(create("Harbour", &everyone), 0);
+        let ben = hears_between_restarts(&mut world, "ben", &[&[first], &order[..]].concat());
+        world.wait(60_000);
+        let members = &["ben", "dora", "emil"];
+        let admin = members.iter().min_by_key(|who| id(who)).unwrap();
+        assert_eq!(face(&world, ben, &group), faced("Pier", admin, members));
+        for who in ["dora", "emil"] {
+            for kind in ["group_info_update", "group_add_member"] {
+                // Emil may have come after the name, and nobody knows who told him what.
+                let most = usize::from(who == "emil" && kind == "group_info_update");
+                assert!(controls_to(&world, who, kind) <= most, "{who} {kind}");
+            }
+        }
+        // That she left, and to Emil, if Ben heard of him last, that Carl is out. Each once.
+        for (who, most) in [("dora", 1), ("emil", 2)] {
+            assert!(controls_to(&world, who, "group_remove_member") <= most);
         }
     }
 }

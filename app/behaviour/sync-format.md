@@ -111,6 +111,10 @@ A field you do not know must survive: keep it and write it back.
 
 Today's app does not know these fields. It keeps `adminProofs` and `adminIsSaid` in the record of the group and writes them back, and ignores `proof` in a message. The event is never sent to a relay by itself. It is only inside other things: in this field, in the field of the same name of an invitation (`group_create`), and as `proof` in the message that hands over (`group_admin_transfer`) or says that somebody left (`group_leave`), and in the one in which an admin passes on that somebody left (`group_remove_member`). Any member can also pass it on by itself, as `{"type": "group_signed", "groupId": "<id>", "proof": <the event>}`. That counts as if the signer had sent it then. Today's app ignores a type it does not know. All of these are encrypted messages to the members.
 
+**Who got a change of a group.** Today's app writes a change, an edit, a delete or a reaction in a group once for each reader: each is a message of its own, and its only `p` label is that reader. So it does not say who else got it. This app writes it once, with a `p` label for everybody who gets it, and adds the label `["named", "all"]`, which says so. Today's app ignores that label. Without it, a change counts as sent to all members whom its writer knew, and only a leaving is passed on. A text needs no label: both apps name all readers in it.
+
+**An older message that was edited.** In the older messages for a new member (`group_history_backfill`) the `payload` of each has the text as it is now. New: `editedAt` in there, in **milliseconds**, if it was edited. Today's app ignores it.
+
 ## 2c. Read state
 
 The id is the chat: for a direct chat both public keys, the lowest first, with `:` between them; for a group `group:<group id>`. `data` is `{"lastReadMid": number}`, the position of the last read message (section 4). `updatedAt` is 0 and means nothing.

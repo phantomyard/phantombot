@@ -314,6 +314,7 @@ fn storm(seed: u64) {
                 }
                 let told: Vec<String> = all.into_iter().filter(|who| *who != unknown).collect();
                 let mut tags = vec![vec!["control", "true"], vec!["group", &group]];
+                tags.push(vec!["named", "all"]);
                 tags.extend(told.iter().map(|who| vec!["p", &**who]));
                 let tags: Vec<&[&str]> = tags.iter().map(|tag| &**tag).collect();
                 let leave = json!({"type": "group_leave", "groupId": group}).to_string();

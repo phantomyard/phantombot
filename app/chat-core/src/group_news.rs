@@ -7,7 +7,7 @@ use phantomyard_chat_protocol::group_control::rumor_instant;
 use serde_json::Value as Json;
 
 use crate::groups::{After, How, AHEAD_MS};
-use crate::messages::{tag, tags, views_in};
+use crate::messages::{named, tag, views_in};
 use crate::receiving::handled;
 use crate::records::{Entry, Group};
 use crate::relays::Packet;
@@ -103,8 +103,8 @@ impl Core {
             ("group_delete_message", _) if is_control => {
                 let ids = said["eventIds"].as_array().into_iter().flatten();
                 let ids = ids.filter_map(|id| Some(id.as_str()?.to_owned())).collect();
-                let named: Vec<&str> = tags(rumor, "p").collect();
-                self.take_in_delete(envelope, ids, (&group, by, at as i64), &named, out);
+                let (by, named) = ((&*group, by, at as i64), named(rumor));
+                self.take_in_delete(envelope, ids, by, named, out);
             }
             ("group_history_backfill", _) if is_control => {
                 // Not whether they are now: they may have handed over right after it (GRP-046).
@@ -154,7 +154,15 @@ impl Core {
         out: &mut Outside,
     ) {
         let (me, envelope) = (self.me(), event.id.to_hex());
-        let mut named: Vec<String> = tags(rumor, "p").map(str::to_owned).collect();
+        let mut named = named(rumor).unwrap_or_else(|| match &fact.what {
+            // Somebody has to pass these on if it is not certain who got them.
+            What::Leave { .. } | What::Admin { .. } => vec![me.clone()],
+            _ => self
+                .rooms
+                .get(&group)
+                .map(Room::members)
+                .unwrap_or_default(),
+        });
         named.push(rumor.pubkey.clone());
         if let What::Leave { told, .. } | What::Admin { told, .. } = &mut fact.what {
             *told = named.clone();
@@ -313,7 +321,7 @@ impl Core {
     /// undoes nothing that came later. The same news a second time does not get here.
     fn catch_up(&mut self, before: &Room, room: &mut Room, since: u64) -> Vec<Packet> {
         let me = self.me();
-        let mut packets = Vec::new();
+        let (mut packets, mut said) = (Vec::new(), Vec::new());
         for n in 0..room.facts.list.len() {
             let fact = room.facts.list[n].clone();
             if fact.at <= since {
@@ -343,9 +351,13 @@ impl Core {
             };
             let (then, seemed) = (room.facts.until(at), before.facts.until(at));
             // Who is a member after all may not hear that they are out.
-            let about = match &what {
-                What::Remove { target_pubkey, .. } => target_pubkey,
-                _ => "",
+            let (about, left) = match &what {
+                What::Remove {
+                    target_pubkey,
+                    as_of,
+                    ..
+                } => (&**target_pubkey, as_of.unwrap_or(fact.at)),
+                _ => ("", 0),
             };
             let mut know = self.others(room);
             know.retain(|who| who.to_hex() != about && then.has(&who.to_hex()));
@@ -354,7 +366,11 @@ impl Core {
                 let who = who.to_hex();
                 !(was_ours && seemed.has(&who)) && !told.contains(&who)
             });
+            // We may have passed on ourselves that somebody left: that is the same news.
+            missed
+                .retain(|who| about.is_empty() || !said.contains(&(about.to_owned(), left, *who)));
             if !missed.is_empty() {
+                said.extend(missed.iter().map(|who| (about.to_owned(), left, *who)));
                 packets.extend(self.say(room, &what, (&missed, &know), at));
                 room.facts.tell((fact.at, &fact.by), &missed);
             }

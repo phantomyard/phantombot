@@ -419,10 +419,18 @@ pub(crate) fn position(rumor: &Rumor) -> i64 {
 }
 
 /// The values of all tags with this name.
-pub(crate) fn tags<'a>(rumor: &'a Rumor, name: &'a str) -> impl Iterator<Item = &'a str> {
+fn tags<'a>(rumor: &'a Rumor, name: &'a str) -> impl Iterator<Item = &'a str> {
     let all = rumor.tags.iter();
     let all = all.filter(move |tag| tag.len() > 1 && tag[0] == name);
     all.map(|tag| &*tag[1])
+}
+
+/// Who got this message in a group, if it says so. Today's app writes a change of a group once
+/// for each reader, and names only that one. This app says that it names them all.
+pub(crate) fn named(rumor: &Rumor) -> Option<Vec<String>> {
+    let says_so = tag(rumor, "control").is_none() || tag(rumor, "named") == Some("all");
+    let all: Vec<String> = tags(rumor, "p").map(str::to_owned).collect();
+    Some(all).filter(|all| says_so && !all.is_empty())
 }
 
 /// The value of the first tag with this name.

@@ -244,7 +244,7 @@ impl Core {
                 self.take_in_text(envelope, &rumor, chat, text, out);
             }
             (_, Envelope::Delete { message_ids }) => {
-                self.take_in_delete(envelope, message_ids, (&chat, &rumor.pubkey, 1), &[], out);
+                self.take_in_delete(envelope, message_ids, (&chat, &rumor.pubkey, 1), None, out);
             }
             _ => match reactions::read(&rumor.content) {
                 Some((id, emoji, on)) => {

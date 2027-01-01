@@ -90,7 +90,7 @@ impl Core {
         now: u64,
     ) -> Rumor {
         content["groupId"] = group.into();
-        let tags: [&[&str]; 2] = [&["control", "true"], &["group", group]];
+        let tags: [&[&str]; 3] = [&["control", "true"], &["group", group], &["named", "all"]];
         self.rumor(readers, content.to_string(), &tags, now)
     }
 

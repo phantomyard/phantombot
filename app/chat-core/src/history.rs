@@ -6,7 +6,7 @@ use phantomyard_chat_protocol::numbers::message_position;
 use serde_json::{json, Value as Json};
 
 use crate::groups::{text, AHEAD_MS};
-use crate::messages::{tag, tags, views, Message, State};
+use crate::messages::{named, tag, views, Message, State};
 use crate::relays::Packet;
 use crate::room::{key, Room};
 use crate::store::{Answer, Row, Statement};
@@ -94,8 +94,8 @@ fn part(rows: &[Row], new: &PublicKey) -> (Json, Vec<String>) {
 
 impl Core {
     /// Notes which members may miss this message, or this change of one: who wrote it did not
-    /// send it to them (GRP-043, GRP-048). The admin sends it on. An app that does not say who
-    /// gets it has sent it to all. It comes right after the statement that saves it: if that did
+    /// send it to them (GRP-043, GRP-048). The admin sends it on. Today's app does not say who
+    /// else got a change, so that counts as sent to all. It comes right after the statement that saves it: if that did
     /// nothing, as with our own copy, this says nothing new.
     pub(crate) fn note_behind(
         &mut self,
@@ -106,18 +106,15 @@ impl Core {
     ) -> Option<Statement> {
         let room = self.rooms.get(chat)?;
         let (me, at) = (self.me(), rumor_instant(rumor));
-        let named: Vec<&str> = tags(rumor, "p").collect();
-        if named.is_empty() {
-            return None;
-        }
+        let named = named(rumor)?;
         let mut rows = Vec::new();
         for who in room.readers(at) {
-            if who != me && who != rumor.pubkey && !named.contains(&&*who) {
+            if who != me && who != rumor.pubkey && !named.contains(&who) {
                 rows.push((who, true));
             }
         }
-        let strangers = named.iter().filter(|who| !room.state.has(who));
-        rows.extend(strangers.map(|who| (who.to_string(), false)));
+        let strangers = named.into_iter().filter(|who| !room.state.has(who));
+        rows.extend(strangers.map(|who| (who, false)));
         if rows.is_empty() {
             return None;
         }

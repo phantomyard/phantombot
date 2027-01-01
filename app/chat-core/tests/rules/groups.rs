@@ -23,7 +23,8 @@ pub fn faced(name: &str, admin: &str, members: &[&str]) -> Option<(String, Strin
     Some((name.into(), id(admin), ids(members)))
 }
 
-/// A message about a group, as any app can write it.
+/// A message about a group, as today's app writes it: one for each reader, which names only
+/// them.
 pub fn control(from: &str, to: &str, group: &str, mut content: Value, at: u64) -> Event {
     content["groupId"] = group.into();
     let tags: [&[&str]; 2] = [&["control", "true"], &["group", group]];
