@@ -82,6 +82,7 @@ The id is the group's id: 96 hex characters, of which the first 64 are the admin
 | `supersededGroupIds`, `reboundAt` | the old-style ids this group replaces, and when (**seconds**), section 5 |
 | `tags` | only in old records: `["session"]` means a task |
 | `adminProofs` | **new, unknown to today's app**: how the group came to its admin of now, see below |
+| `adminIsSaid` | **new, unknown to today's app**: `true` if this account knows only from who invited it that they are admin (GRP-047). Any proof wins from that. Otherwise it is missing |
 
 On top of the rules above, for two live copies:
 
@@ -92,17 +93,23 @@ On top of the rules above, for two live copies:
 
 A field you do not know must survive: keep it and write it back.
 
-**`adminProofs`** (GRP-046) is new. Today's app never hands a group over and does not know the field. The id of a group names only its first admin, so a new member could not check an invitation from a later one. The field is a list with one signed event for each time the group was handed over, the oldest first. It is missing if that never happened. The event:
+**`adminProofs`** (GRP-046) is new. Today's app never hands a group over and does not know the field. The id of a group names only its first admin, so a new member could not check an invitation from a later one. The field is a list with one signed event for each time the group got another admin, the oldest first. It is missing if that never happened. The event:
 
 | Field | Meaning |
 |---|---|
 | `kind` | 78 (data of one app, NIP-78) |
 | `pubkey`, `sig` | of the admin who hands over |
 | `content` | the group's id |
-| `tags` | `[["p", "<public key of the new admin>"]]` |
+| `tags` of a hand-over | `[["p", "<public key of the new admin>"], ["after", "<id of the event before it in the list>"]]`. `after` is empty in the first one |
+| `tags` of a leaving | `[["left", "<milliseconds>"], ["p", "<who is admin next>"], ["after", "<id>"]]`. `left` is the same moment as the date of the leaving (`group_leave`) |
 | `created_at` | **seconds**, when |
 
-The first is signed by the key at the start of the group's id, each next one by the admin whom the one before names. Who the last one names is admin. If a signature, a group id or a name in this chain is wrong, the whole list proves nothing. The event is never sent to a relay by itself. It is only inside other things: in this field, in the field of the same name of an invitation (`group_create`), and as `proof` in the message that hands over (`group_admin_transfer`). Those two are encrypted messages to the members.
+- Everybody who leaves signs such an event, because they may have been made admin and not know it. `p` is the lowest key of the others they know, and `after` the last event they know. So for a leaving, `after` may name an earlier one than the last in the list, if none since then is signed by who leaves and it is not older than the last one.
+- The first is signed by the key at the start of the group's id, each next one by the admin whom the one before names. Who the last one names is admin. Where a signature, a group id, an `after` or a name is wrong, the list ends.
+- An admin who leaves with today's app signs nothing. Who is admin then (GRP-047) can still hand over, and the event names the last one in the list. It proves nothing to somebody who is not in the group, because its signer is not the one whom the event before names.
+- If two name the same one before them, a member keeps the first they got. But one by who was named wins from one by who was not.
+
+Today's app does not know these fields. It keeps `adminProofs` and `adminIsSaid` in the record of the group and writes them back, and ignores `proof` in a message. The event is never sent to a relay by itself. It is only inside other things: in this field, in the field of the same name of an invitation (`group_create`), and as `proof` in the message that hands over (`group_admin_transfer`) or says that somebody left (`group_leave`). Those two are encrypted messages to the members.
 
 ## 2c. Read state
 

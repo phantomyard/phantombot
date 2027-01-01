@@ -886,32 +886,27 @@ fn grp_043_msg_020_a_late_yes_brings_a_failed_message_to_a_new_member() {
     assert_eq!(it.rows(), [""; 0]);
 }
 
-/// Ben sent on a message of Carl. Later Anna hears that he had handed over before that, and
-/// was admin again only after it. Then Carl's own copy comes, which counts.
+/// Ben sent on a message of Carl. Later Anna hears that Carl was out then, and then that he
+/// was not. Carl's own copy comes in between.
 #[test]
 fn grp_043_044_the_own_copy_of_what_is_out_of_sight_goes_to_a_new_member() {
     for restarts in [false, true] {
         let mut it = harbour(1);
-        let (group, start) = (it.groups[0].clone(), it.start);
-        let hands_over = |from, to, at| {
-            let proof = handed(from, to, &group, start + at);
-            control(from, "anna", &group, proof, start + at)
-        };
-        it.hears(hands_over("ben", "carl", 5_000));
-        it.hears(hands_over("carl", "ben", 6_000));
         let own = it.carls(0, "own", 2_500);
-        let items = [(&*rumor(&own), "carl", start + 2_500, "false")];
+        let items = [(&*rumor(&own), "carl", 2_500 + it.start, "own 0")];
         it.hears(it.news(0, history("anna", &items), 4_000));
         it.refuses();
         it.adds(0, &["dora"]);
         assert_eq!(it.rows().len(), 4);
-        it.hears(hands_over("ben", "carl", 3_000));
+        it.hears(it.news(0, removed("carl"), 1_500));
+        it.hears(it.news(0, added("carl"), 3_000));
         assert_eq!(it.count("SELECT 1 FROM outside"), 1);
         it.connects();
         assert_eq!(it.got("dora"), ["after 0", "before 0", "hidden 0"]);
         assert_eq!(it.rows(), [rumor(&own)]);
         it.restart_if(restarts);
         it.hears(own);
+        it.hears(it.news(0, added("carl"), 2_200));
         it.world.wait(LONG);
         assert_eq!(it.got("dora"), ["after 0", "before 0", "hidden 0", "own 0"]);
         assert_eq!(it.rows(), [""; 0]);

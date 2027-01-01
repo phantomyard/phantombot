@@ -15,6 +15,7 @@ mod history;
 mod marks;
 mod messages;
 mod people;
+mod proofs;
 mod reactions;
 mod receiving;
 pub mod records;

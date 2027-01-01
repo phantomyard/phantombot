@@ -201,8 +201,9 @@ Additions never remove anyone, in whatever order they arrive. A removal is alway
 
 ### GRP-041 Only the admin's changes count
 A new name, member list or admin from anyone else is ignored by every member.
+That also goes for who was admin once and sends a change with a date from then: it cannot end the group, take out who was made admin after them, or make somebody else admin. A former name, or a member they say they added or removed then, looks the same as real news that is late. That still counts, and the admin of now can put it right.
 - Bug: anyone who knew the group's id could change the member list, and so read along.
-- Test: send each kind of change as a member, as a stranger and as the former admin. Nothing changes.
+- Test: send each kind of change as a member, as a stranger and as the former admin. Nothing changes. Hand over twice, and let each earlier admin send a removal of the new one, a second hand-over and a delete of the group with an old date, in every order: everybody still has the group with the last admin.
 - Sources: I281, P138, T:phantomchat/group-chat-api
 
 ### GRP-042 A new member gets the group, whatever arrives first
@@ -237,16 +238,16 @@ The group goes away for that person, with a short message that they were removed
 - Sources: CODE
 
 ### GRP-046 The admin can hand over
-"Make Admin" asks first, then the other person is admin on every device. The new admin can do everything the old one could, and the old one cannot any more. Whoever leaves, is added or gets removed around that moment, and every new name, reaches all members, also those whom its sender did not know, and also if that is the new admin. Each is told once, and nothing that was changed after it is undone.
+"Make Admin" asks first, then the other person is admin on every device. The new admin can do everything the old one could, and the old one cannot any more. Whoever leaves, is added or gets removed around that moment, and every new name, reaches all members, also those whom its sender did not know, and also if that is the new admin. Each is told once, and nothing that was changed after it is undone. A hand-over is signed and names the one before it. So their order is the same for everybody, whatever arrives first, and no date changes it. Of two hand-overs from the same place a member keeps the first they heard of.
 - Bug: the button's message was understood by everyone but never sent.
 - Test: hand over, then let the new admin rename, add, remove and delete, and let the old one try. Someone the new admin adds really gets the group. Let Ben leave without knowing Dora, and let the new admin hear that before the hand-over: Dora does not have Ben in her list, and what she writes does not go to him. If Ben was added again since, he stays. Let Ben leave right after Dora became admin, before he has heard of her: the same. What he wrote to her from another device before he left stays, and what he wrote after it goes, in every order.
 - Old app: a new member accepts an invitation only from the person who made the group. After a hand-over the others see a new member who never got it.
 - Sources: P138, T:phantomchat/group-chat-api
 
 ### GRP-047 A group always has an admin who is in it
-If an admin leaves in another way, every member's app chooses the same new one without asking: the member with the lowest public key, compared as hex. Today's app does the same.
+If an admin leaves in another way, every member's app chooses the same new one without asking: the member with the lowest public key, compared as hex. Today's app does the same. This app signs the leaving, and that names the next admin, so they can prove it. If nothing is signed, somebody who is not in the group believes the one who invites them. That gives the inviter no more than a new group of their own would: who is in the group does not notice it, and as soon as an admin who can prove it invites the same person, or the proof comes, that counts and the other is gone.
 - Bug: the group kept an admin who was gone, and nobody could change it any more.
-- Test: let an old app leave as admin. All others show the same new admin.
+- Test: let an old app leave as admin. All others show the same new admin. Let that one invite somebody: they are in the group. Let a former member, a removed member and a stranger who knows the group's id invite an outsider and a member: no member notices it, and when the real admin invites the outsider, they have the real group, in every order.
 - Sources: Cc2ba660, T:fuzz/invariants/groups
 
 ### GRP-048 A new name is the same everywhere

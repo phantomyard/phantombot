@@ -198,8 +198,8 @@ CREATE TRIGGER message_edited AFTER INSERT ON message BEGIN
 END;
 
 CREATE INDEX early_chat ON early (chat);
-CREATE VIEW deleted_by_admin (message, chat, at) AS
-  SELECT message, early.chat, rank FROM early JOIN reign ON reign.chat = early.chat
+CREATE VIEW deleted_by_admin (message, chat, at, who) AS
+  SELECT message, early.chat, rank, sender FROM early JOIN reign ON reign.chat = early.chat
     AND who = sender AND rank >= since AND rank < until WHERE what = 'delete';
 
 -- May be here before its message. One that was taken back stays, so that an older
@@ -229,12 +229,17 @@ CREATE TABLE deleted (
   id TEXT NOT NULL,
   chat TEXT NOT NULL DEFAULT '', -- of a message: in another chat this says nothing
   at INTEGER NOT NULL,
+  -- Who deleted it, if they could only as the admin of that time. The row goes if they turn
+  -- out not to have been, and comes back if they were.
+  by TEXT,
   PRIMARY KEY (what, id, chat)
 ) STRICT, WITHOUT ROWID;
+CREATE INDEX deleted_by ON deleted (chat) WHERE by IS NOT NULL;
 -- Whoever deletes does not have to think of these.
 CREATE TRIGGER deleted_message AFTER INSERT ON deleted WHEN new.what = 'message' BEGIN
   DELETE FROM message WHERE id = new.id;
-  DELETE FROM early WHERE message = new.id AND (what = 'tick' OR chat = new.chat);
+  DELETE FROM early WHERE message = new.id AND (what = 'tick' OR chat = new.chat)
+    AND (what != 'delete' OR new.by IS NULL);
   DELETE FROM reaction WHERE message = new.id AND chat = new.chat;
   DELETE FROM older WHERE message = new.id AND chat = new.chat;
   DELETE FROM unconfirmed WHERE message = new.id;

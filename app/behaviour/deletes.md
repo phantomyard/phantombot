@@ -200,7 +200,7 @@ An invitation newer than the removal brings the group back. An old one sent agai
 - Sources: P183, T:phantomchat/group-management
 
 ### DEL-062 Only the admin can delete a group for everyone
-A delete from anyone else is ignored. The admin's key is part of the group's id, so nobody can claim to be admin of another person's group.
+A delete from anyone else is ignored. The admin's key is part of the group's id, so nobody can claim to be admin of another person's group. Somebody who believed the word of who invited them (GRP-047) can lose only that: what it kept out comes in when the real admin invites them.
 - Bug: a stranger could announce a group as their own and then delete it on all your devices.
 - Test: send a delete from a member, from a stranger, and a forged create followed by a delete. The group stays and no delete record is written.
 - Sources: P184, P189, I182, I188, T:phantomchat/group-management

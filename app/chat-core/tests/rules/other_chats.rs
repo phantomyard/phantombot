@@ -283,7 +283,8 @@ fn del_080_del_082_a_delete_that_counts_later_is_kept_for_its_chat() {
     let dora = hears_between_restarts(&mut world, "dora", &events);
     let of_it = "SELECT 1 FROM deleted WHERE what = 'message' AND chat = ?1";
     assert_eq!(world.sql(dora, of_it, &[&own_id("anna")]).len(), 1);
-    assert!(world.sql(dora, "SELECT 1 FROM early", &[]).is_empty());
+    // It waits, in case he turns out not to have been.
+    assert_eq!(world.sql(dora, "SELECT 1 FROM early", &[]).len(), 1);
     world.sql(dora, "DELETE FROM handled", &[]);
     world.deliver(own);
     world.settle();

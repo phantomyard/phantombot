@@ -3,14 +3,14 @@
 //! which order they arrive (GRP-040, GRP-042, GRP-045, GRP-048).
 use std::collections::{BTreeMap, BTreeSet};
 
-use nostr::{Event, JsonUtil, PublicKey};
-use phantomyard_chat_protocol::crypto::HAND_OVER;
+use nostr::PublicKey;
 use phantomyard_chat_protocol::numbers::group_number;
 use serde::{de::Error, Deserialize, Deserializer, Serialize};
 use serde_json::{json, Value as Json};
 
 use crate::groups::usable_name;
 use crate::people::json;
+use crate::proofs;
 use crate::records::{Entry, Group};
 use crate::store::{Row, Statement};
 
@@ -58,6 +58,9 @@ pub(crate) enum What {
         /// admin of that time.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         admin_proofs: Vec<Json>,
+        /// These do not prove that its sender is admin. Not sent: whoever gets it finds out.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        is_said: bool,
     },
     #[serde(rename = "group_add_member")]
     Add {
@@ -86,6 +89,9 @@ pub(crate) enum What {
         /// Whom they told. Not sent: it is in the tags of the message.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         told: Vec<String>,
+        /// Signed by who left. Today's app has none.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        proof: Option<Json>,
     },
     #[serde(rename = "group_info_update")]
     Name {
@@ -132,6 +138,11 @@ pub(crate) struct Facts {
     /// When it was deleted, or we left or were removed. Milliseconds. Only what is
     /// later counts, and nothing before that is kept.
     pub(crate) gone: u64,
+    /// The hand-overs by which its admin took it from us. Nothing if we left ourselves.
+    pub(crate) gone_by: Option<Vec<Json>>,
+    /// The same of a group that we knew only by the word of who invited us. It keeps such an
+    /// invitation out and no other: the real group may have the same id.
+    pub(crate) said_gone: u64,
     /// By date.
     pub(crate) list: Vec<Fact>,
 }
@@ -152,7 +163,10 @@ pub(crate) struct State {
     added: BTreeSet<(String, u64)>,
     /// As of when each was last added or went, other than in a list of all members.
     moved: BTreeMap<String, (u64, bool)>,
+    /// Signed hand-overs and leavings, each by the admin whom the one before names.
     pub(crate) proofs: Vec<Json>,
+    /// Who was admin first is only what the one who invited us says.
+    pub(crate) is_said: bool,
     /// When the admin deleted it.
     over: Option<u64>,
 }
@@ -365,6 +379,28 @@ impl State {
         }
     }
 
+    /// Whether this invitation proves another admin than the one we know. Who has only a word
+    /// goes over to any proof, unless they know more signatures already. A member only takes
+    /// what goes on from there.
+    pub(crate) fn gives_way(&self, what: &What) -> bool {
+        let What::Start {
+            admin_proofs: new,
+            is_said: false,
+            ..
+        } = what
+        else {
+            return false;
+        };
+        let alike = proofs::alike(new, &self.proofs);
+        if self.is_said {
+            return alike < new.len() || alike == self.proofs.len();
+        }
+        alike == self.proofs.len()
+            && new
+                .get(alike)
+                .is_some_and(|next| next["pubkey"] == *self.admin)
+    }
+
     fn add(&mut self, fact: &Fact) {
         let is_admin = self.admin == fact.by;
         let since = |as_of: &Option<u64>| as_of.map_or(fact.at, |as_of| as_of.min(fact.at));
@@ -376,9 +412,18 @@ impl State {
                 member_pubkeys,
                 group_kind,
                 admin_proofs,
+                is_said,
                 ..
             } => {
+                if !is_admin && self.gives_way(&fact.what) {
+                    // We were in a false group, or know less than we need. Who is not in this
+                    // list never was a member.
+                    let before = std::mem::take(self).members.into_keys();
+                    let others = before.filter(|who| !member_pubkeys.contains(who));
+                    self.members = others.map(|who| (who, vec![(0, false)])).collect();
+                }
                 if self.admin.is_empty() {
+                    self.is_said = *is_said;
                     self.crown(fact.by.clone(), fact.at);
                     self.auto = true;
                     self.proofs = admin_proofs.clone();
@@ -394,7 +439,12 @@ impl State {
                 let named_at = Some(*group_name_at).filter(|at| *at > 0);
                 self.call(group_name, auto, since(&named_at));
             }
-            What::Leave { .. } => self.go(&fact.by, (fact.at, fact.at), fact.at),
+            What::Leave { proof, .. } => {
+                let proof = proof.iter().filter(|_| is_admin);
+                let proof = proof.filter(|proof| proofs::fits(&self.proofs, proof));
+                self.proofs.extend(proof.cloned().collect::<Vec<_>>());
+                self.go(&fact.by, (fact.at, fact.at), fact.at);
+            }
             // Without an admin it is from the second in which we were invited.
             What::Remove {
                 target_pubkey,
@@ -424,10 +474,10 @@ impl State {
             } => self.call(group_name, *auto, since(as_of)),
             What::Admin {
                 admin_pubkey,
-                proof,
-            } if self.has(admin_pubkey) => {
+                proof: Some(proof),
+            } if self.has(admin_pubkey) && proofs::fits(&self.proofs, proof) => {
                 self.crown(admin_pubkey.clone(), fact.at);
-                self.proofs.extend(proof.clone());
+                self.proofs.push(proof.clone());
             }
             What::End => self.over = Some(fact.at),
             _ => {}
@@ -437,52 +487,91 @@ impl State {
 
 impl Facts {
     pub(crate) fn until(&self, at: u64) -> State {
+        self.first(self.list.partition_point(|fact| fact.at <= at))
+    }
+
+    /// The state after this many.
+    fn first(&self, count: usize) -> State {
         let mut state = State::default();
-        let facts = self.list.iter().take_while(|fact| fact.at <= at);
-        facts.for_each(|fact| state.add(fact));
+        for n in (0..count).filter(|n| !self.is_denied(*n)) {
+            state.add(&self.list[n]);
+        }
         state
+    }
+
+    /// Whether something signed later says otherwise. Who hands over was in the group, and so
+    /// was the one they name. Who leaves as its admin says that it goes on, and that the next
+    /// one is in it. So nothing counts that somebody dates before that and that ends it
+    /// (GRP-041, GRP-046).
+    fn is_denied(&self, n: usize) -> bool {
+        let Fact { by, what, .. } = &self.list[n];
+        let out = match what {
+            What::End => None,
+            What::Leave { .. } => Some(by),
+            What::Remove { target_pubkey, .. } => Some(target_pubkey),
+            _ => return false,
+        };
+        for later in &self.list[n + 1..] {
+            let is_same = later.by == *by;
+            let (denies, comes) = match (&later.what, out) {
+                (What::Admin { .. } | What::Leave { .. }, None) => (is_same, false),
+                (What::Admin { admin_pubkey, .. }, Some(out)) => {
+                    let is_heir = admin_pubkey == out && out != by;
+                    (later.by == *out || is_heir, false)
+                }
+                (
+                    What::Leave {
+                        proof: Some(proof), ..
+                    },
+                    Some(out),
+                ) => {
+                    let is_next = proofs::tag(proof, "p") == Some(out);
+                    (is_same && is_next, false)
+                }
+                (What::Add { target_pubkey, .. }, Some(out)) => (false, target_pubkey == out),
+                (What::Start { member_pubkeys, .. }, Some(out)) => {
+                    (false, member_pubkeys.contains(out))
+                }
+                _ => (false, false),
+            };
+            if denies || comes {
+                return denies;
+            }
+        }
+        false
     }
 
     /// Whether whoever made this change could make it at that time.
     pub(crate) fn allows(&self, fact: &Fact) -> bool {
-        let first = self
-            .list
-            .iter()
-            .find(|fact| matches!(fact.what, What::Start { .. }));
-        let at = fact.at.max(first.map_or(0, |fact| fact.at));
-        let state = self.until(at);
+        let is_start = |fact: &Fact| matches!(fact.what, What::Start { .. });
+        let start = self.list.iter().position(is_start).map_or(0, |n| n + 1);
+        let place = self.list.partition_point(|one| one.order() < fact.order());
+        let state = self.first(place.max(start));
+        let at = fact
+            .at
+            .max(start.checked_sub(1).map_or(0, |n| self.list[n].at));
         match &fact.what {
             What::Leave { .. } => state.had(&fact.by, at),
             What::Remove { target_pubkey, .. } if *target_pubkey == fact.by => {
                 state.had(&fact.by, at)
             }
-            _ => state.admin == fact.by,
+            What::Admin {
+                proof: Some(proof), ..
+            } => {
+                let now = self.until(u64::MAX);
+                let mut with_it = self.clone();
+                with_it.add(fact.clone());
+                let chain = with_it.until(u64::MAX).proofs;
+                !proofs::is_taken(&now.proofs, proof) && chain.contains(proof)
+            }
+            what => state.admin == fact.by || state.gives_way(what),
         }
     }
 
     pub(crate) fn add(&mut self, fact: Fact) {
-        self.list.push(fact);
-        // A list of all members first: the rest of that moment changes it.
-        self.list.sort_by_cached_key(|fact| {
-            let is_start = matches!(fact.what, What::Start { .. });
-            (fact.at, !is_start, json(&fact.what))
-        });
+        let place = self.list.partition_point(|one| one.order() <= fact.order());
+        self.list.insert(place, fact);
     }
-}
-
-/// Who is admin after these hand-overs, if each was signed by the one before.
-pub(crate) fn admin_after(id: &str, proofs: &[Json]) -> Option<String> {
-    let mut admin = id.get(..64)?.to_owned();
-    for proof in proofs {
-        let proof = Event::from_json(proof.to_string()).ok()?;
-        let tags = serde_json::to_value(&proof.tags).ok()?;
-        let signed = proof.kind.as_u16() == HAND_OVER && proof.verify().is_ok();
-        if !signed || proof.pubkey.to_hex() != admin || proof.content != id {
-            return None;
-        }
-        admin = tags[0][1].as_str()?.to_owned();
-    }
-    Some(admin)
 }
 
 /// A key that can be one: half of all damaged ones cannot (GRP-003).
@@ -490,6 +579,56 @@ pub(crate) fn key(text: &str) -> Option<PublicKey> {
     PublicKey::from_hex(text)
         .ok()
         .filter(|key| text.len() == 64 && key.xonly().is_ok())
+}
+
+impl Fact {
+    /// By date. A list of all members first: the rest of that moment changes it.
+    fn order(&self) -> (u64, bool, String) {
+        let is_start = matches!(self.what, What::Start { .. });
+        (self.at, !is_start, json(&self.what))
+    }
+
+    /// Leaves out of a change from somebody else what is not proven about this group.
+    pub(crate) fn check(&mut self, group: &str) {
+        let (by, at) = (&*self.by, self.at);
+        let signed = |proof: &Json| {
+            let date = proof["created_at"].as_u64();
+            date == Some(at / 1000) && proofs::is_signed(group, by, proof)
+        };
+        match &mut self.what {
+            What::Start {
+                admin_proofs: all,
+                is_said,
+                ..
+            } => {
+                let is_so = |n: usize| {
+                    let by = all[n]["pubkey"].as_str().unwrap_or_default();
+                    proofs::fits(&all[..n], &all[n]) && proofs::is_signed(group, by, &all[n])
+                };
+                let count = (0..all.len()).take_while(|n| is_so(*n)).count();
+                all.truncate(count);
+                *is_said = proofs::admin(group, all) != Some(by);
+            }
+            What::Admin {
+                admin_pubkey,
+                proof,
+            } => {
+                let is_so = |proof: &Json| {
+                    proofs::tag(proof, "p") == Some(admin_pubkey)
+                        && proofs::tag(proof, "after").is_some()
+                };
+                proof.take_if(|proof| !(is_so(proof) && signed(proof)));
+            }
+            What::Leave { proof, .. } => {
+                let is_so = |proof: &Json| {
+                    proofs::tag(proof, "left") == Some(&*at.to_string())
+                        && proofs::tag(proof, "after").is_some()
+                };
+                proof.take_if(|proof| !(is_so(proof) && signed(proof)));
+            }
+            _ => {}
+        }
+    }
 }
 
 impl Room {
@@ -526,6 +665,23 @@ impl Room {
 
     pub(crate) fn is_live(&self) -> bool {
         !self.entry.deleted
+    }
+
+    /// Whether an admin took it from us who was none any more when they invited us, as this
+    /// invitation proves. Then it counts, also if it is older.
+    pub(crate) fn was_taken(&self, by: &What) -> bool {
+        matches!((by, &self.facts.gone_by), (What::Start { admin_proofs: new, is_said: false, .. }, Some(old))
+            if !self.is_live() && new.len() > old.len() && proofs::alike(new, old) == old.len())
+    }
+
+    /// Whether this moment was before we left, or lost it.
+    pub(crate) fn is_over(&self, at: u64) -> bool {
+        let gone = self.facts.gone.max(if self.state.is_said {
+            self.facts.said_gone
+        } else {
+            0
+        });
+        at / 1000 <= gone / 1000
     }
 
     pub(crate) fn is_old(&self) -> bool {
@@ -582,6 +738,7 @@ impl Room {
             group_kind: self.is_task().then(|| "session".into()),
             supersedes_group_id: None,
             admin_proofs: self.state.proofs.clone(),
+            is_said: false,
         }
     }
 
@@ -609,6 +766,7 @@ impl Room {
                 group_kind: is_task.then(|| "session".into()),
                 supersedes_group_id: None,
                 admin_proofs: proofs.cloned().unwrap_or_default(),
+                is_said: more("adminIsSaid").is_some_and(|said| *said == true),
             },
         }];
         room.state = room.facts.until(u64::MAX);
@@ -628,10 +786,22 @@ impl Room {
         while self.state.over.is_some() || !self.state.has(me) {
             let went = self.state.went().get(me).copied();
             let gone = self.state.over.or(went).unwrap_or(now);
+            let mut facts = self.facts.list.iter();
+            let is_own = facts.any(|fact| fact.at == gone && fact.by == me);
             // No name, key or anything else of it stays, unless something later came
-            // first: that is for when we are invited again.
-            self.facts.list.retain(|fact| fact.at / 1000 > gone / 1000);
-            self.facts.gone = gone;
+            // first: that is for when we are invited again. And who ended a group that we had
+            // only by word may turn out to be its admin.
+            let is_said = self.state.is_said;
+            self.facts.list.retain(|fact| {
+                let ended = matches!(fact.what, What::End | What::Remove { .. });
+                fact.at / 1000 > gone / 1000 || is_said && ended && fact.at == gone
+            });
+            if self.state.is_said {
+                self.facts.said_gone = gone;
+            } else {
+                self.facts.gone = gone;
+                self.facts.gone_by = (!is_own).then(|| std::mem::take(&mut self.state.proofs));
+            }
             let seconds = (gone / 1000).max(self.entry.updated_at);
             self.entry = Entry::deleted(&self.entry.id, seconds);
             // Perhaps that invitation is here, and its sender was not admin yet in what we knew.
@@ -662,7 +832,7 @@ impl Room {
         more.insert("updatedAt".into(), last.into());
         if self.entry.deleted {
             // Somebody added us on purpose, so it wins from an earlier delete.
-            self.entry.deliberate_add_at = Some(start / 1000);
+            self.entry.deliberate_add_at = Some((start / 1000).max(self.entry.updated_at + 1));
             more.insert("deliberateAddAt".into(), start.into());
         }
         let info = more.entry("infoUpdatedAt").or_insert(json!({}));
@@ -673,8 +843,13 @@ impl Room {
         if let Some(old) = old {
             more.insert("supersededGroupIds".into(), json!([old]));
         }
+        more.remove("adminProofs");
+        more.remove("adminIsSaid");
         if !self.state.proofs.is_empty() {
             more.insert("adminProofs".into(), json!(self.state.proofs));
+        }
+        if self.state.is_said {
+            more.insert("adminIsSaid".into(), true.into());
         }
         self.entry.deleted = false;
         self.entry.updated_at = self.entry.updated_at.max(last / 1000);

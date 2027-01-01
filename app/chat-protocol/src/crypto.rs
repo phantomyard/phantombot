@@ -140,20 +140,44 @@ fn signed<R: Rng + CryptoRng>(
         .map_err(|_| Error::InvalidEvent)
 }
 
-/// For [`hand_over`]: data of one app (NIP-78). It is never published.
+/// For [`hand_over`] and [`leaving`]: data of one app (NIP-78). It is never published.
 pub const HAND_OVER: u16 = 78;
 
 /// The proof that an admin made `to` the admin of a group. A new member needs it: the
-/// id of the group names only the first admin.
+/// id of the group names only the first admin. `after` is the id of the proof before it, or
+/// empty for the first.
 pub fn hand_over<R: Rng + CryptoRng>(
     random: &mut R,
     admin: &Keys,
     group: &str,
     to: &PublicKey,
+    after: &str,
     now_ms: u64,
 ) -> Result<Event> {
-    let tags = vec![vec!["p".into(), to.to_hex()]];
+    let tags = vec![
+        vec!["p".into(), to.to_hex()],
+        vec!["after".into(), after.into()],
+    ];
     signed(random, admin, HAND_OVER, group.into(), tags, now_ms)
+}
+
+/// The proof that somebody left a group, and who is admin after them if they were it. `after`
+/// is the last proof they knew: they may not have heard of others, also of those that made
+/// them admin.
+pub fn leaving<R: Rng + CryptoRng>(
+    random: &mut R,
+    keys: &Keys,
+    group: &str,
+    next: &PublicKey,
+    after: &str,
+    now_ms: u64,
+) -> Result<Event> {
+    let tags = vec![
+        vec!["left".into(), now_ms.to_string()],
+        vec!["p".into(), next.to_hex()],
+        vec!["after".into(), after.into()],
+    ];
+    signed(random, keys, HAND_OVER, group.into(), tags, now_ms)
 }
 
 /// `sendTyping` / `sendRecording`: who is told, and in which group. Relays pass

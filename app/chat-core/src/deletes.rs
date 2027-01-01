@@ -41,8 +41,10 @@ pub(crate) fn wipe(chat: &str, at: u64, until: u64, only_if_there: bool) -> Vec<
             ],
         ),
         Statement::new(
-            "DELETE FROM early WHERE chat = ?1 AND (what = 'tick' OR rank / 1000 <= ?2)",
-            upto(),
+            // Who deleted something in a group that we had only by word may have been its admin.
+            "DELETE FROM early WHERE chat = ?1
+                 AND (what = 'tick' OR rank / 1000 <= iif(what = 'delete', ?3, ?2))",
+            [upto(), vec![((at / 1000) as i64).into()]].concat(),
         ),
         Statement::new(
             "DELETE FROM reaction WHERE chat = ?1 AND at / 1000 <= ?2",
@@ -68,10 +70,13 @@ pub(crate) fn wipe(chat: &str, at: u64, until: u64, only_if_there: bool) -> Vec<
             upto(),
         ),
         Statement::new(
-            "INSERT OR IGNORE INTO deleted (what, id, chat, at)
-             SELECT 'message', id, ?1, ?2 FROM message WHERE chat = ?1",
+            "INSERT OR IGNORE INTO deleted (what, id, chat, at, by)
+             SELECT 'message', id, ?1, ?2, iif(length(?1) = 96, '', NULL)
+             FROM message WHERE chat = ?1",
             [chat.into(), (at as i64).into()],
         ),
+        // For a group the record of the chat is enough, and that may turn out to be false.
+        Statement::new("DELETE FROM deleted WHERE chat = ?1 AND by = ''", id()),
         Statement::new("DELETE FROM chat WHERE id = ?1", id()),
         Statement::new("DELETE FROM read_position WHERE chat = ?1", id()),
         // The trigger of `handled` takes them out of `unread`. What waits for a group is opened
@@ -142,7 +147,8 @@ pub(crate) fn delete(ids: &[String], chat: &str, who: &str, rank: i64, at: u64) 
     let values = || Vec::from([(&*ids).into(), chat.into(), who.into(), rank.into()]);
     vec![
         Statement::new(
-            "INSERT INTO deleted (what, id, chat, at) SELECT 'message', id, ?2, ?5 FROM
+            "INSERT INTO deleted (what, id, chat, at, by)
+             SELECT 'message', id, ?2, ?5, iif(?4 = 1 OR sender = ?3, NULL, ?3) FROM
                  (SELECT id, chat, sender FROM message UNION ALL SELECT id, chat, sender FROM outside)
              WHERE id IN (SELECT value FROM json_each(?1)) AND chat = ?2
                  AND (?4 = 1 OR sender = ?3 OR EXISTS (SELECT 1 FROM reign
@@ -154,7 +160,7 @@ pub(crate) fn delete(ids: &[String], chat: &str, who: &str, rank: i64, at: u64) 
             "INSERT INTO early (message, what, sender, chat, rank)
              SELECT value, 'delete', ?3, ?2, ?4 FROM json_each(?1)
              WHERE NOT EXISTS (SELECT 1 FROM deleted
-                 WHERE what = 'message' AND id = value AND chat = ?2)
+                 WHERE what = 'message' AND id = value AND chat = ?2 AND by IS NULL)
              ON CONFLICT DO UPDATE SET rank = max(rank, excluded.rank)",
             values(),
         ),

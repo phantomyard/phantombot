@@ -1,11 +1,12 @@
 //! What a person does with a group or task, and how it is saved. What a group is stands in
 //! `room.rs`, and what comes in about one in `group_news.rs`.
 use nostr::PublicKey;
-use phantomyard_chat_protocol::crypto::{hand_over, Rumor};
+use phantomyard_chat_protocol::crypto::{hand_over, leaving, Rumor};
 use serde_json::{json, Value as Json};
 
 use crate::deletes::wipe;
 use crate::messages::views_in;
+use crate::proofs;
 use crate::receiving::{chat_of, handled};
 use crate::relays::{outgoing, Packet};
 use crate::requests::Request;
@@ -176,6 +177,7 @@ impl Core {
             group_kind: task.then(|| "session".into()),
             supersedes_group_id: None,
             admin_proofs: Vec::new(),
+            is_said: false,
         };
         let to: Vec<PublicKey> = keys
             .into_iter()
@@ -326,8 +328,9 @@ impl Core {
         };
         let new = key(who).filter(|_| room.state.has(who) && who != self.me());
         let now = self.next_time(out);
-        let proof =
-            new.and_then(|new| hand_over(&mut out.random, &self.keys, group, &new, now).ok());
+        let after = proofs::last(&room.state.proofs).unwrap_or_default();
+        let proof = new
+            .and_then(|new| hand_over(&mut out.random, &self.keys, group, &new, after, now).ok());
         let Some(proof) = proof else {
             return self.failed("this is no member of the group");
         };
@@ -357,12 +360,21 @@ impl Core {
                 "the admin cannot leave: make someone else admin, or delete the group"
             });
         }
+        let (now, to) = (self.next_time(out), self.others(&room));
         let what = if for_everyone {
             What::End
         } else {
-            What::Leave { told: Vec::new() }
+            // They may have made us admin, and then this says who is next (GRP-047).
+            let next = to.iter().min();
+            let after = proofs::last(&room.state.proofs).unwrap_or_default();
+            let proof = next.and_then(|next| {
+                leaving(&mut out.random, &self.keys, group, next, after, now).ok()
+            });
+            What::Leave {
+                told: Vec::new(),
+                proof: proof.map(|proof| json!(proof)),
+            }
         };
-        let (now, to) = (self.next_time(out), self.others(&room));
         let packets = self.tell(&mut room, what, &to, now);
         self.save_room(room, packets, How::Asked, out);
     }
@@ -412,8 +424,14 @@ impl Core {
                 [id.into()],
             ));
             batch.extend(sort_out(id));
+            // An end that turned out to be false keeps nothing out.
+            batch.push(Statement::new(
+                "UPDATE deleted SET at = ?2 WHERE what = 'chat' AND id = ?1 AND at > ?2",
+                [id.into(), (room.facts.gone as i64).into()],
+            ));
         } else {
-            batch.extend(wipe(id, room.facts.gone, room.facts.gone, false));
+            let until = room.facts.gone.max(room.facts.said_gone);
+            batch.extend(wipe(id, room.facts.gone, until, false));
         }
         if !went.is_empty() {
             batch.extend(without(id, &json!(went).to_string()));
@@ -441,13 +459,13 @@ impl Core {
         if live {
             let me = self.me();
             // What waits about a message that is back. Not for those who went now.
-            self.relays.read_packets(&rows[6], self.now);
+            self.relays.read_packets(&rows[7], self.now);
             self.relays.withdraw(|_, packet| {
                 let gone = after.went.contains(&packet.reader.to_hex());
                 gone && packet.is_about_a_message() && chat_of(&packet.event, &me) == id
             });
             // What [`sort_out`] deleted, took out and put back.
-            let (deleted, gone, back) = (&rows[2], &rows[4], &rows[5]);
+            let (deleted, gone, back) = (&rows[3], &rows[5], &rows[6]);
             self.messages_gone(deleted);
             self.messages_gone(gone);
             let changed = !(gone.is_empty() && back.is_empty() && after.went.is_empty());
@@ -517,13 +535,18 @@ pub(crate) use columns;
 /// Deletes what somebody deleted who was admin then, takes out what was written by
 /// somebody who was not in the group then, or sent on by somebody who was not admin, and
 /// puts back what was taken out and does count, as the changes of the group are now. It is
-/// as read or unread as it was. The first returns the ids that are deleted, the third those
-/// that went, the fourth those that are back, and the fifth what waits to be sent about these.
-fn sort_out(group: &str) -> [Statement; 7] {
+/// as read or unread as it was. The second returns the ids that are deleted, the fourth those
+/// that went, the fifth those that are back, and the sixth what waits to be sent about these.
+fn sort_out(group: &str) -> [Statement; 8] {
     let id = || Vec::from([group.into()]);
     let new = |sql| Statement::new(sql, id());
     [
-        new("INSERT INTO deleted (what, id, chat, at) SELECT 'message', message, chat, at FROM deleted_by_admin AS d
+        new(
+            "DELETE FROM deleted WHERE chat = ?1 AND by IS NOT NULL AND NOT EXISTS (
+                 SELECT 1 FROM deleted_by_admin AS d WHERE d.chat = ?1 AND message = id)",
+        ),
+        new("INSERT INTO deleted (what, id, chat, at, by)
+                 SELECT 'message', message, chat, at, who FROM deleted_by_admin AS d
                  WHERE chat = ?1 AND EXISTS (
                      SELECT 1 FROM message WHERE id = d.message AND chat = ?1
                      UNION ALL SELECT 1 FROM outside WHERE id = d.message AND chat = ?1)

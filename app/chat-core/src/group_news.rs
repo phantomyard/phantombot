@@ -11,7 +11,7 @@ use crate::messages::{tag, views_in};
 use crate::receiving::handled;
 use crate::records::{Entry, Group};
 use crate::relays::Packet;
-use crate::room::{admin_after, is_group, is_old, Fact, Room, What};
+use crate::room::{is_group, is_old, Fact, Room, What};
 use crate::{history, reactions, sending, Core, Outside, Then, Write};
 
 impl Core {
@@ -28,14 +28,12 @@ impl Core {
         let said: Json = serde_json::from_str(&rumor.content).unwrap_or_default();
         let kind = said["type"].as_str().unwrap_or_default();
         let is_control = tag(rumor, "control").is_some();
-        let gone = self.rooms.get(&group).map_or(0, |room| room.facts.gone);
-        if !is_group(&group) || at / 1000 <= gone / 1000 || is_control && said["groupId"] != *group
-        {
+        if !is_group(&group) || is_control && said["groupId"] != *group {
             return self.ignore(envelope, out);
         }
         let change = serde_json::from_value(said.clone()).ok();
         if let Some(mut what) = change.filter(|_| is_control) {
-            if let What::Leave { told } = &mut what {
+            if let What::Leave { told, .. } = &mut what {
                 let named = rumor
                     .tags
                     .iter()
@@ -49,10 +47,10 @@ impl Core {
             let by = by.to_owned();
             return self.take_in_fact(event, rumor, (group, Fact { at, by, what }), out);
         }
-        if self.people.is_blocked(by) {
+        let room = self.rooms.get(&group);
+        if self.people.is_blocked(by) || room.is_some_and(|room| room.is_over(at)) {
             return self.ignore(envelope, out);
         }
-        let room = self.rooms.get(&group);
         let Some(room) = room.filter(|r| r.is_live() && r.state.had(by, at)) else {
             // Perhaps we do not know yet that they are a member, or that we are.
             return self.wait_for(event, rumor, out);
@@ -144,25 +142,36 @@ impl Core {
             }
             last = last.max(as_of.unwrap_or(0));
         }
+        fact.check(&group);
+        if matches!(fact.what, What::Admin { proof: None, .. }) {
+            return self.ignore(envelope, out);
+        }
         let known = by == me || self.people.is_contact(&by);
         let mut room = self.rooms.get(&group).cloned();
         let mut room = room.take().unwrap_or_else(|| Room::new(&group));
+        if room.was_taken(&fact.what) {
+            room.facts.gone = room.facts.gone.min(fact.at.saturating_sub(1_000));
+        }
+        if room.is_over(fact.at) {
+            return self.ignore(envelope, out);
+        }
         let counts = if room.is_live() {
-            if fact.at / 1000 < room.start().0 / 1000 || room.facts.list.contains(&fact) {
+            let is_older = fact.at / 1000 < room.start().0 / 1000;
+            // A better proof counts also if it is older. Then the rest from that time may too.
+            let is_better = room.state.gives_way(&fact.what);
+            if room.facts.list.contains(&fact) || is_older && !room.state.is_said && !is_better {
                 return self.ignore(envelope, out);
             }
-            room.facts.allows(&fact)
+            is_better || !is_older && room.facts.allows(&fact)
         } else {
             if self.people.is_blocked(&by) {
                 return self.ignore(envelope, out);
             }
-            let invited = |members: &Vec<String>, proofs: &Vec<Json>| {
-                members.contains(&me)
-                    && members.contains(&by)
-                    && admin_after(&group, proofs).as_ref() == Some(&by)
-            };
-            matches!(&fact.what, What::Start { member_pubkeys, admin_proofs, .. }
-                if known && invited(member_pubkeys, admin_proofs))
+            // Who is not in the group believes the one who invites them (GRP-047). If that is a
+            // false group, the real admin can still invite them to the real one.
+            let old_word = fact.at / 1000 <= room.facts.said_gone / 1000;
+            matches!(&fact.what, What::Start { member_pubkeys: all, is_said, .. }
+                if known && all.contains(&me) && all.contains(&by) && !(*is_said && old_word))
         };
         if !counts || last > out.clock.now_ms() + AHEAD_MS {
             return self.wait_for(event, rumor, out);
@@ -212,7 +221,7 @@ impl Core {
         let mut packets = Vec::new();
         for fact in room.facts.list.iter().filter(|fact| fact.at > since) {
             let (what, told, at, was_ours) = match &fact.what {
-                What::Leave { told } => {
+                What::Leave { told, .. } => {
                     let tells = |room: &Room| {
                         let then = room.facts.until(fact.at);
                         then.tells(&me, &fact.by, told, fact.at)

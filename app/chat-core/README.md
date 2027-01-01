@@ -69,6 +69,7 @@ envelope, and gets a new one at every attempt (MSG-021).
 | `groups.rs` | what a person does with a group or task, and how it is saved with all that follows from it |
 | `group_news.rs` | what comes in about a group, and groups from another device of this account |
 | `room.rs` | what a group is, worked out from its changes |
+| `proofs.rs` | the signatures that say who is admin |
 | `history.rs` | what a new member gets to see |
 | `requests.rs` | what a phantom may ask |
 | `marks.rs` | archive, pin, "marked as unread", mute |
@@ -128,9 +129,14 @@ up with the same group, and a change from someone who was not admin at that mome
 - When we leave, are removed, or the group is deleted, the changes go and only their date stays, in `facts.gone`. What is not later
   than that second is old. An invitation that is later brings the group back, whatever came first: what waits for the group is opened again when it goes, and
   messages from after that second go into `outside`, where they count again with the invitation (DEL-061).
-- An admin who leaves in an older app: the member with the lowest key becomes admin (GRP-047).
-- **Handing over** (GRP-046): the key in the group's id proves who the first admin was. Each hand-over has an event, signed by the
-  admin of that time (kind 78, never sent by itself), and an invitation has all of them. So a new member can check the later admin.
+- **Who is admin is proven by signatures** (`proofs.rs`, GRP-046, GRP-047). The key in the group's id says who the first one was. Each hand-over and each leaving has an event, signed by who
+  does it (kind 78, never sent by itself), and an invitation has those that made somebody admin. The form is in `../behaviour/sync-format.md`.
+  - Each names the one before it, so a hand-over that comes before the one it follows waits, and no date can put another one in its place. Whoever knows one keeps to it (`proofs::is_taken`).
+  - What is signed wins from what is only said: a change with an older date that would end the group, or take out who handed it over or got it, counts for nothing (`Facts::is_denied`).
+  - Who leaves as admin in an older app signs nothing. The member with the lowest key becomes admin, and there is no proof of that. Who is not in the group believes the one who invites them,
+    if that is a contact (`State::is_said`). What the group is then goes, as if it had never been, when somebody invites them who can prove that they are admin (`State::gives_way`). `Facts::said_gone`
+    keeps the end of such a group, so it does not keep the real one out. Who is a member goes by what they know.
+  - What an admin deleted only by that right has their key in `deleted.by`. If they turn out not to have been admin, the message can come again.
 - **Someone who changes a group may not know all its members yet** (GRP-046). The app of who was admin at that time tells the others.
   - `Core::pass_on`: a change that came in now. It goes to all whom its writer did not name, and to those we invited after it and so without it, also after we handed the group over.
     Any other change by another own device is that device's to tell.
@@ -296,8 +302,13 @@ A message that has failed is not in memory any more; only "try again" brings it 
   conversation that the admin's app sends (GRP-043). That part is chosen when the member is added: what reaches the admin later, or was out of sight then, is not in it.
 - What a new member has got of the earlier conversation stays there when it goes out of sight for the admin later, until the new member hears the same news. If its writer
   deletes it for everyone without knowing of the new member, it stays there too.
-- If an admin hears late of hand-overs from before their own time, one after the other, the group can have another admin for a moment. Whom they added is out of it then, and what was
-  still waiting of the earlier conversation does not reach that person any more.
+- If late news changes who was admin, the group can have another admin for a moment. Whom the admin added is out of it then, and what was still waiting of the earlier conversation does not
+  reach that person any more.
+- Somebody who was admin can still send a name, an addition or a removal with a date from that time. It looks the same as real news that is late. The admin of now can put it right.
+  If they left with today's app, without a signature, that also goes for a hand-over and for a removal of the next admin.
+- Somebody who leaves with today's app, and is made admin by one who has not heard of it: who hears of the leaving only from that one still has them as admin. The hand-over is signed, and the leaving is not.
+- Two devices of one admin that hand over to different people without knowing of each other: each member keeps the one they heard of first. Any rule that chooses one could be used by somebody who was admin to take the
+  group back.
 - Somebody who leaves without knowing the newest admin, when those who were admin before have left too, or never hear of it: the newest admin and whom they invite still have them as a
   member until they remove them. It is the same if the newest admin had just removed them and added them again.
 - Somebody who left and was added again before the admin heard of the leaving: who was not told of it by themselves may still see what they wrote in between. The admin does not pass it on, because
