@@ -2,7 +2,7 @@
 
 Themes, colours and the parts of the look that people asked for. The look and
 feel stays; how it is made does not. Drawings for people without a picture are in
-`contacts.md`.
+`contacts.md`. Colours, sizes and parts are in `../DESIGN.md`.
 
 ## Themes
 
@@ -45,7 +45,7 @@ In Graphite, your bubbles and the open chat in the list have the same light blue
 - Sources: P512, P461, T:e2e/e2e-graphite-out-bubble
 
 ### LOK-011 Everything can be read
-Text, time, ticks, links and the lines in the open chat stand out enough in every theme, light and dark: at least 4.5 to 1. What has the focus can be seen.
+Text, time, ticks, links and the lines of text in the row of the open chat stand out enough in every theme, light and dark: at least 4.5 to 1. What has the focus can be seen.
 - Bug: the time in your own message and links in the dark were too faint.
 - Test: measure every kind of text on every background in each theme.
 - Old app: "No messages here yet" in an empty chat is white on nearly white in light mode (seen on the live app).
