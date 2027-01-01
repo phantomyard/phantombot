@@ -838,3 +838,41 @@ fn del_082_own_messages_go_for_everyone_and_the_admin_deletes_any() {
     world.settle();
     assert_eq!(world.stored(all[1], &group), ["stays"]);
 }
+
+#[test]
+fn grp_003_a_damaged_change_from_another_app_changes_nothing() {
+    let mut world = World::new();
+    let ben = world.device("ben");
+    world.settle();
+    let (group, now) = (own_id("anna"), world.now());
+    // As long as a key, and no point of the curve.
+    let no_key = "f".repeat(64);
+    let mut damaged = create("Harbour", &["anna", "ben"]);
+    let members = damaged["memberPubkeys"].as_array_mut().unwrap();
+    members.push(no_key.clone().into());
+    world.deliver(control("anna", "ben", &group, damaged, now));
+    world.settle();
+    assert!(world.chat(ben, &group).is_none());
+    let whole = create("Harbour", &["anna", "ben"]);
+    world.deliver(control("anna", "ben", &group, whole, now + 1));
+    for (n, change) in [
+        json!({"type": "group_add_member", "targetPubkey": no_key}),
+        json!({"type": "group_add_member"}),
+        named(" \n"),
+        json!({"type": "group_info_update", "groupName": 5}),
+        json!({"type": "group_admin_transfer", "adminPubkey": no_key}),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        world.deliver(control("anna", "ben", &group, change, now + 2 + n as u64));
+    }
+    for _ in 0..2 {
+        world.settle();
+        assert_eq!(
+            face(&world, ben, &group),
+            faced("Harbour", "anna", &["anna", "ben"])
+        );
+        world.restart(ben);
+    }
+}
