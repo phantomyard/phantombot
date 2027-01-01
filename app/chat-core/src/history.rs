@@ -1,12 +1,15 @@
 //! What a new member gets to see of the conversation (GRP-043, GRP-044).
 use nostr::PublicKey;
+use phantomyard_chat_protocol::group_control::rumor_instant;
 use phantomyard_chat_protocol::numbers::message_position;
 use serde_json::{json, Value as Json};
 
 use crate::groups::{text, AHEAD_MS};
-use crate::messages::{Message, State};
+use crate::messages::{tag, Message, State};
+use crate::relays::Packet;
 use crate::room::{key, Room};
-use crate::store::{Row, Statement};
+use crate::store::{Answer, Row, Statement, Value};
+use crate::{After, Core, Outside};
 
 const MOST: usize = 400;
 const MOST_TEXT: usize = 32 * 1024;
@@ -14,10 +17,11 @@ const MOST_TEXT: usize = 32 * 1024;
 /// as large, and takes no more than 65,535.
 const PART: usize = 34_000;
 
-/// The last messages of the people who are in the group now, newest first.
+/// Which are the last messages of the people who are in the group now, newest first, with
+/// their size.
 pub(crate) fn last(room: &Room) -> Statement {
     Statement::new(
-        "SELECT id, sender, text, written_at, reply_to FROM message
+        "SELECT id, length(CAST(text AS BLOB)) FROM message
          WHERE chat = ?1 AND sender IN (SELECT value FROM json_each(?2))
              AND (state IS NULL OR state >= 0)
          ORDER BY written_at DESC, id DESC LIMIT ?3",
@@ -29,42 +33,114 @@ pub(crate) fn last(room: &Room) -> Statement {
     )
 }
 
-/// The messages with these for `new`, each small enough for an envelope.
-pub(crate) fn parts(rows: &[Row], new: &PublicKey) -> Vec<Json> {
-    let (mut parts, mut items, mut size, mut total) = (Vec::new(), Vec::new(), 0, 0);
-    let whole = |items: Vec<Json>| {
-        json!({
-            "type": "group_history_backfill", "historyTargetPubkey": new.to_hex(),
-            "historyItems": items,
-        })
-    };
+/// The ids of as many of these as a new member gets.
+pub(crate) fn newest(rows: &[Row]) -> Vec<String> {
+    let mut total = 0;
+    let fits = rows.iter().take_while(|row| {
+        total += row.integer(1).unwrap_or(0) as usize;
+        total <= MOST_TEXT
+    });
+    let ids = fits.filter_map(|row| Some(row.text(0).ok()?.to_owned()));
+    ids.collect()
+}
+
+/// Who in this group, or in any, has to get something now: the chat, the person, and the
+/// date for it.
+pub(crate) fn waiting(chat: Option<&str>) -> Statement {
+    Statement::new(
+        "SELECT chat, reader, max(at) FROM older WHERE ?1 IS NULL OR chat = ?1
+         GROUP BY chat, reader",
+        [chat.map_or(Value::Null, Value::from)],
+    )
+}
+
+/// As much as fits in an envelope of the messages in `rows` for `new`, and their ids. Also
+/// of those that fit in none: they must not hold up the others.
+fn part(rows: &[Row], new: &PublicKey) -> (Json, Vec<String>) {
+    let (mut items, mut ids, mut size, mut total) = (Vec::new(), Vec::new(), 0, 0);
     for row in rows {
         let (Ok(id), Ok(sender), Ok(words), Ok(at)) =
             (row.text(0), row.text(1), row.text(2), row.integer(3))
         else {
             continue;
         };
-        total += words.len();
-        if total > MOST_TEXT {
-            break;
-        }
         let item = json!({
             "rumorId": id, "senderPubkey": sender, "createdAt": at / 1000,
             "payload": text(words, row.text(4).ok(), at as u64),
         });
         // It is a text in a text there.
         let bytes = json!(item.to_string()).to_string().len();
-        if size + bytes > PART && !items.is_empty() {
-            parts.push(whole(std::mem::take(&mut items)));
-            size = 0;
+        if bytes <= PART && words.len() <= MOST_TEXT {
+            size += bytes;
+            total += words.len();
+            if size > PART || total > MOST_TEXT {
+                break;
+            }
+            items.push(item);
         }
-        size += bytes;
-        items.push(item);
+        ids.push(id.to_owned());
     }
-    if !items.is_empty() {
-        parts.push(whole(items));
+    let content = json!({
+        "type": "group_history_backfill", "historyTargetPubkey": new.to_hex(),
+        "historyItems": items,
+    });
+    (content, ids)
+}
+
+impl Core {
+    /// Something for a new member that waits, without what it will say.
+    pub(crate) fn older(&self, chat: &str, to: PublicKey, ids: Vec<String>, at: u64) -> Packet {
+        let event = self.group_control(chat, &[to], json!({}), at);
+        Packet::new(event, to, "").older(ids)
     }
-    parts
+
+    /// Takes over what [`waiting`] found.
+    pub(crate) fn older_waits(&mut self, rows: &[Row]) {
+        let packets = rows.iter().filter_map(|row| {
+            let to = key(row.text(1).ok()?)?;
+            Some(self.older(
+                row.text(0).ok()?,
+                to,
+                Vec::new(),
+                row.integer(2).ok()? as u64,
+            ))
+        });
+        self.relays.add(packets.collect(), self.now);
+    }
+
+    /// Their turn has come: reads what there is for them at this moment.
+    pub(crate) fn read_older(&mut self, out: &mut Outside) {
+        for (number, packet) in std::mem::take(&mut self.relays.to_read) {
+            let chat = tag(&packet.event, "group").unwrap_or_default();
+            let read = Statement::new(
+                "SELECT m.id, sender, text, written_at, reply_to
+                 FROM older JOIN message AS m ON m.id = older.message AND m.chat = older.chat
+                 WHERE older.chat = ?1 AND reader = ?2 ORDER BY written_at DESC, m.id DESC",
+                [chat.into(), (&*packet.reader.to_hex()).into()],
+            );
+            self.submit(vec![read], After::Older(number, packet), out);
+        }
+    }
+
+    /// Sends it in this step, so the text never waits.
+    pub(crate) fn older_found(
+        &mut self,
+        (number, packet): (u64, Packet),
+        answer: Answer,
+        out: &mut Outside,
+    ) {
+        // If it failed: at the next attempt.
+        let Ok(rows) = answer else { return };
+        let (content, ids) = part(&rows[0], &packet.reader);
+        if content["historyItems"] == json!([]) {
+            self.relays.withdraw(|n, _| n == number);
+            return;
+        }
+        let chat = tag(&packet.event, "group").unwrap_or_default();
+        let at = rumor_instant(&packet.event);
+        let event = self.group_control(chat, &[packet.reader], content, at);
+        self.relays.give_older(number, event, ids, self.now, out);
+    }
 }
 
 /// Saves what the admin sent, if it is for `me` and could be true. It counts as read.

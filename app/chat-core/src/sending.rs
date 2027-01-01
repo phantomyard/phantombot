@@ -9,7 +9,7 @@ use crate::messages::{self, folded, position, tag, views, Message, State};
 use crate::people::Role;
 use crate::relays::Packet;
 use crate::store::{Answer, Statement, Value};
-use crate::{groups, reactions, Change, Core, Held, Outside, Then, Write};
+use crate::{groups, history, reactions, Change, Core, Held, Outside, Then, Write};
 
 /// In characters. A longer text goes out as several messages (MSG-006).
 const LONGEST: usize = 4096;
@@ -369,6 +369,14 @@ impl Core {
     /// tick, unless there is nobody else.
     pub(crate) fn confirmed(&mut self, packet: Packet, out: &mut Outside) {
         let id = &packet.event.id;
+        if packet.is_older() {
+            let chat = tag(&packet.event, "group");
+            let mut batch = vec![packet.remove(), history::waiting(chat)];
+            batch.extend(views(&[], ""));
+            let mut write = Write::new(format!("{id} {}", packet.reader), batch);
+            write.then = Then::Older;
+            return self.keep(write, out);
+        }
         let mut batch = vec![packet.remove()];
         if packet.reader != self.keys.public_key() || tag(&packet.event, "p").is_none() {
             let sent = [(&**id).into(), (State::Sent as i64).into()];

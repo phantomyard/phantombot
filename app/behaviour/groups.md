@@ -212,9 +212,9 @@ The invitation, the member list, a new name and the older messages can come in a
 - Sources: P367, I376, T:phantomchat/group-history-backfill-cold-join, T:phantomchat/group-add-member-convergence
 
 ### GRP-043 A new member sees the last part of the conversation
-The admin's app sends the newest messages to that person: up to 32 KB of text and at most 400 messages, with writer, time, answers and files. Messages of people who have left are not included. They come in without an unread number, a sound or a notification. If the writer's own copy of one comes too, it takes its place: what the writer changed, the reactions and the answers stay, and what was read stays read.
+The admin's app sends the newest messages to that person: up to 32 KB of text and at most 400 messages, with writer, time, answers and files. Messages of people who have left are not included. They come in without an unread number, a sound or a notification. If the writer's own copy of one comes too, it takes its place: what the writer changed, the reactions and the answers stay, and what was read stays read. What counts is the moment it goes out: a message that was deleted or does not count any more by then (DEL-065) is not sent, an edited one goes with its new text, and the others go all the same. A message that counts again is sent too. Somebody who is taken out again before that gets nothing.
 - Bug: a new member saw an empty chat. An earlier limit cut off the newest messages and not the oldest.
-- Test: add someone to a group with 1,000 messages. The latest are there, in order, and count as read. A photo opens.
+- Test: add someone to a group with 1,000 messages. The latest are there, in order, and count as read. A photo opens. Add someone while no relay takes anything. Then delete a message, edit one, let late news say that the writer of one was out, take the new member out again, each with and without a restart. Connect and look at what is sent.
 - Sources: P367, T:phantomchat/group-history-backfill, T:phantomchat/group-history-backfill-api
 
 ### GRP-044 Nobody can plant old messages

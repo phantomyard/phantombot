@@ -282,10 +282,10 @@ impl Core {
             let content = content(&room.whole(), &self.me(), &room);
             let invitation = self.group_control(&group, &[new], content, at);
             packets.push(Packet::new(invitation, new, ""));
-            for content in history::parts(&rows[0], &new) {
+            let ids = history::newest(&rows[0]);
+            if !ids.is_empty() {
                 let now = self.next_time(out);
-                let part = self.group_control(&group, &[new], content, now);
-                packets.push(Packet::new(part, new, ""));
+                packets.push(self.older(&group, new, ids, now));
             }
         }
         self.save_room(room, packets, how, out);
@@ -430,6 +430,7 @@ impl Core {
             let me = self.me();
             // What waits about a message that is back. Not for those who went now.
             self.relays.read_packets(&rows[6], self.now);
+            self.older_waits(&rows[7]);
             self.relays.withdraw(|_, packet| {
                 let gone = after.went.contains(&packet.reader.to_hex());
                 gone && packet.is_about_a_message() && chat_of(&packet.event, &me) == id
@@ -504,8 +505,9 @@ macro_rules! columns {
 /// somebody who was not in the group then, or sent on by somebody who was not admin, and
 /// puts back what was taken out and does count, as the changes of the group are now. It is
 /// as read or unread as it was. The first returns the ids that are deleted, the third those
-/// that went, the fourth those that are back, and the fifth what waits to be sent about these.
-fn sort_out(group: &str) -> [Statement; 7] {
+/// that went, the fourth those that are back, the fifth what waits to be sent about these,
+/// and the sixth which new members have to get something.
+fn sort_out(group: &str) -> [Statement; 8] {
     let id = || Vec::from([group.into()]);
     let new = |sql| Statement::new(sql, id());
     [
@@ -539,6 +541,7 @@ fn sort_out(group: &str) -> [Statement; 7] {
              FROM outside WHERE chat = ?1 ON CONFLICT DO NOTHING RETURNING id"
         )),
         outgoing(Some(group)),
+        history::waiting(Some(group)),
         new("DELETE FROM outside WHERE chat = ?1
                  AND EXISTS (SELECT 1 FROM message WHERE message.id = outside.id)"),
         // The newest of each, however much somebody sends.

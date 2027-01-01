@@ -96,6 +96,7 @@ END;
 CREATE TRIGGER group_written AFTER INSERT ON group_chat BEGIN
   DELETE FROM profile WHERE id NOT IN (SELECT id FROM known);
   DELETE FROM early WHERE what = 'tick' AND sender NOT IN (SELECT id FROM known);
+  DELETE FROM older WHERE chat = new.id AND reader NOT IN (SELECT id FROM member WHERE chat = new.id);
 END;
 
 -- When somebody was not in a group: from `since` until just before `until`.
@@ -239,6 +240,7 @@ CREATE TRIGGER deleted_message AFTER INSERT ON deleted WHEN new.what = 'message'
   DELETE FROM message WHERE id = new.id;
   DELETE FROM early WHERE message = new.id AND (what = 'tick' OR chat = new.chat);
   DELETE FROM reaction WHERE message = new.id AND chat = new.chat;
+  DELETE FROM older WHERE message = new.id AND chat = new.chat;
   DELETE FROM unconfirmed WHERE message = new.id;
   DELETE FROM outgoing WHERE about = new.id;
   DELETE FROM outside WHERE id = new.id;
@@ -276,8 +278,21 @@ CREATE INDEX outgoing_about ON outgoing (about);
 CREATE TRIGGER outside_gone AFTER DELETE ON outside
 WHEN old.given_by IS NOT '' AND NOT EXISTS (SELECT 1 FROM message WHERE id = old.id) BEGIN
   DELETE FROM outgoing WHERE about = old.id;
+  DELETE FROM older WHERE message = old.id AND chat = old.chat;
   DELETE FROM unconfirmed WHERE message = old.id;
 END;
+
+-- The older messages that a new member still has to get from us (GRP-043). Never the text:
+-- that is read from `message` when it goes out. So what was deleted or is out of sight by
+-- then does not go, and what comes back does.
+CREATE TABLE older (
+  chat TEXT NOT NULL,
+  reader TEXT NOT NULL,
+  message TEXT NOT NULL,
+  at INTEGER NOT NULL, -- when they were added: the date of what is sent
+  PRIMARY KEY (chat, reader, message)
+) STRICT, WITHOUT ROWID;
+CREATE INDEX older_message ON older (message);
 
 -- Envelopes that need no second look.
 CREATE TABLE handled (event TEXT PRIMARY KEY) STRICT, WITHOUT ROWID;

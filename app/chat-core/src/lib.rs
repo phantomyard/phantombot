@@ -301,6 +301,8 @@ enum After {
     /// What new members will see of this group was looked up.
     Adding(String, Vec<String>, groups::How),
     Room(Box<groups::After>),
+    /// What there is for a new member was looked up: the number of the packet, and the packet.
+    Older(u64, Packet),
     Marked(String),
 }
 
@@ -324,6 +326,8 @@ enum Then {
     Profile,
     /// The ids of messages that are gone.
     Deleted,
+    /// A new member got a part of the older messages. What is left for them.
+    Older,
     Room(Box<groups::After>),
 }
 
@@ -485,6 +489,9 @@ impl Core {
                     self.add_with_history((group, members, how), answer, out);
                 }
                 Some(After::Room(after)) => self.room_saved(*after, answer, out),
+                Some(After::Older(number, packet)) => {
+                    self.older_found((number, packet), answer, out);
+                }
                 Some(After::Marked(chat)) => self.marked(chat, answer, out),
                 None => {}
             },
@@ -519,6 +526,7 @@ impl Core {
                 for packet in self.relays.wake(now, out) {
                     self.gave_up(&packet, out);
                 }
+                self.read_older(out);
                 let some = self.later.len().min(relays::AT_ONCE);
                 for (event, rumor) in self.later.drain(..some).collect::<Vec<_>>() {
                     self.take_in(event, rumor, out);
@@ -651,6 +659,7 @@ impl Core {
                     Then::Open(chat) => self.open_again(chat, &rows[0], out),
                     Then::Profile => self.profile_saved(&rows[0]),
                     Then::Deleted => self.messages_gone(&rows[0]),
+                    Then::Older => self.older_waits(&rows[1]),
                     _ => {}
                 }
                 if let Some(next) = next {
@@ -703,6 +712,7 @@ impl Core {
         batch.extend(people::stored());
         batch.push(room::stored());
         batch.extend(self.relays.stored());
+        batch.push(history::waiting(None));
         batch.extend(deletes::forget_outside(out.clock.now_ms()));
         self.submit(batch, After::Start, out);
     }
@@ -731,6 +741,7 @@ impl Core {
         self.people_changed(out);
         self.read_waiting(None);
         self.relays.read(&rows[10..], self.now);
+        self.older_waits(&rows[13]);
         for input in std::mem::take(&mut self.early) {
             self.happened(input, out);
         }

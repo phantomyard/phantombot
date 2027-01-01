@@ -1,0 +1,598 @@
+//! What a new member still has to get of the conversation, and what becomes of its messages
+//! before it goes out (GRP-043, DEL-065). Anna is the admin, and Ben was it before her.
+use nostr::Event;
+use phantomyard_chat_core::Command;
+use phantomyard_chat_protocol::crypto::unwrap_nip17;
+use serde_json::{json, Value};
+
+use crate::groups::{control, create, text};
+use crate::members::{added, handed, history, own_id, removed};
+use crate::world::{id, keys, World};
+
+/// Longer than any wait between two attempts.
+const LONG: u64 = 1_500_000;
+
+struct Harbour {
+    world: World,
+    anna: usize,
+    start: u64,
+    groups: Vec<String>,
+}
+
+fn rumor(event: &Event) -> String {
+    unwrap_nip17(event, &keys("anna")).unwrap().id
+}
+
+/// Anna's device with so many groups. Carl has written "before", at 4 seconds "hidden" and
+/// then "after" in each, with its number.
+fn harbour(groups: usize) -> Harbour {
+    let mut world = World::new();
+    let anna = world.device("anna");
+    world.settle();
+    let group = |n: usize| match n {
+        0 => own_id("ben"),
+        _ => format!("{}{n:032x}", id("ben")),
+    };
+    let start = world.now();
+    let it = Harbour {
+        world,
+        anna,
+        start,
+        groups: (0..groups).map(group).collect(),
+    };
+    it.with_messages()
+}
+
+impl Harbour {
+    fn with_messages(mut self) -> Self {
+        for (n, group) in self.groups.clone().into_iter().enumerate() {
+            let hands_over = handed("ben", "anna", &group, self.start + 7_000);
+            let members = create("Harbour", &["anna", "ben", "carl"]);
+            for event in [
+                self.news(n, members, 0),
+                self.carls(n, "before", 1_000),
+                self.carls(n, "hidden", 4_000),
+                self.carls(n, "after", 6_000),
+                self.news(n, hands_over, 7_000),
+            ] {
+                self.world.deliver(event);
+            }
+        }
+        self.world.wait(10_000);
+        self
+    }
+
+    fn news(&self, n: usize, content: Value, at: u64) -> Event {
+        control("ben", "anna", &self.groups[n], content, self.start + at)
+    }
+
+    fn carls(&self, n: usize, words: &str, at: u64) -> Event {
+        let words = format!("{words} {n}");
+        text("carl", "anna", &self.groups[n], &words, self.start + at)
+    }
+
+    /// Late news: Carl was out of this group when he wrote "hidden".
+    fn hides(&mut self, n: usize) {
+        self.hears(self.news(n, added("carl"), 5_000));
+        self.hears(self.news(n, removed("carl"), 2_000));
+        assert_eq!(self.count("SELECT 1 FROM outside"), 1);
+    }
+
+    /// And later news: he was back before that.
+    fn shows(&mut self, n: usize) {
+        self.hears(self.news(n, added("carl"), 3_000));
+        assert_eq!(self.count("SELECT 1 FROM outside"), 0);
+    }
+
+    fn hears(&mut self, event: Event) {
+        self.world.deliver(event);
+        self.world.settle();
+    }
+
+    fn command(&mut self, command: Command) {
+        self.world.command(self.anna, command);
+        self.world.settle();
+    }
+
+    fn adds(&mut self, n: usize, who: &[&str]) {
+        for name in who {
+            self.world.knows(self.anna, name, None);
+        }
+        let members = who.iter().map(|who| id(who)).collect();
+        let group = self.groups[n].clone();
+        self.command(Command::AddMembers { group, members });
+    }
+
+    fn restart_if(&mut self, restarts: bool) {
+        if restarts {
+            self.world.restart(self.anna);
+            self.world.settle();
+        }
+    }
+
+    /// The relay takes nothing of ours. We still hear the news.
+    fn refuses(&mut self) {
+        self.world.relays[0].refuses = true;
+    }
+
+    fn connects(&mut self) {
+        self.world.relay_goes_away(0);
+        self.world.relays[0].refuses = false;
+        self.world.relay_comes_back(0);
+        self.world.wait(LONG);
+    }
+
+    fn count(&mut self, rows: &'static str) -> usize {
+        self.world.sql(self.anna, rows, &[]).len()
+    }
+
+    /// The id of one of Carl's messages in the first group.
+    fn id_of(&self, words: &str) -> String {
+        let at = [("before", 1_000), ("hidden", 4_000), ("after", 6_000)];
+        let (_, at) = at.into_iter().find(|(name, _)| *name == words).unwrap();
+        rumor(&self.carls(0, words, at))
+    }
+
+    /// The older texts a relay has for `who`, each as often as it is there. None of these
+    /// envelopes is empty.
+    fn got(&self, who: &str) -> Vec<String> {
+        texts(self.world.relays[0].events.iter(), who)
+    }
+
+    /// The same of all that was sent since this line of the log, taken or not.
+    fn sent_since(&self, line: usize, who: &str) -> Vec<String> {
+        let to_relay = format!("{} >", self.anna);
+        let frames = self.world.log[line..]
+            .iter()
+            .filter(|line| line.contains(&to_relay));
+        let events = frames.filter_map(|line| {
+            let frame: Value = serde_json::from_str(&line[line.find('[')?..]).ok()?;
+            let event = frame.as_array().filter(|parts| parts[0] == "EVENT")?;
+            serde_json::from_value::<Event>(event[1].clone()).ok()
+        });
+        texts(events.collect::<Vec<_>>().iter(), who)
+    }
+
+    /// Nothing waits, in the store or in an app that has just started.
+    fn is_done(&mut self) {
+        let waits = "SELECT message FROM older UNION ALL SELECT id FROM outgoing";
+        assert_eq!(self.count(waits), 0);
+        let line = self.world.log.len();
+        self.restart_if(true);
+        self.world.wait(LONG);
+        for who in ["dora", "emil"] {
+            assert!(self.sent_since(line, who).is_empty());
+        }
+    }
+}
+
+fn texts<'a>(events: impl Iterator<Item = &'a Event>, who: &str) -> Vec<String> {
+    let mut all = Vec::new();
+    for event in events {
+        let Ok(rumor) = unwrap_nip17(event, &keys(who)) else {
+            continue;
+        };
+        let content: Value = serde_json::from_str(&rumor.content).unwrap_or_default();
+        if content["type"] != "group_history_backfill" {
+            continue;
+        }
+        let items = content["historyItems"].as_array().unwrap();
+        assert!(!items.is_empty());
+        for item in items {
+            let payload = serde_json::from_str::<Value>(item["payload"].as_str().unwrap());
+            all.push(payload.unwrap()["content"].as_str().unwrap().to_owned());
+        }
+    }
+    all.sort();
+    all
+}
+
+/// Late news, the invitation and the connection, in every order.
+#[test]
+fn grp_043_del_065_a_new_member_never_gets_what_is_out_of_sight() {
+    for restarts in [false, true] {
+        for order in ["anc", "acn", "nac", "nca", "can", "cna"] {
+            let mut it = harbour(1);
+            it.refuses();
+            for step in order.chars() {
+                match step {
+                    'a' => it.adds(0, &["dora"]),
+                    'n' => it.hides(0),
+                    _ => it.connects(),
+                }
+                it.restart_if(restarts);
+            }
+            it.world.wait(LONG);
+            // It went out before anybody knew.
+            let went = order == "acn" || order == "can";
+            let all: &[&str] = match went {
+                true => &["after 0", "before 0", "hidden 0"],
+                false => &["after 0", "before 0"],
+            };
+            assert_eq!(it.got("dora"), all, "{order} {restarts}");
+            if !went {
+                let waits = "SELECT message FROM older";
+                assert_eq!(it.count(waits), usize::from(order == "anc"));
+            }
+        }
+    }
+}
+
+/// Two groups, two new members: what happens in one group changes nothing in the other.
+#[test]
+fn grp_043_del_065_only_the_group_with_the_news_is_changed() {
+    for restarts in [false, true] {
+        let mut it = harbour(2);
+        it.refuses();
+        it.adds(0, &["dora", "emil"]);
+        it.adds(1, &["dora"]);
+        it.restart_if(restarts);
+        it.hides(0);
+        it.restart_if(restarts);
+        it.connects();
+        let other = ["after 1", "before 1", "hidden 1"];
+        let mut doras = ["after 0", "before 0"].to_vec();
+        doras.extend(other);
+        doras.sort();
+        assert_eq!(it.got("dora"), doras);
+        assert_eq!(it.got("emil"), ["after 0", "before 0"]);
+        // It comes back when the others are out, and goes to both, alone.
+        it.restart_if(restarts);
+        it.shows(0);
+        it.world.wait(LONG);
+        doras.push("hidden 0");
+        doras.sort();
+        assert_eq!(it.got("dora"), doras);
+        assert_eq!(it.got("emil"), ["after 0", "before 0", "hidden 0"]);
+        it.is_done();
+    }
+}
+
+#[test]
+fn grp_043_del_065_a_message_that_comes_back_in_time_goes_with_the_others() {
+    for restarts in [false, true] {
+        let mut it = harbour(1);
+        it.refuses();
+        it.adds(0, &["dora"]);
+        it.hides(0);
+        it.restart_if(restarts);
+        it.world.wait(LONG);
+        it.shows(0);
+        it.restart_if(restarts);
+        it.connects();
+        assert_eq!(it.got("dora"), ["after 0", "before 0", "hidden 0"]);
+        it.is_done();
+    }
+}
+
+/// Nothing empty goes out if the only message is hidden, and it goes when it is back.
+#[test]
+fn grp_043_del_065_nothing_empty_goes_out() {
+    for restarts in [false, true] {
+        let mut it = harbour(1);
+        let ids = vec![it.id_of("before"), it.id_of("after")];
+        it.command(Command::DeleteMessages {
+            ids,
+            for_everyone: false,
+        });
+        it.refuses();
+        it.adds(0, &["dora"]);
+        it.hides(0);
+        it.restart_if(restarts);
+        let line = it.world.log.len();
+        it.connects();
+        assert!(it.sent_since(line, "dora").is_empty());
+        it.shows(0);
+        it.world.wait(LONG);
+        assert_eq!(it.got("dora"), ["hidden 0"]);
+        it.is_done();
+    }
+}
+
+/// What else can happen between the invitation and the connection.
+#[test]
+fn grp_043_del_080_it_says_what_is_there_when_it_goes_out() {
+    type Act = fn(&mut Harbour);
+    fn deletes(it: &mut Harbour, for_everyone: bool) {
+        let ids = vec![it.id_of("hidden")];
+        it.command(Command::DeleteMessages { ids, for_everyone });
+    }
+    fn of_carl(it: &mut Harbour, content: Value) {
+        let (group, at) = (it.groups[0].clone(), it.start + 9_000);
+        it.hears(control("carl", "anna", &group, content, at));
+    }
+    let rest: &[&str] = &["after 0", "before 0"];
+    let cases: [(&str, Act, &[&str]); 8] = [
+        ("for me", |it| deletes(it, false), rest),
+        ("by the admin", |it| deletes(it, true), rest),
+        (
+            "by its writer",
+            |it| {
+                let ids = [it.id_of("hidden")];
+                of_carl(it, json!({"type": "group_delete_message", "eventIds": ids}));
+            },
+            rest,
+        ),
+        (
+            "edited",
+            |it| {
+                let target = it.id_of("hidden");
+                of_carl(
+                    it,
+                    json!({"type": "group_edit_message", "targetEventId": target,
+                        "newText": "changed"}),
+                );
+            },
+            &["after 0", "before 0", "changed"],
+        ),
+        (
+            "edited, and too long for any new member",
+            |it| {
+                let target = it.id_of("hidden");
+                of_carl(
+                    it,
+                    json!({"type": "group_edit_message", "targetEventId": target,
+                        "newText": "x".repeat(32 * 1024 + 1)}),
+                );
+            },
+            rest,
+        ),
+        (
+            "taken out again",
+            |it| {
+                let (group, member) = (it.groups[0].clone(), id("dora"));
+                it.command(Command::RemoveMember { group, member });
+            },
+            &[],
+        ),
+        (
+            "left",
+            |it| {
+                let (group, member) = (it.groups[0].clone(), id("carl"));
+                it.command(Command::MakeAdmin { group, member });
+                let group = it.groups[0].clone();
+                it.command(Command::LeaveGroup { group });
+            },
+            &[],
+        ),
+        (
+            "the group",
+            |it| {
+                let group = it.groups[0].clone();
+                it.command(Command::DeleteGroup { group });
+            },
+            &[],
+        ),
+    ];
+    for (name, act, expected) in cases {
+        for restarts in [false, true] {
+            let mut it = harbour(1);
+            it.refuses();
+            it.adds(0, &["dora"]);
+            it.restart_if(restarts);
+            act(&mut it);
+            it.restart_if(restarts);
+            let line = it.world.log.len();
+            it.connects();
+            assert_eq!(it.got("dora"), expected, "{name} {restarts}");
+            let mut sent = it.sent_since(line, "dora");
+            sent.dedup();
+            assert_eq!(sent, expected, "{name} {restarts}");
+            it.is_done();
+        }
+    }
+}
+
+/// Taken out and added again: once the whole conversation, as it is then.
+#[test]
+fn grp_043_045_who_is_added_again_gets_it_all_once() {
+    for restarts in [false, true] {
+        let mut it = harbour(1);
+        it.refuses();
+        it.adds(0, &["dora"]);
+        it.restart_if(restarts);
+        let (group, member) = (it.groups[0].clone(), id("dora"));
+        it.command(Command::RemoveMember { group, member });
+        it.restart_if(restarts);
+        it.adds(0, &["dora"]);
+        it.restart_if(restarts);
+        it.connects();
+        assert_eq!(it.got("dora"), ["after 0", "before 0", "hidden 0"]);
+        it.is_done();
+    }
+}
+
+/// Anna hands over before it is out. She was admin when she added Dora, so it counts, also
+/// what comes back later.
+#[test]
+fn grp_043_046_it_counts_after_a_hand_over_too() {
+    for restarts in [false, true] {
+        let mut it = harbour(1);
+        let dora = it.world.device("dora");
+        it.refuses();
+        it.adds(0, &["dora"]);
+        it.hides(0);
+        let (group, member) = (it.groups[0].clone(), id("carl"));
+        it.command(Command::MakeAdmin { group, member });
+        it.restart_if(restarts);
+        it.connects();
+        let chat = it.groups[0].clone();
+        assert_eq!(it.world.stored(dora, &chat), ["before 0", "after 0"]);
+        it.shows(0);
+        it.world.wait(LONG);
+        assert_eq!(
+            it.world.stored(dora, &chat),
+            ["before 0", "hidden 0", "after 0"]
+        );
+        it.is_done();
+    }
+}
+
+/// Ben had sent on a message of Carl with another text. Carl's own copy comes before it
+/// goes to Dora.
+#[test]
+fn grp_043_044_a_new_member_gets_the_text_of_the_own_copy() {
+    for restarts in [false, true] {
+        let mut it = harbour(1);
+        let own = it.carls(0, "own", 6_200);
+        let items = [(&*rumor(&own), "carl", it.start + 6_200, "false")];
+        it.hears(it.news(0, history("anna", &items), 6_800));
+        it.refuses();
+        it.adds(0, &["dora"]);
+        it.restart_if(restarts);
+        it.hears(own);
+        it.restart_if(restarts);
+        it.connects();
+        assert_eq!(it.got("dora"), ["after 0", "before 0", "hidden 0", "own 0"]);
+        it.is_done();
+    }
+}
+
+/// A relay wants to know who we are, and a message is deleted before or after we say it.
+/// Nothing that leaves the app from then on has it.
+#[test]
+fn grp_043_del_080_a_sign_in_sends_no_old_copy() {
+    for step in 0..12 {
+        let mut it = harbour(1);
+        it.world.relay_goes_away(0);
+        it.world.relays[0].asks_sign_in = true;
+        it.world.relays[0].delay_ms = 1_000;
+        it.adds(0, &["dora"]);
+        it.world.relay_comes_back(0);
+        it.world.wait(step * 500);
+        let ids = vec![it.id_of("hidden")];
+        it.command(Command::DeleteMessages {
+            ids,
+            for_everyone: false,
+        });
+        let line = it.world.log.len();
+        // No need to wait for the next attempt.
+        it.world.wait(8_000);
+        let got = it.got("dora");
+        assert!(
+            got.starts_with(&["after 0".into(), "before 0".into()]),
+            "{step}"
+        );
+        let late = it.sent_since(line, "dora");
+        assert!(!late.contains(&"hidden 0".to_owned()), "{step}");
+        it.world.wait(LONG);
+        it.is_done();
+    }
+}
+
+/// More than fits in one envelope: each goes out once, whatever fails or stops, and a
+/// message that fits in none does not hold up the others.
+#[test]
+fn grp_043_msg_020_several_envelopes_lose_nothing() {
+    for fails in 0..4 {
+        for stop in 0..8 {
+            let mut it = harbour(1);
+            for n in 0..4 {
+                let words = format!("{n}{}", "\"\n".repeat(2_000));
+                it.hears(it.carls(0, &words, 8_000 + n));
+            }
+            it.hears(it.carls(0, &"\"".repeat(6_000), 9_000));
+            let expected = {
+                let mut all = it.world.stored(it.anna, &it.groups[0].clone());
+                all.retain(|text| text.len() != 6_002);
+                all.sort();
+                all
+            };
+            it.refuses();
+            it.adds(0, &["dora"]);
+            it.world.relays[0].refuses = false;
+            it.world.relays[0].delay_ms = 500;
+            it.world.store_fails(it.anna, fails);
+            it.world.wait(stop * 400);
+            it.restart_if(stop > 0);
+            it.world.wait(LONG);
+            let mut got = it.got("dora");
+            got.dedup();
+            assert!(got == expected, "{fails} {stop}");
+            it.world.wait(LONG);
+            it.restart_if(true);
+            assert_eq!(it.count("SELECT id FROM outgoing"), 0);
+        }
+    }
+}
+
+/// The first attempt went without "hidden", the second has it and is refused. Then the relay
+/// says yes to the first: "hidden" still has to go.
+#[test]
+fn grp_043_msg_020_a_late_yes_is_for_what_was_in_it() {
+    for yes_ms in [3_000, 8_000, 12_000, 15_000, 25_000] {
+        let mut it = harbour(1);
+        it.refuses();
+        it.adds(0, &["dora"]);
+        it.hides(0);
+        it.world.relay_goes_away(0);
+        it.world.relays[0].refuses = false;
+        it.world.relays[0].slow_yes_ms = yes_ms;
+        it.world.relay_comes_back(0);
+        it.world.wait(1_000);
+        assert_eq!(it.got("dora"), ["after 0", "before 0"]);
+        it.refuses();
+        it.shows(0);
+        it.world.wait(60_000);
+        it.connects();
+        let mut got = it.got("dora");
+        got.dedup();
+        assert_eq!(got, ["after 0", "before 0", "hidden 0"], "{yes_ms}");
+        it.is_done();
+    }
+}
+
+/// After 30 days out of sight the message goes, and with it that Dora should get it.
+#[test]
+fn grp_043_del_065_what_goes_for_good_does_not_wait() {
+    let mut it = harbour(1);
+    it.refuses();
+    it.adds(0, &["dora"]);
+    it.hides(0);
+    it.connects();
+    assert_eq!(it.count("SELECT 1 FROM older"), 1);
+    it.restart_if(true);
+    it.world.wait(31 * 24 * 3_600_000);
+    it.restart_if(true);
+    it.is_done();
+    assert_eq!(it.got("dora"), ["after 0", "before 0"]);
+}
+
+/// The relay has it, the store cannot note that, and Dora goes and comes back meanwhile.
+#[test]
+fn grp_043_045_a_late_note_takes_nothing_from_who_is_added_again() {
+    let mut it = harbour(1);
+    it.world.store_is_stuck(it.anna, true);
+    it.adds(0, &["dora"]);
+    let mut noted = false;
+    for _ in 0..50 {
+        if !it.world.is_storing(it.anna) {
+            it.world.wait(100);
+            continue;
+        }
+        if it.got("dora").is_empty() || noted {
+            it.world.step_store(it.anna);
+        } else {
+            // All that waits for the store is about what the relay has now.
+            while it.world.is_storing(it.anna) {
+                it.world.fail_store(it.anna);
+            }
+            noted = true;
+            break;
+        }
+        it.world.settle();
+    }
+    assert!(noted);
+    it.world.store_is_stuck(it.anna, false);
+    it.world.relays[0].refuses = true;
+    let (group, member) = (it.groups[0].clone(), id("dora"));
+    it.command(Command::RemoveMember { group, member });
+    it.adds(0, &["dora"]);
+    it.world.wait(20_000);
+    it.restart_if(true);
+    it.connects();
+    let twice = [
+        "after 0", "after 0", "before 0", "before 0", "hidden 0", "hidden 0",
+    ];
+    assert_eq!(it.got("dora"), twice);
+}
