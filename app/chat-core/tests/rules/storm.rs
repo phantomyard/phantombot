@@ -1,11 +1,15 @@
+//! Dora is a phantom, and everyone has an old-style group in which Kai writes.
 //! Four accounts make, rename, fill, leave and delete groups in a random order, while
 //! relays come and go and send old events again. Afterwards they agree.
 use std::collections::BTreeSet;
 
 use nostr::secp256k1::rand::{rngs::StdRng, seq::SliceRandom, Rng, SeedableRng};
-use phantomyard_chat_core::{Change, Command};
+use phantomyard_chat_core::{Change, Command, Role};
+use serde_json::json;
 
-use crate::groups::face;
+use crate::groups::{control, face, text};
+use crate::old_groups::{learned, old, OLD};
+use crate::ticks::by_hand;
 use crate::world::{id, World};
 
 const NAMES: [&str; 4] = ["anna", "ben", "carl", "dora"];
@@ -43,6 +47,18 @@ fn storm(seed: u64) {
         .map(|n| world.device(n))
         .collect();
     world.wait(5_000);
+    for device in &devices {
+        world.knows(*device, "dora", Some(Role::Phantom));
+        world.give(
+            *device,
+            learned(&[old("kai", &["kai", "anna", "ben", "carl", "dora"])]),
+        );
+    }
+    world.settle();
+    for device in &devices {
+        world.changes(*device);
+    }
+    let mut said = Vec::new();
     let (mut groups, mut sent): (Vec<String>, Vec<Sent>) = (Vec::new(), Vec::new());
     // Who was once told to go, or went: for them a message may be missing.
     let mut went: BTreeSet<(String, usize)> = BTreeSet::new();
@@ -60,7 +76,7 @@ fn storm(seed: u64) {
         let is_admin = group.as_ref().is_some_and(|g| {
             face(&world, device, g).is_some_and(|(_, admin, _)| admin == NAMES.map(id)[who])
         });
-        match (random.gen_range(0..16), group) {
+        match (random.gen_range(0..19), group) {
             (0, _) if groups.len() < 4 => {
                 let others = NAMES.iter().filter(|name| **name != NAMES[who]);
                 let some = random.gen_range(1..4);
@@ -140,6 +156,38 @@ fn storm(seed: u64) {
                 }
                 world.restart(device);
             }
+            (16 | 17, Some(group)) if is_admin && who != 3 => {
+                let (action, target) = match random.gen_range(0..3) {
+                    0 => ("rename", ""),
+                    1 => ("add_member", "dora"),
+                    _ => ("remove_member", "dora"),
+                };
+                if action == "remove_member" {
+                    went.insert((group.clone(), 3));
+                }
+                let request = json!({"type": "phantomchat-group-request", "t": "request",
+                    "requestId": n.to_string(), "groupId": group, "action": action,
+                    "target": target, "name": format!("asked {n}"), "asked": true});
+                let tags: [&[&str]; 2] =
+                    [&["phantomchat-group-request", "1"], &["control", "true"]];
+                let now = world.now();
+                world.deliver(by_hand(
+                    "dora",
+                    NAMES[who],
+                    &request.to_string(),
+                    &tags,
+                    now,
+                ));
+            }
+            (18, _) => {
+                let now = world.now();
+                said.push(format!("old {n}"));
+                for to in NAMES {
+                    world.deliver(text("kai", to, OLD, &format!("old {n}"), now));
+                    let over = json!({"type": "group_delete"});
+                    world.deliver(control("kai", to, OLD, over, now + 1));
+                }
+            }
             (15, _) => world.relays[random.gen_range(0..2)].doubles ^= true,
             _ => {}
         }
@@ -174,6 +222,12 @@ fn storm(seed: u64) {
             assert!(!back, "seed {seed}: a deleted group is there");
         }
         for (device, number) in devices.iter().zip([0, 1, 2, 3, 0]) {
+            let mut old = world.stored(*device, OLD);
+            old.sort();
+            said.sort();
+            assert_eq!(old, said, "seed {seed}");
+            let name = face(&world, *device, OLD).unwrap().0;
+            assert_eq!(name, "Old friends", "seed {seed}");
             for group in &groups {
                 let mut stored = world.stored(*device, group);
                 stored.sort();
