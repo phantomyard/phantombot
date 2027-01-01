@@ -224,9 +224,9 @@ Older messages are only accepted from the admin, only by the new member they are
 - Sources: P367, T:phantomchat/group-history-backfill, T:phantomchat/group-history-backfill-api
 
 ### GRP-045 Removing and inviting again works, also after days offline
-What counts is when each was sent and not when it arrived. If they have the same second, the removal wins.
+What counts is when each was sent and not when it arrived. If they have the same second, the removal wins. The same goes for messages: what somebody wrote while they were in the group is there in the end, and what they wrote in between is not.
 - Bug: someone who had been offline missed the new invitation, and then the admin saw a member who had no group.
-- Test: remove and invite again while that person is offline, then deliver in every order. They are in the group.
+- Test: remove and invite again while that person is offline, then deliver in every order. They are in the group. Do the same with another member offline, and with a message of that person from before, from in between and from after: that member has the first and the last.
 - Sources: I369, T:phantomchat/group-reinvite-ordering
 
 ### GRP-050 Someone you remove is told

@@ -96,8 +96,11 @@ impl Core {
     /// is from nobody we know goes first when there is no room.
     fn wait_for(&mut self, event: &Event, rumor: &Rumor, out: &mut Outside) {
         let (by, group) = (&*rumor.pubkey, tag(rumor, "group").unwrap_or_default());
-        let is_member = self.rooms.get(group).is_some_and(|room| room.state.has(by));
-        let known = is_member || by == self.me() || self.people.is_contact(by);
+        let room = self.rooms.get(group);
+        let is_member = room.is_some_and(|room| room.state.has(by));
+        // Who was removed may not take the room of others, also if they are a contact.
+        let went = room.is_some_and(|room| room.state.went().contains_key(by));
+        let known = is_member || by == self.me() || self.people.is_contact(by) && !went;
         let control_by = tag(rumor, "control").map(|_| by);
         self.unread(event, !known, (Some(group), control_by), out);
     }

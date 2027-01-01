@@ -97,7 +97,7 @@ pub(crate) fn take_in(
         let at = exact.unwrap_or(seconds.saturating_mul(1000));
         // An id is a hash, as a key is.
         let fits = id.len() == 64 && payload["type"] == "text" && size <= MOST_TEXT;
-        if !fits || at > now + AHEAD_MS || key(&sender).is_none() || !room.state.had(&sender, at) {
+        if !fits || at > now + AHEAD_MS || key(&sender).is_none() || !room.state.knows(&sender) {
             continue;
         }
         let message = Message {
@@ -113,11 +113,7 @@ pub(crate) fn take_in(
             reactions: Vec::new(),
         };
         let position = message_position(seconds, None, &message.id);
-        batch.extend(message.save(position, message.written_at, &[]));
-        batch.push(Statement::new(
-            "UPDATE message SET unread = 0 WHERE id = ?1 AND unread = 1",
-            [(&*message.id).into()],
-        ));
+        batch.extend(message.save(position, message.written_at, &[], true));
         ids.push(message.id);
     }
     // However many of these somebody sends.

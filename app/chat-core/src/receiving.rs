@@ -280,7 +280,7 @@ impl Core {
             let named = |tag: &Vec<String>| tag.len() > 1 && tag[0] == "p" && tag[1] == *who;
             rumor.tags.iter().any(named)
         });
-        let batch = message.save(position(rumor), message.written_at, &readers);
+        let batch = message.save(position(rumor), message.written_at, &readers, false);
         let packets = receipt.into_iter().collect();
         self.done(envelope, Some(batch), &message.id, packets, out);
     }

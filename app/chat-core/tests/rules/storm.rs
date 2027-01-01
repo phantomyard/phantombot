@@ -1,11 +1,11 @@
 //! Dora is a phantom, and everyone has an old-style group in which Kai writes.
 //! Four accounts make, rename, fill, leave and delete groups in a random order, while
 //! relays come and go and send old events again. Afterwards they agree.
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use nostr::secp256k1::rand::{rngs::StdRng, seq::SliceRandom, Rng, SeedableRng};
 use phantomyard_chat_core::{Change, Command, Role};
-use serde_json::json;
+use serde_json::{json, Value};
 
 use crate::groups::{control, face, text};
 use crate::old_groups::{learned, old, OLD};
@@ -18,8 +18,48 @@ const SEEDS: u64 = 120;
 struct Sent {
     text: String,
     group: String,
+    by: usize,
     /// Who wrote it and who was to get it, as numbers in `NAMES`.
     members: Vec<usize>,
+}
+
+/// The changes of a group that this device knows, in the order of their dates.
+fn facts(world: &mut World, device: usize, group: &str) -> Vec<Value> {
+    let rows = world.sql(
+        device,
+        "SELECT facts FROM group_chat WHERE id = ?1",
+        &[group],
+    );
+    let facts: Value = serde_json::from_str(rows[0].text(0).unwrap()).unwrap();
+    facts["list"].as_array().unwrap().clone()
+}
+
+/// Whether `who` was in the group at this time, or at the first we know of them. Worked
+/// out here once more, so that the storm does not ask the code that it tests.
+fn was_in(facts: &[Value], who: &str, at: i64) -> bool {
+    let (mut is_in, mut left) = (None, 0);
+    for fact in facts {
+        let time = fact["at"].as_i64().unwrap();
+        if time > at && is_in.is_some() {
+            break;
+        }
+        let kind = fact["type"].as_str().unwrap();
+        let named = fact["targetPubkey"] == *who;
+        let invited = || {
+            fact["memberPubkeys"]
+                .as_array()
+                .unwrap()
+                .contains(&who.into())
+        };
+        if kind == "group_leave" && fact["by"] == *who || kind == "group_remove_member" && named {
+            (is_in, left) = (Some(false), time);
+        } else if (kind == "group_add_member" && named || kind == "group_create" && invited())
+            && time / 1000 > left / 1000
+        {
+            is_in = Some(true);
+        }
+    }
+    is_in == Some(true)
 }
 
 fn members(world: &World, device: usize, group: &str) -> Vec<usize> {
@@ -59,6 +99,8 @@ fn storm(seed: u64) {
         world.changes(*device);
     }
     let mut said = Vec::new();
+    // When each text was written.
+    let mut written: BTreeMap<String, i64> = BTreeMap::new();
     let (mut groups, mut sent): (Vec<String>, Vec<Sent>) = (Vec::new(), Vec::new());
     // Who was once told to go, or went: for them a message may be missing.
     let mut went: BTreeSet<(String, usize)> = BTreeSet::new();
@@ -76,7 +118,7 @@ fn storm(seed: u64) {
         let is_admin = group.as_ref().is_some_and(|g| {
             face(&world, device, g).is_some_and(|(_, admin, _)| admin == NAMES.map(id)[who])
         });
-        match (random.gen_range(0..19), group) {
+        match (random.gen_range(0..21), group) {
             (0, _) if groups.len() < 4 => {
                 let others = NAMES.iter().filter(|name| **name != NAMES[who]);
                 let some = random.gen_range(1..4);
@@ -105,6 +147,7 @@ fn storm(seed: u64) {
                 sent.push(Sent {
                     text,
                     group: chat,
+                    by: who,
                     members,
                 });
             }
@@ -188,6 +231,50 @@ fn storm(seed: u64) {
                     world.deliver(control("kai", to, OLD, over, now + 1));
                 }
             }
+            // Removed and added again, while they write. Nobody hears any of it until the
+            // end, and then in any order.
+            (19 | 20, Some(group)) if is_admin && *other != NAMES[who] => {
+                let by = NAMES.iter().position(|name| name == other).unwrap();
+                went.insert((group.clone(), by));
+                let quiet = random.gen_bool(0.7);
+                for relay in &mut world.relays {
+                    relay.announces_nothing = quiet;
+                }
+                let member = id(other);
+                let command = Command::RemoveMember {
+                    group: group.clone(),
+                    member: member.clone(),
+                };
+                world.command(device, command);
+                for part in ["between", "back"] {
+                    world.wait(random.gen_range(0..2_000));
+                    if world.chat(devices[by], &group).is_some() {
+                        let text = format!("{part} {n}");
+                        sent.push(Sent {
+                            text: text.clone(),
+                            group: group.clone(),
+                            by,
+                            members: members(&world, devices[by], &group),
+                        });
+                        let chat = group.clone();
+                        let reply_to = None;
+                        let command = Command::Send {
+                            chat,
+                            text,
+                            reply_to,
+                        };
+                        world.command(devices[by], command);
+                    }
+                    let (group, members) = (group.clone(), vec![member.clone()]);
+                    world.command(device, Command::AddMembers { group, members });
+                }
+                world.settle();
+                for relay in 0..2 {
+                    world.relays[relay].announces_nothing = false;
+                    world.relays[relay].events.shuffle(&mut random);
+                    world.replay(relay);
+                }
+            }
             (15, _) => world.relays[random.gen_range(0..2)].doubles ^= true,
             _ => {}
         }
@@ -197,8 +284,12 @@ fn storm(seed: u64) {
         world.wait(random.gen_range(0..4) * random.gen_range(0..2_000));
         for device in &devices[..4] {
             for change in world.changes(*device) {
-                if let Change::Added { chat } = change {
-                    groups.push(chat);
+                match change {
+                    Change::Added { chat } => groups.push(chat),
+                    Change::Message(message) => {
+                        written.insert(message.text, message.written_at);
+                    }
+                    _ => {}
                 }
             }
         }
@@ -234,15 +325,27 @@ fn storm(seed: u64) {
                 let count = stored.len();
                 stored.dedup();
                 assert_eq!(stored.len(), count, "seed {seed}: twice");
+                if world.chat(*device, group).is_none() {
+                    continue;
+                }
+                let facts = facts(&mut world, *device, group);
+                let went = |who| went.contains(&(group.clone(), who));
                 for sent in sent.iter().filter(|sent| sent.group == *group) {
-                    let stayed = sent
-                        .members
-                        .iter()
-                        .all(|m| !went.contains(&(group.clone(), *m)));
-                    let has = stored.contains(&sent.text);
-                    if stayed && sent.members.contains(&number) && !over.contains(group) {
-                        assert!(has, "seed {seed}: {} misses {}", NAMES[number], sent.text);
-                    }
+                    let Some(at) = written.get(&sent.text) else {
+                        continue;
+                    };
+                    let (has, name) = (stored.contains(&sent.text), NAMES[number]);
+                    let counts = was_in(&facts, &id(NAMES[sent.by]), *at);
+                    assert!(counts || !has, "seed {seed}: {name} has {}", sent.text);
+                    // Who hears that they were removed loses what no relay has yet.
+                    let went_out = !went(sent.by)
+                        || world.stored(devices[sent.by], group).contains(&sent.text);
+                    let gets = went_out && sent.members.contains(&number) && !went(number);
+                    assert!(
+                        has || !counts || !gets || over.contains(group),
+                        "seed {seed}: {name} misses {}",
+                        sent.text
+                    );
                 }
             }
         }

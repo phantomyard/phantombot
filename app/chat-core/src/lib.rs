@@ -703,6 +703,7 @@ impl Core {
         batch.extend(people::stored());
         batch.push(room::stored());
         batch.extend(self.relays.stored());
+        batch.extend(deletes::forget_outside(out.clock.now_ms()));
         self.submit(batch, After::Start, out);
     }
 

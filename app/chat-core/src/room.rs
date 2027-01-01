@@ -198,6 +198,30 @@ impl State {
         times.iter().any(|(time, here)| *here && *time > at)
     }
 
+    /// Whether they ever were a member, as far as we know.
+    pub(crate) fn knows(&self, who: &str) -> bool {
+        self.members.contains_key(who)
+    }
+
+    /// Who was not a member, from when, and until when: the times for which
+    /// [`Self::had`] says no.
+    fn absent(&self) -> Vec<(&str, u64, u64)> {
+        const ALWAYS: u64 = i64::MAX as u64;
+        let mut all = Vec::new();
+        for (who, times) in &self.members {
+            let mut since = times.first().filter(|(_, here)| !here).map(|_| 0);
+            for (at, here) in times {
+                if !here {
+                    since = since.or(Some(*at));
+                } else if let Some(since) = since.take() {
+                    all.push((&**who, since, *at));
+                }
+            }
+            all.extend(since.map(|since| (&**who, since, ALWAYS)));
+        }
+        all
+    }
+
     /// When each of those who are not in it any more went.
     pub(crate) fn went(&self) -> BTreeMap<&str, u64> {
         let gone = self.members.iter().filter_map(|(who, times)| {
@@ -333,11 +357,13 @@ impl Room {
 
     pub(crate) fn save(&self) -> Statement {
         Statement::new(
-            "INSERT OR REPLACE INTO group_chat (id, entry, facts) VALUES (?1, ?2, ?3) RETURNING 1",
+            "INSERT OR REPLACE INTO group_chat (id, entry, facts, absent)
+             VALUES (?1, ?2, ?3, ?4) RETURNING 1",
             [
                 (&*self.entry.id).into(),
                 (&*json(&self.entry)).into(),
                 (&*json(&self.facts)).into(),
+                (&*json(&self.state.absent())).into(),
             ],
         )
     }

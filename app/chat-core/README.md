@@ -85,7 +85,8 @@ in the schema look again at the moment of writing: for a write that failed befor
 | Table | Takes only |
 |---|---|
 | `message`, `reaction`, `early` | what is for a live contact or group; a tick also from a member |
-| `message` in a group | not what somebody wrote after they left or were removed |
+| `message` in a group | not what somebody wrote while they were not in the group: that goes into `outside` |
+| `outside` | that, unless it is from a deleted contact |
 | `unconfirmed` | who is in the group |
 | `profile` | live contacts and members of live groups. When somebody is neither any more, it goes (`contact_written`, `group_written`) |
 
@@ -98,6 +99,14 @@ sent. `Facts` goes through them by date, whatever order they came in, and knows 
 up with the same group, and a change from someone who was not admin at that moment does not count. The entry is made from that.
 
 - A removal wins over an addition in the same second (DEL-065). So when this app invites someone again, it dates that a second later.
+- **Who went, and may come back.** What somebody wrote counts if they were in the group at that time, and not by when we hear of it (DEL-065,
+  GRP-045). News can come late, so with every change to a group `groups::sort_out` moves messages: what now counts as written outside goes from
+  `message` to `outside`, and what does count goes back, as read or unread as it was. `group_chat.absent` has the times for it. So nothing in
+  `outside` is ever shown, counted, found in a search or sent to a new member.
+  - What is kept: the text with its writer and time, in the same file as all messages.
+  - How long: until 30 days after the next start of the app. It goes at once with the group, with the contact who wrote it, and when the message is deleted.
+  - How much: 1,000,000 characters of each person in each group, where a message counts as 200 more than its text. The newest stay.
+  - Ticks go when a message goes, and an edit stays in the text. A reaction stays where it is, and shows if it was made by a member.
 - When we leave, are removed, or the group is deleted, the changes go and only their date stays, in `facts.gone`. What is not later
   than that second is old. An invitation that is later brings the group back.
 - An admin who leaves in an older app: the member with the lowest key becomes admin (GRP-047).
@@ -216,7 +225,7 @@ nothing else is in hand, at every start and when there is a new contact; after a
 (`unread.chat`). What can be read then leaves the table by a trigger.
 
 **The limit.** `unread` has at most 64 MB: about 25,000 messages. What no key opens, what is dated ahead, and what
-is from someone who is no contact and no member of that group is `spare`, because anybody can send that. It has at most 8 MB of the 64, or 3,000 to 6,000 envelopes, because
+is from someone who is no contact and no member of that group, or was removed from it, is `spare`, because anybody can send that. It has at most 8 MB of the 64, or 3,000 to 6,000 envelopes, because
 opening one takes nearly a millisecond, at every start. Beyond a limit, room is made for a tenth: first all that is `spare`,
 the oldest first, and then the oldest of the rest. That is lost, unless a relay still has it and a look goes
 back that far. So lost are, when a stranger sent a flood: the oldest messages of a new contact,
@@ -250,6 +259,11 @@ A message that has failed is not in memory any more; only "try again" brings it 
   conversation that the admin's app sends (GRP-043).
 - A new member has to trust the admin for the earlier conversation (GRP-043, GRP-044). Who wrote a message did not sign the copy that
   the admin sends, so a dishonest admin can change it or make one up, also in the name of the new member.
+- Someone who is removed and edits an older message of their own before they hear of it: who hears of the edit first keeps the new text, and
+  who hears of the removal first keeps the old one. To undo the edit, the earlier text of every edited message would have to be kept.
+- Someone who was removed and added again while they were offline: if their own app hears of the removal first, the group goes from it with
+  everything in it (DEL-060), also what they wrote and no relay has yet. They get the earlier conversation from the admin, as any new member.
+- Someone who takes a reaction back or gives it again while they are not in the group: the earlier one does not come back.
 
 ## Search
 
@@ -271,6 +285,7 @@ relay, so a field we do not know survives, and a deleted one stays as a deleted 
 | `group_chat` | GRP-004, GRP-025, GRP-040 to GRP-049, GRP-061, GRP-084, DEL-060 to DEL-065, SYN-014, SYN-015 |
 | `chat` | DEL-008, DEL-009, NTF-002, SYN-001, SYN-002, LST-032, LST-043 |
 | `message` | MSG-002, MSG-004, MSG-031, MSG-060 to MSG-062, MSG-070, MSG-071, MSG-080, MSG-100, MSG-101, FIL-015, SRC-003 to SRC-005 |
+| `outside` | DEL-065, GRP-013, GRP-045 |
 | `unconfirmed` | GRP-009 |
 | `early` | ticks, edits and deletes that came before their message: MSG-030, MSG-034, MSG-100, DEL-081, DEL-082 |
 | `reaction` | CMP-040 to CMP-046 |

@@ -15,6 +15,8 @@ use crate::{history, Change, Core, Outside};
 
 /// A change with a later date than this waits (GRP-049).
 pub(crate) const AHEAD_MS: u64 = 60_000;
+/// How much `outside` keeps of one person in one group, in characters.
+const OUTSIDE: i64 = 1_000_000;
 /// In characters.
 const LONGEST_NAME: usize = 128;
 
@@ -383,6 +385,7 @@ impl Core {
                 "INSERT INTO chat (id) VALUES (?1) ON CONFLICT DO NOTHING",
                 [id.into()],
             ));
+            batch.extend(sort_out(id));
         } else {
             batch.extend(wipe(id, room.facts.gone, false));
         }
@@ -415,11 +418,12 @@ impl Core {
                 let gone = after.went.contains(&packet.reader.to_hex());
                 gone && packet.is_about_a_message() && chat_of(&packet.event, &me) == id
             });
-            if !after.went.is_empty() {
-                self.messages_gone(&rows[2]);
-                if self.is_open(&id) {
-                    self.history(id.clone(), None, out);
-                }
+            // What [`sort_out`] took out and put back.
+            let (gone, back) = (&rows[3], &rows[4]);
+            self.messages_gone(gone);
+            let changed = !(gone.is_empty() && back.is_empty() && after.went.is_empty());
+            if changed && self.is_open(&id) {
+                self.history(id.clone(), None, out);
             }
         } else if was_live {
             let by_other = matches!(after.how, How::Heard { by_other: true });
@@ -463,17 +467,66 @@ impl Core {
     }
 }
 
-/// What goes when people leave, or are removed. `went` is who and when, as JSON. The
-/// first statement returns the ids of what they wrote after that.
-fn without(group: &str, went: &str) -> [Statement; 4] {
+macro_rules! written_away {
+    () => {
+        "SELECT m.id FROM away JOIN message AS m ON m.chat = away.chat AND m.sender = who
+             AND m.written_at >= since AND m.written_at < until WHERE away.chat = ?1"
+    };
+}
+macro_rules! columns {
+    () => {
+        "id, chat, sender, written_at, position, text, folded, file, reply_to, edited_at, state"
+    };
+}
+
+/// Takes out what somebody wrote while they were not in the group, and puts back what was
+/// taken out and does count, as the changes of the group are now. It is as read or unread
+/// as it was. The second returns the ids that went, and the third those that are back.
+fn sort_out(group: &str) -> [Statement; 5] {
+    let id = || Vec::from([group.into()]);
+    let new = |sql| Statement::new(sql, id());
+    [
+        new(concat!(
+            "INSERT INTO outside (",
+            columns!(),
+            ", unread) SELECT ",
+            columns!(),
+            ", unread FROM message WHERE id IN (",
+            written_away!(),
+            ") ON CONFLICT DO NOTHING"
+        )),
+        new(concat!(
+            "DELETE FROM message WHERE id IN (",
+            written_away!(),
+            ") RETURNING id"
+        )),
+        // A trigger keeps those out that still do not count.
+        new(concat!(
+            "INSERT INTO message (",
+            columns!(),
+            ", unread) SELECT ",
+            columns!(),
+            ", unread AND position > coalesce((SELECT elsewhere FROM read_position
+                 WHERE read_position.chat = outside.chat), 0)
+             FROM outside WHERE chat = ?1 ON CONFLICT DO NOTHING RETURNING id"
+        )),
+        new("DELETE FROM outside WHERE chat = ?1
+                 AND EXISTS (SELECT 1 FROM message WHERE message.id = outside.id)"),
+        // The newest of each, however much somebody sends.
+        Statement::new(
+            "DELETE FROM outside WHERE id IN (SELECT id FROM (
+                 SELECT id, sum(length(text) + 200) OVER (
+                     PARTITION BY sender ORDER BY written_at DESC, id) AS so_far
+                 FROM outside WHERE chat = ?1) WHERE so_far > ?2)",
+            [group.into(), OUTSIDE.into()],
+        ),
+    ]
+}
+
+/// What waits for those who leave, or are removed, goes. `went` is who and when, as JSON.
+fn without(group: &str, went: &str) -> [Statement; 3] {
     let values = || [group.into(), went.into()];
     [
-        Statement::new(
-            "DELETE FROM message WHERE chat = ?1 AND EXISTS (
-                 SELECT 1 FROM json_each(?2) WHERE key = sender AND value < written_at)
-             RETURNING id",
-            values(),
-        ),
         // Nobody waits for them any more (GRP-009).
         Statement::new(
             "UPDATE message SET state = 2 WHERE state IN (0, 1) AND chat = ?1

@@ -2,7 +2,7 @@
 //! called; and `deletes.md`, DEL-060 to DEL-082: how it goes away.
 use nostr::secp256k1::rand::{rngs::StdRng, seq::SliceRandom, SeedableRng};
 use nostr::Event;
-use phantomyard_chat_core::{Change, Command, Input};
+use phantomyard_chat_core::{Change, Command, Input, Page, Place};
 use phantomyard_chat_protocol::crypto::hand_over;
 use serde_json::{json, Value};
 
@@ -80,6 +80,18 @@ fn hears(world: &mut World, name: &str, events: &[Event]) -> usize {
     world.settle();
     for event in events {
         world.deliver(event.clone());
+        world.settle();
+    }
+    device
+}
+
+/// The same with a stop of the app after each of them.
+fn hears_between_restarts(world: &mut World, name: &str, events: &[Event]) -> usize {
+    let device = hears(world, name, &[]);
+    for event in events {
+        world.deliver(event.clone());
+        world.settle();
+        world.restart(device);
         world.settle();
     }
     device
@@ -396,24 +408,258 @@ fn grp_044_del_065_old_messages_are_from_who_was_a_member_then() {
     ];
     let history = json!({"type": "group_history_backfill", "historyTargetPubkey": id("dora"),
         "historyItems": items});
-    let whole = to(create("Harbour", &["anna", "ben", "dora"]), 0);
-    let [goes, returns] = [to(removed("ben"), 2_000), to(added("ben"), 4_000)];
-    let history = to(history, 9_000);
-    let gone = orders(&[whole.clone(), goes.clone(), history.clone()]);
-    let gone = gone.into_iter().map(|order| (order, &["as a member"][..]));
-    // Here she has heard of both when the messages come.
-    let back = orders(&[whole, goes, returns]).into_iter();
-    let back = back.map(|order| [order, vec![history.clone()]].concat());
-    let back = back.map(|order| (order, &["as a member", "back again"][..]));
-    for (order, expected) in gone.chain(back) {
-        let mut world = World::new();
-        let dora = hears(&mut world, "dora", &order);
-        for _ in 0..2 {
+    let events = [
+        to(create("Harbour", &["anna", "ben", "dora"]), 0),
+        to(removed("ben"), 2_000),
+        to(history, 9_000),
+        to(added("ben"), 4_000),
+    ];
+    for (events, expected) in [
+        (&events[..3], &["as a member"][..]),
+        (&events[..], &["as a member", "back again"]),
+    ] {
+        for order in orders(events) {
+            let mut world = World::new();
+            let dora = hears_between_restarts(&mut world, "dora", &order);
             assert_eq!(world.stored(dora, &group), expected);
+            // They count as read.
+            assert_eq!(world.chat(dora, &group).unwrap().unread, 0);
+        }
+    }
+}
+
+/// Ben goes and comes back. What he wrote counts by its date, whatever Dora hears first.
+#[test]
+fn del_065_grp_045_who_comes_back_has_all_they_wrote_as_a_member_in_every_order() {
+    let group = own_id("anna");
+    let now = World::new().now();
+    let news = |content: Value, at: u64| control("anna", "dora", &group, content, now + at);
+    let says = |words: &str, at: u64| text("ben", "dora", &group, words, now + at);
+    let events = [
+        news(create("Harbour", &["anna", "ben", "dora"]), 0),
+        news(removed("ben"), 2_000),
+        says("before", 1_000),
+        says("between", 3_000),
+        says("back", 5_000),
+        news(added("ben"), 4_000),
+    ];
+    for (events, expected) in [
+        (&events[..5], &["before"][..]),
+        (&events[..], &["before", "back"]),
+    ] {
+        for order in orders(events) {
+            let mut world = World::new();
+            let dora = hears_between_restarts(&mut world, "dora", &order);
+            assert_eq!(world.stored(dora, &group), expected);
+            let row = world.chat(dora, &group).unwrap();
+            assert_eq!(row.unread, expected.len() as i64);
+            assert_eq!(row.last.as_ref().unwrap().text, *expected.last().unwrap());
+            // Nothing is left of it when the group goes.
+            let over = json!({"type": "group_delete"});
+            world.deliver(control("anna", "dora", &group, over, now + 20_000));
+            world.settle();
+            for words in ["before", "between", "back", "Harbour"] {
+                assert!(world.tables_with(dora, words).is_empty(), "{words}");
+            }
+        }
+    }
+}
+
+/// Dora has read and answered with a reaction, and Ben has changed it, before she hears
+/// that he had been removed and was back.
+#[test]
+fn del_065_a_message_that_comes_back_is_as_it_was() {
+    for (restarts, on_screen) in [(false, false), (true, false), (false, true)] {
+        let mut world = World::new();
+        let [dora, _] = ["dora", "ben"].map(|name| world.device(name));
+        world.settle();
+        let (group, now) = (own_id("anna"), world.now());
+        let to = |who: &str, content: Value, at| control(who, "dora", &group, content, now + at);
+        world.deliver(to("anna", create("Harbour", &["anna", "ben", "dora"]), 0));
+        for (words, at) in [("read", 5_000), ("deleted", 5_500), ("unread", 6_000)] {
+            if words == "unread" {
+                world.command(
+                    dora,
+                    Command::MarkRead {
+                        chat: group.clone(),
+                    },
+                );
+                world.settle();
+            }
+            world.deliver(text("ben", "dora", &group, words, now + at));
+            world.settle();
+        }
+        let of = |world: &mut World, words: &str| {
+            let rows = world.sql(dora, "SELECT id FROM message WHERE text = ?1", &[words]);
+            rows[0].text(0).unwrap().to_owned()
+        };
+        let [read, deleted] = ["read", "deleted"].map(|words| of(&mut world, words));
+        let (ids, for_everyone) = (vec![deleted], false);
+        world.command(dora, Command::DeleteMessages { ids, for_everyone });
+        let (emoji, id) = ("👍".to_owned(), read.clone());
+        world.command(
+            dora,
+            Command::React {
+                id,
+                emoji,
+                on: true,
+            },
+        );
+        let edit = json!({"type": "group_edit_message", "targetEventId": read,
+            "newText": "read and changed"});
+        world.deliver(to("ben", edit, 6_500));
+        world.settle();
+        if on_screen {
+            world.command(
+                dora,
+                Command::Open {
+                    chat: group.clone(),
+                },
+            );
+            world.settle();
+        }
+        let unread = i64::from(!on_screen);
+        assert_eq!(world.chat(dora, &group).unwrap().unread, unread);
+        world.changes(dora);
+        world.deliver(to("anna", removed("ben"), 2_000));
+        world.settle();
+        assert!(world.stored(dora, &group).is_empty());
+        let row = world.chat(dora, &group).unwrap();
+        assert!(row.unread == 0 && row.last.is_none());
+        let gone = |change: &Change| matches!(change, Change::Deleted { ids } if ids.len() == 2);
+        assert!(world.changes(dora).iter().any(gone));
+        if restarts {
+            world.restart(dora);
+            world.settle();
+        }
+        world.deliver(to("anna", added("ben"), 4_000));
+        world.settle();
+        let came = world.changes(dora);
+        let shown = |change: &Change| matches!(change, Change::History { messages, .. } if messages.len() == 2);
+        assert_eq!(came.iter().any(shown), on_screen);
+        for _ in 0..2 {
+            assert_eq!(world.stored(dora, &group), ["read and changed", "unread"]);
+            assert_eq!(world.chat(dora, &group).unwrap().unread, unread);
+            world.command(
+                dora,
+                Command::History {
+                    chat: group.clone(),
+                    page: Page::Before(Place {
+                        written_at: i64::MAX,
+                        id: String::new(),
+                    }),
+                },
+            );
+            world.settle();
+            let shown = world
+                .changes(dora)
+                .into_iter()
+                .rev()
+                .find_map(|change| match change {
+                    Change::History { messages, .. } => Some(messages),
+                    _ => None,
+                });
+            let first = &shown.unwrap()[0];
+            assert!(first.edited_at.is_some() && first.reactions.len() == 1);
+            assert!(world.sql(dora, "SELECT 1 FROM outside", &[]).is_empty());
             world.restart(dora);
             world.settle();
         }
     }
+}
+
+/// A reaction counts by its date too.
+#[test]
+fn grp_013_del_065_a_reaction_from_outside_the_group_does_not_show() {
+    let group = own_id("anna");
+    let now = World::new().now();
+    let to = |who: &str, content: Value, at| control(who, "dora", &group, content, now + at);
+    let words = text("anna", "dora", &group, "Hello", now + 500);
+    let message = phantomyard_chat_protocol::crypto::unwrap_nip17(&words, &keys("dora")).unwrap();
+    let react = |emoji: &str| json!({"type": "group_reaction", "targetEventId": message.id, "emoji": emoji});
+    let events = [
+        to("anna", create("Harbour", &["anna", "ben", "dora"]), 0),
+        words,
+        to("anna", removed("ben"), 2_000),
+        to("ben", react("👍"), 1_000),
+        to("ben", react("👎"), 3_000),
+        to("ben", react("🎉"), 5_000),
+        to("anna", added("ben"), 4_000),
+    ];
+    for (events, expected) in [(&events[..6], vec!["👍"]), (&events[..], vec!["👍", "🎉"])] {
+        for order in orders(events) {
+            let mut world = World::new();
+            let dora = hears_between_restarts(&mut world, "dora", &order);
+            let last = world.chat(dora, &group).unwrap().last.clone().unwrap();
+            let shown: Vec<&str> = last.reactions.iter().map(|r| &*r.emoji).collect();
+            assert_eq!(shown, expected);
+        }
+    }
+}
+
+/// What is kept of somebody who was removed has a limit, and goes after 30 days, with the
+/// contact and with a delete for everyone.
+#[test]
+fn del_065_del_020_what_was_written_outside_is_not_kept_for_ever() {
+    for end in 0..3 {
+        let mut world = World::new();
+        let dora = world.device("dora");
+        world.settle();
+        let (group, now) = (own_id("anna"), world.now());
+        let to = |who: &str, content: Value, at| control(who, "dora", &group, content, now + at);
+        world.deliver(to("anna", create("Harbour", &["anna", "ben", "dora"]), 0));
+        world.settle();
+        for n in 0..40 {
+            let words = format!("{n} {}", "private".repeat(4_000));
+            world.deliver(text("ben", "dora", &group, &words, now + 3_000 + n));
+            world.settle();
+        }
+        assert_eq!(world.stored(dora, &group).len(), 40);
+        world.deliver(to("anna", removed("ben"), 2_000));
+        world.settle();
+        let count = |world: &mut World| world.sql(dora, "SELECT id FROM outside", &[]).len();
+        assert_eq!(count(&mut world), 35);
+        match end {
+            0 => {
+                world.restart(dora);
+                world.wait(29 * 24 * 3_600_000);
+                world.restart(dora);
+                world.settle();
+                assert_eq!(count(&mut world), 35);
+                world.wait(2 * 24 * 3_600_000);
+                world.restart(dora);
+            }
+            1 => world.command(dora, Command::DeleteContact { id: id("ben") }),
+            _ => {
+                let ids = world.sql(dora, "SELECT id FROM outside", &[]);
+                let ids: Vec<&str> = ids.iter().map(|row| row.text(0).unwrap()).collect();
+                let delete = json!({"type": "group_delete_message", "eventIds": ids});
+                world.deliver(to("anna", delete, 8_000));
+            }
+        }
+        world.settle();
+        assert_eq!(count(&mut world), 0, "{end}");
+        world.deliver(to("anna", added("ben"), 2_500));
+        world.settle();
+        assert!(world.tables_with(dora, "private").is_empty(), "{end}");
+    }
+}
+
+/// After that they only take the room that is there for anybody, also if they are a contact.
+#[test]
+fn del_065_who_was_removed_does_not_take_the_room_of_others() {
+    let mut world = World::new();
+    let dora = world.device("dora");
+    world.settle();
+    let (group, now) = (own_id("anna"), world.now());
+    let to = |content: Value, at| control("anna", "dora", &group, content, now + at);
+    world.deliver(to(create("Harbour", &["anna", "ben", "dora"]), 0));
+    world.deliver(to(removed("ben"), 2_000));
+    world.settle();
+    world.deliver(text("ben", "dora", &group, "still here", now + 3_000));
+    world.settle();
+    let waits = world.sql(dora, "SELECT spare FROM unread", &[]);
+    assert_eq!((waits.len(), waits[0].integer(0)), (1, Ok(1)));
 }
 
 #[test]

@@ -128,7 +128,10 @@ macro_rules! columns {
          m.edited_at, m.reply_to, q.sender, q.written_at, q.text,
          (SELECT json_group_array(json_object('emoji', emoji, 'sender', sender)) FROM (
              SELECT emoji, sender FROM reaction
-             WHERE message = m.id AND chat = m.chat AND removed = 0 ORDER BY at, sender))"
+             WHERE message = m.id AND chat = m.chat AND removed = 0 AND NOT EXISTS (
+                 SELECT 1 FROM away WHERE away.chat = reaction.chat AND who = sender
+                     AND at >= since AND at < until)
+             ORDER BY at, sender))"
     };
 }
 macro_rules! messages {
@@ -315,15 +318,21 @@ impl Message {
     /// put the chat in the list and use what came before the message. `sent_at` is
     /// the time a delete of the chat is compared with: for a part of a long text
     /// that of the first part, so that all parts are saved or none. `readers` have to
-    /// confirm an own message in a group.
-    pub(crate) fn save(&self, position: i64, sent_at: i64, readers: &[String]) -> Vec<Statement> {
+    /// confirm an own message in a group. What is `old` counts as read.
+    pub(crate) fn save(
+        &self,
+        position: i64,
+        sent_at: i64,
+        readers: &[String],
+        old: bool,
+    ) -> Vec<Statement> {
         let state = self.state.map_or(Value::Null, |s| Value::Integer(s as i64));
         let id = || Vec::from([(&*self.id).into()]);
         let insert = Statement::new(
             "INSERT INTO message
                  (id, chat, sender, written_at, text, state, position, folded, reply_to, unread)
-             SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?6 IS NULL AND ?7 > coalesce(
-                 (SELECT elsewhere FROM read_position WHERE chat = ?2), 0)
+             SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?6 IS NULL AND NOT ?11 AND
+                 ?7 > coalesce((SELECT elsewhere FROM read_position WHERE chat = ?2), 0)
              WHERE NOT EXISTS (SELECT 1 FROM deleted WHERE what = 'message' AND id = ?1)
                AND NOT EXISTS (SELECT 1 FROM deleted WHERE what = 'chat' AND id = ?2 AND at >= ?10)
                AND NOT EXISTS (SELECT 1 FROM early WHERE message = ?1 AND what = 'delete'
@@ -340,6 +349,7 @@ impl Message {
                 folded(&self.text),
                 optional(self.reply_to.as_deref()),
                 sent_at.into(),
+                i64::from(old).into(),
             ],
         );
         let list = Statement::new(
@@ -352,19 +362,12 @@ impl Message {
                AND early.sender = message.chat",
             id(),
         );
-        let edit = Statement::new(
-            "UPDATE message SET text = early.text, folded = early.folded, edited_at = rank
-             FROM early
-             WHERE message.id = ?1 AND early.message = ?1 AND what = 'edit'
-               AND early.sender = message.sender AND rank <= written_at + 172800000",
-            id(),
-        );
         let used = Statement::new(
             "DELETE FROM early
              WHERE message = ?1 AND EXISTS (SELECT 1 FROM message WHERE id = ?1)",
             id(),
         );
-        let mut batch = vec![insert, list, tick, edit];
+        let mut batch = vec![insert, list, tick];
         if !readers.is_empty() {
             batch.extend(awaited(&self.id, &json!(readers).to_string()));
         }

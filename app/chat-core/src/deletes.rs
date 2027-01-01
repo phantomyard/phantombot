@@ -53,6 +53,21 @@ pub(crate) fn wipe(chat: &str, at: u64, only_if_there: bool) -> Vec<Statement> {
     ]
 }
 
+/// What was written outside a group is kept for 30 days after the next start (DEL-065).
+pub(crate) fn forget_outside(now: u64) -> [Statement; 2] {
+    let month_ago = now.saturating_sub(30 * 24 * 3_600_000) as i64;
+    [
+        Statement::new(
+            "UPDATE outside SET kept_since = ?1 WHERE kept_since IS NULL",
+            [(now as i64).into()],
+        ),
+        Statement::new(
+            "DELETE FROM outside WHERE kept_since < ?1",
+            [month_ago.into()],
+        ),
+    ]
+}
+
 /// Puts the list right at a start (DEL-009, GRP-082): a chat with messages and a group
 /// are in it, and a group that is not there is not. In one step with reading them, so
 /// that a failed read takes nothing away.
@@ -95,7 +110,8 @@ pub(crate) fn delete(ids: &[String], chat: &str, who: &str, all: bool, at: u64) 
     };
     vec![
         Statement::new(
-            "INSERT INTO deleted (what, id, at) SELECT 'message', id, ?5 FROM message
+            "INSERT INTO deleted (what, id, at) SELECT 'message', id, ?5 FROM
+                 (SELECT id, chat, sender FROM message UNION ALL SELECT id, chat, sender FROM outside)
              WHERE id IN (SELECT value FROM json_each(?1)) AND chat = ?2 AND (?4 OR sender = ?3)
              ON CONFLICT DO NOTHING RETURNING id",
             values(at as i64),

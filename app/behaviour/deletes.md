@@ -219,9 +219,9 @@ The waiting list has a limit per sender and in total. Deletes that can never cou
 - Sources: P192, P194, I193
 
 ### DEL-065 Someone removed from a group is not put back by an old message
-A removal wins over any addition with the same or an earlier time, whatever order they arrive in. Only the admin can add or remove members. A newer addition works.
+A removal wins over any addition with the same or an earlier time, whatever order they arrive in. Only the admin can add or remove members. A newer addition works. What the person wrote before the removal stays, what they wrote after it goes. If they turn out to have been added again, what they wrote from then on is there, as read or unread as it was. What you deleted yourself stays deleted. For that, the app keeps what goes for 30 days, out of sight.
 - Bug: a late copy of an earlier member list put removed people back.
-- Test: remove, then deliver older additions, the same-second one and a full member list. Still removed. A newer addition works.
+- Test: remove, then deliver older additions, the same-second one and a full member list. Still removed. A newer addition works. A message that was read and goes at a late removal comes back as read, without a notification, when the newer addition arrives.
 - Sources: P507, I505, T:phantomchat/group-membership-authz-resurrection
 
 ### DEL-066 The admin sees Delete, members see Leave

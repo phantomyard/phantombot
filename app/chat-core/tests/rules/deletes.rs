@@ -892,29 +892,38 @@ fn del_020_what_waits_and_is_saved_again_after_the_delete_does_not_stay() {
 /// was removed.
 #[test]
 fn del_065_grp_013_a_repeated_write_brings_no_message_of_who_was_removed() {
-    let mut world = World::new();
-    let [anna, carl] = ["anna", "carl"].map(|name| world.device(name));
-    world.settle();
-    let group = world.group(anna, "Harbour", &["ben", "carl"]);
-    world.wait(5_000);
-    let now = world.now();
-    world.store_is_stuck(carl, true);
-    for (words, at) in [("before", now - 1_000), ("after", now + 1_000)] {
-        world.deliver(crate::groups::text("ben", "carl", &group, words, at));
+    for deleted in [false, true] {
+        let mut world = World::new();
+        let [anna, carl] = ["anna", "carl"].map(|name| world.device(name));
+        world.settle();
+        let group = world.group(anna, "Harbour", &["ben", "carl"]);
+        world.wait(5_000);
+        let now = world.now();
+        world.store_is_stuck(carl, true);
+        for (words, at) in [("before", now - 1_000), ("after", now + 1_000)] {
+            world.deliver(crate::groups::text("ben", "carl", &group, words, at));
+        }
+        world.settle();
+        for _ in 0..2 {
+            world.step_store(carl);
+        }
+        world.settle();
+        for _ in 0..2 {
+            world.fail_store(carl);
+        }
+        world.store_is_stuck(carl, false);
+        let gone = json!({"type": "group_remove_member", "targetPubkey": id("ben")});
+        world.deliver(crate::groups::control("anna", "carl", &group, gone, now));
+        world.settle();
+        if deleted {
+            world.command(carl, Command::DeleteContact { id: id("ben") });
+        }
+        world.wait(600_000);
+        assert_eq!(world.stored(carl, &group), ["before"]);
+        // Out of sight, in case he comes back. Not if he was deleted (DEL-020).
+        let kept: &[&str] = if deleted { &[] } else { &["outside"] };
+        assert_eq!(world.tables_with(carl, "after"), kept);
     }
-    world.settle();
-    for _ in 0..2 {
-        world.step_store(carl);
-    }
-    world.settle();
-    for _ in 0..2 {
-        world.fail_store(carl);
-    }
-    world.store_is_stuck(carl, false);
-    let gone = json!({"type": "group_remove_member", "targetPubkey": id("ben")});
-    world.deliver(crate::groups::control("anna", "carl", &group, gone, now));
-    world.wait(600_000);
-    assert_eq!(world.stored(carl, &group), ["before"]);
 }
 
 /// The same for what Anna wrote on her other device: it does not wait for Ben for ever.
