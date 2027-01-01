@@ -115,6 +115,8 @@ up with the same group, and a change from someone who was not admin at that mome
   attempt is due, and sends it in the step in which the store answers. So what was edited goes out as it is then, and what was deleted or is out of sight does not go out.
   What comes back does, also when the others are out. Triggers take the rows when the message goes for good or the new member does. `Relays` has one
   packet for each new member and group; a relay that has one envelope makes room for the next. It never sends an old copy again: after a sign-in it reads again.
+  The view `older_ready` has those that can go now: not what is out of sight, and not an own message that failed, which goes when it is sent. What is too large for any
+  envelope is taken out of `older`. So is, at a start, what is neither in `message` nor in `outside` any more.
 - **Older messages and deletes by the admin** count if they are from who was admin at the time of sending (GRP-044, DEL-082), also when we hear of a
   hand-over later. `message.given_by` and `given_at` say who sent an older message on, and `group_chat.admins` who was admin when. `sort_out` moves
   such messages in the same way, and its limit counts them for who sent them on. If we do not know a writer yet, the others are taken in and the
@@ -283,6 +285,7 @@ A message that has failed is not in memory any more; only "try again" brings it 
   conversation that the admin's app sends (GRP-043). That part is chosen when the member is added: what reaches the admin later, or was out of sight then, is not in it.
 - What a new member has got of the earlier conversation stays there when it goes out of sight for the admin later, until the new member hears the same news. If its writer
   deletes it for everyone without knowing of the new member, it stays there too.
+- A message that is too large for any envelope is given up for the new member. If it is edited to a short one just then, before the store has noted that, it does not go either.
 - A task gets its name from its first text (GRP-022). That is the name of the group then: it is sent, and stays, also if the message is deleted.
 - A new member has to trust the admin for the earlier conversation (GRP-043, GRP-044). Who wrote a message did not sign the copy that
   the admin sends, so a dishonest admin can change it or make one up, also in the name of the new member.

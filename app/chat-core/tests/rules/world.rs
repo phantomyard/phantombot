@@ -671,6 +671,12 @@ impl World {
         !self.devices[device].queue.0.is_empty()
     }
 
+    /// The next batch the store has to do.
+    pub fn to_store(&self, device: usize) -> &[Statement] {
+        let next = self.devices[device].queue.0.front();
+        next.map_or(&[], |(_, batch)| batch)
+    }
+
     /// The store works off one batch.
     pub fn step_store(&mut self, device: usize) {
         let running = &mut self.devices[device];

@@ -5,11 +5,11 @@ use phantomyard_chat_protocol::numbers::message_position;
 use serde_json::{json, Value as Json};
 
 use crate::groups::{text, AHEAD_MS};
-use crate::messages::{tag, Message, State};
+use crate::messages::{tag, views, Message, State};
 use crate::relays::Packet;
 use crate::room::{key, Room};
 use crate::store::{Answer, Row, Statement, Value};
-use crate::{After, Core, Outside};
+use crate::{After, Core, Outside, Then, Write};
 
 const MOST: usize = 400;
 const MOST_TEXT: usize = 32 * 1024;
@@ -48,7 +48,7 @@ pub(crate) fn newest(rows: &[Row]) -> Vec<String> {
 /// date for it.
 pub(crate) fn waiting(chat: Option<&str>) -> Statement {
     Statement::new(
-        "SELECT chat, reader, max(at) FROM older WHERE ?1 IS NULL OR chat = ?1
+        "SELECT chat, reader, max(at) FROM older_ready WHERE ?1 IS NULL OR chat = ?1
          GROUP BY chat, reader",
         [chat.map_or(Value::Null, Value::from)],
     )
@@ -113,9 +113,8 @@ impl Core {
         for (number, packet) in std::mem::take(&mut self.relays.to_read) {
             let chat = tag(&packet.event, "group").unwrap_or_default();
             let read = Statement::new(
-                "SELECT m.id, sender, text, written_at, reply_to
-                 FROM older JOIN message AS m ON m.id = older.message AND m.chat = older.chat
-                 WHERE older.chat = ?1 AND reader = ?2 ORDER BY written_at DESC, m.id DESC",
+                "SELECT id, sender, text, written_at, reply_to FROM older_ready
+                 WHERE chat = ?1 AND reader = ?2 ORDER BY written_at DESC, id DESC",
                 [chat.into(), (&*packet.reader.to_hex()).into()],
             );
             self.submit(vec![read], After::Older(number, packet), out);
@@ -134,12 +133,26 @@ impl Core {
         let (content, ids) = part(&rows[0], &packet.reader);
         if content["historyItems"] == json!([]) {
             self.relays.withdraw(|n, _| n == number);
+            // These can never go.
+            if !ids.is_empty() {
+                self.older_done(&packet.older(ids), out);
+            }
             return;
         }
         let chat = tag(&packet.event, "group").unwrap_or_default();
         let at = rumor_instant(&packet.event);
         let event = self.group_control(chat, &[packet.reader], content, at);
         self.relays.give_older(number, event, ids, self.now, out);
+    }
+
+    /// Nobody has to send the messages in this packet any more. Looks what is left.
+    pub(crate) fn older_done(&mut self, packet: &Packet, out: &mut Outside) {
+        let mut batch = vec![packet.remove(), waiting(tag(&packet.event, "group"))];
+        batch.extend(views(&[], ""));
+        let name = format!("{} {}", packet.event.id, packet.reader);
+        let mut write = Write::new(name, batch);
+        write.then = Then::Older;
+        self.keep(write, out);
     }
 }
 

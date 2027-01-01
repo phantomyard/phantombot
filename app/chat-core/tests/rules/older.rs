@@ -1,12 +1,14 @@
 //! What a new member still has to get of the conversation, and what becomes of its messages
 //! before it goes out (GRP-043, DEL-065). Anna is the admin, and Ben was it before her.
 use nostr::Event;
-use phantomyard_chat_core::Command;
+use phantomyard_chat_core::store::Row;
+use phantomyard_chat_core::{Command, State};
 use phantomyard_chat_protocol::crypto::unwrap_nip17;
 use serde_json::{json, Value};
 
 use crate::groups::{control, create, text};
 use crate::members::{added, handed, history, own_id, removed};
+use crate::ticks::by_hand;
 use crate::world::{id, keys, World};
 
 /// Longer than any wait between two attempts.
@@ -124,6 +126,51 @@ impl Harbour {
 
     fn count(&mut self, rows: &'static str) -> usize {
         self.world.sql(self.anna, rows, &[]).len()
+    }
+
+    /// The messages that a new member still has to get.
+    fn rows(&mut self) -> Vec<String> {
+        let rows = self.world.sql(self.anna, "SELECT message FROM older", &[]);
+        let id = |row: &Row| row.text(0).unwrap().to_owned();
+        rows.iter().map(id).collect()
+    }
+
+    /// Carl writes one that fits in no envelope with older messages. Returns its id.
+    fn too_large(&mut self, at: u64) -> String {
+        let event = self.carls(0, &"\"".repeat(6_000), at);
+        self.hears(event.clone());
+        rumor(&event)
+    }
+
+    fn deletes(&mut self, ids: Vec<String>) {
+        self.command(Command::DeleteMessages {
+            ids,
+            for_everyone: false,
+        });
+    }
+
+    /// Leaves out the three that are there from the start.
+    fn only_new_ones(&mut self) {
+        let ids = ["before", "hidden", "after"].map(|words| self.id_of(words));
+        self.deletes(ids.to_vec());
+    }
+
+    /// A change of the group, a start and time: nothing is read for a new member.
+    fn reads_no_more(&mut self) {
+        self.world.ran.clear();
+        let (chat, name) = (self.groups[0].clone(), "Port".into());
+        self.command(Command::Rename { chat, name });
+        self.world.wait(LONG);
+        self.restart_if(true);
+        self.world.wait(LONG);
+        assert_eq!(self.reads(), 0);
+    }
+
+    /// How often the store looked for the texts of older messages.
+    fn reads(&self) -> usize {
+        let text = "sender, text, written_at, reply_to FROM older";
+        let all = self.world.ran.iter();
+        all.filter(|statement| statement.sql.contains(text)).count()
     }
 
     /// The id of one of Carl's messages in the first group.
@@ -512,6 +559,7 @@ fn grp_043_msg_020_several_envelopes_lose_nothing() {
             it.world.wait(LONG);
             it.restart_if(true);
             assert_eq!(it.count("SELECT id FROM outgoing"), 0);
+            assert_eq!(it.rows(), [""; 0]);
         }
     }
 }
@@ -595,4 +643,239 @@ fn grp_043_045_a_late_note_takes_nothing_from_who_is_added_again() {
         "after 0", "after 0", "before 0", "before 0", "hidden 0", "hidden 0",
     ];
     assert_eq!(it.got("dora"), twice);
+}
+
+#[test]
+fn grp_043_what_is_too_large_for_any_envelope_does_not_wait() {
+    for restarts in [false, true] {
+        let mut it = harbour(1);
+        it.only_new_ones();
+        it.too_large(8_000);
+        it.too_large(8_001);
+        it.world.relay_goes_away(0);
+        it.adds(0, &["dora"]);
+        assert_eq!(it.rows().len(), 2);
+        it.restart_if(restarts);
+        let line = it.world.log.len();
+        it.connects();
+        assert!(it.sent_since(line, "dora").is_empty());
+        assert_eq!(it.rows(), [""; 0]);
+        it.reads_no_more();
+    }
+}
+
+/// Older than several full envelopes.
+#[test]
+fn grp_043_what_is_too_large_comes_after_full_envelopes() {
+    for restarts in [false, true] {
+        let mut it = harbour(1);
+        it.only_new_ones();
+        it.too_large(7_500);
+        it.too_large(7_600);
+        let mut all = Vec::new();
+        for n in 0..3 {
+            let words = format!("{n}{}", "\"\n".repeat(2_000));
+            it.hears(it.carls(0, &words, 8_000 + n));
+            all.push(format!("{words} 0"));
+        }
+        it.refuses();
+        it.adds(0, &["dora"]);
+        it.restart_if(restarts);
+        it.connects();
+        assert!(it.got("dora") == all);
+        assert_eq!(it.rows(), [""; 0]);
+        it.reads_no_more();
+        it.is_done();
+    }
+}
+
+#[test]
+fn grp_043_del_065_what_is_too_large_takes_no_hidden_one_with_it() {
+    for restarts in [false, true] {
+        let mut it = harbour(1);
+        it.deletes(vec![it.id_of("before"), it.id_of("after")]);
+        it.too_large(8_000);
+        it.refuses();
+        it.adds(0, &["dora"]);
+        it.hides(0);
+        it.restart_if(restarts);
+        it.connects();
+        assert_eq!(it.rows(), [it.id_of("hidden")]);
+        it.reads_no_more();
+        assert!(it.got("dora").is_empty());
+        it.shows(0);
+        it.world.wait(LONG);
+        assert_eq!(it.got("dora"), ["hidden 0"]);
+        assert_eq!(it.rows(), [""; 0]);
+        it.is_done();
+    }
+}
+
+/// The store cannot take it out at first. The app tries again by itself, and does not read
+/// for it meanwhile. "hidden" comes back before or after that, and still goes.
+#[test]
+fn grp_043_msg_020_what_is_too_large_goes_when_the_store_works_again() {
+    for (restarts, soon) in [(false, false), (false, true), (true, false), (true, true)] {
+        let mut it = harbour(1);
+        it.deletes(vec![it.id_of("before"), it.id_of("after")]);
+        it.too_large(8_000);
+        it.refuses();
+        it.adds(0, &["dora"]);
+        it.hides(0);
+        it.world.relays[0].refuses = false;
+        it.world.store_is_stuck(it.anna, true);
+        let deletes = |it: &Harbour| {
+            let mut all = it.world.to_store(it.anna).iter();
+            all.any(|statement| statement.sql.starts_with("DELETE FROM older"))
+        };
+        for _ in 0..1_000 {
+            if deletes(&it) {
+                break;
+            }
+            match it.world.is_storing(it.anna) {
+                true => it.world.step_store(it.anna),
+                false => it.world.wait(100),
+            }
+        }
+        assert!(deletes(&it));
+        it.world.fail_store(it.anna);
+        it.world.store_is_stuck(it.anna, false);
+        it.world.settle();
+        assert_eq!(it.rows().len(), 2);
+        it.restart_if(restarts);
+        if !soon {
+            it.world.ran.clear();
+            it.world.wait(LONG);
+            assert_eq!(it.rows(), [it.id_of("hidden")]);
+            assert_eq!(it.reads(), 0);
+        }
+        it.shows(0);
+        it.world.wait(LONG);
+        assert_eq!(it.rows(), [""; 0]);
+        assert_eq!(it.got("dora"), ["hidden 0"]);
+        it.is_done();
+    }
+}
+
+#[test]
+fn grp_043_045_what_is_too_large_and_who_is_added_again() {
+    for restarts in [false, true] {
+        for connected in [false, true] {
+            let mut it = harbour(1);
+            it.too_large(5_000);
+            it.refuses();
+            it.adds(0, &["dora"]);
+            it.restart_if(restarts);
+            if connected {
+                it.world.wait(LONG);
+            }
+            let (group, member) = (it.groups[0].clone(), id("dora"));
+            it.command(Command::RemoveMember { group, member });
+            assert_eq!(it.rows(), [""; 0]);
+            it.adds(0, &["dora"]);
+            assert_eq!(it.rows().len(), 4);
+            it.restart_if(restarts);
+            it.connects();
+            assert_eq!(it.got("dora"), ["after 0", "before 0", "hidden 0"]);
+            assert_eq!(it.rows(), [""; 0]);
+            it.is_done();
+        }
+    }
+}
+
+/// Anna writes something that no relay takes, and adds Dora. It has failed when the older
+/// ones go: nobody has it, so Dora does not get it either, until it is sent.
+#[test]
+fn grp_043_msg_020_a_failed_message_goes_when_it_is_sent() {
+    for restarts in [false, true] {
+        for end in ["try again", "a tick", "deleted"] {
+            let mut it = harbour(1);
+            it.refuses();
+            let chat = it.groups[0].clone();
+            it.world.write(it.anna, &chat, "mine");
+            it.world.wait(23 * 3_600_000);
+            it.adds(0, &["dora"]);
+            it.world.wait(2 * 3_600_000);
+            let find = "SELECT id, state FROM message WHERE text = 'mine'";
+            let row = it.world.sql(it.anna, find, &[]).remove(0);
+            assert_eq!(row.integer(1), Ok(State::Failed as i64));
+            let mine = row.text(0).unwrap().to_owned();
+            it.restart_if(restarts);
+            it.connects();
+            assert_eq!(it.got("dora"), ["after 0", "before 0", "hidden 0"]);
+            assert_eq!(it.rows(), std::slice::from_ref(&mine));
+            it.reads_no_more();
+            match end {
+                "try again" => it.command(Command::Retry { id: mine }),
+                "a tick" => {
+                    let tags: [&[&str]; 2] = [&["e", &mine], &["receipt-type", "delivery"]];
+                    for who in ["ben", "carl"] {
+                        it.hears(by_hand(who, "anna", "", &tags, it.world.now()));
+                    }
+                    it.restart_if(true);
+                }
+                _ => it.deletes(vec![mine]),
+            }
+            it.world.wait(LONG);
+            let mut expected = ["after 0", "before 0", "hidden 0"].to_vec();
+            if end != "deleted" {
+                expected.push("mine");
+            }
+            assert_eq!(it.got("dora"), expected, "{end} {restarts}");
+            assert_eq!(it.rows(), [""; 0]);
+        }
+    }
+}
+
+/// The app gives up after a day, and not for good.
+#[test]
+fn grp_043_msg_020_what_no_relay_took_for_a_day_goes_later() {
+    for starts in [false, true] {
+        let mut it = harbour(1);
+        it.refuses();
+        it.adds(0, &["dora"]);
+        it.world.wait(26 * 3_600_000);
+        assert_eq!(it.rows().len(), 3);
+        it.connects();
+        assert!(it.got("dora").is_empty());
+        if starts {
+            it.restart_if(true);
+        } else {
+            let (chat, name) = (it.groups[0].clone(), "Port".into());
+            it.command(Command::Rename { chat, name });
+        }
+        it.world.wait(LONG);
+        assert_eq!(it.got("dora"), ["after 0", "before 0", "hidden 0"]);
+        assert_eq!(it.rows(), [""; 0]);
+    }
+}
+
+/// Anna keeps 400 messages from before her time. One that has to go for newer ones does not
+/// wait for Dora any more.
+#[test]
+fn grp_043_044_what_the_limit_takes_does_not_wait() {
+    let mut it = harbour(1);
+    it.refuses();
+    let old = |it: &Harbour, from: u64, to: u64| {
+        let ids: Vec<String> = (from..to).map(|n| format!("{n:064x}")).collect();
+        let at = |n: u64| it.start - 1_000_000 + n * 1_000;
+        let items = ids
+            .iter()
+            .zip(from..)
+            .map(|(id, n)| (&**id, "carl", at(n), "old"));
+        let items: Vec<_> = items.collect();
+        it.news(0, history("anna", &items), 6_500 + from)
+    };
+    it.hears(old(&it, 0, 1));
+    it.adds(0, &["dora"]);
+    assert_eq!(it.rows().len(), 4);
+    for part in 0..4 {
+        it.hears(old(&it, 1 + part * 100, 101 + part * 100));
+    }
+    let gone = "SELECT 1 FROM message WHERE id = printf('%064d', 0)";
+    assert_eq!(it.count(gone), 0);
+    it.connects();
+    it.restart_if(true);
+    assert_eq!(it.got("dora"), ["after 0", "before 0", "hidden 0"]);
+    assert_eq!(it.rows(), [""; 0]);
 }

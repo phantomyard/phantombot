@@ -293,6 +293,11 @@ CREATE TABLE older (
   PRIMARY KEY (chat, reader, message)
 ) STRICT, WITHOUT ROWID;
 CREATE INDEX older_message ON older (message);
+-- Those that can go now. An own message that failed goes when it is sent: nobody has it.
+CREATE VIEW older_ready (chat, reader, at, id, sender, text, written_at, reply_to) AS
+  SELECT older.chat, reader, at, m.id, sender, text, written_at, reply_to
+  FROM older JOIN message AS m ON m.id = older.message AND m.chat = older.chat
+  WHERE state IS NULL OR state >= 0;
 
 -- Envelopes that need no second look.
 CREATE TABLE handled (event TEXT PRIMARY KEY) STRICT, WITHOUT ROWID;

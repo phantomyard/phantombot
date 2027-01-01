@@ -233,7 +233,7 @@ impl Core {
     }
 
     /// Sends a message again that has failed.
-    fn retry(&mut self, id: String, out: &mut Outside) {
+    fn retry(&mut self, id: String, chat: &str, out: &mut Outside) {
         let mut batch = vec![
             Statement::new(
                 "UPDATE message SET state = iif(
@@ -245,6 +245,7 @@ impl Core {
                 "SELECT reader, event, about FROM outgoing WHERE id = ?1",
                 [(&*id).into()],
             ),
+            history::waiting(Some(chat)),
         ];
         batch.extend(views(&[&id], &id));
         self.submit(batch, After::Retry.into(), out);
@@ -287,7 +288,7 @@ impl Core {
         let (me, now) = (self.me(), self.next_time(out));
         let changed: [&[&str]; 1] = [&["phantomchat-edit", &id]];
         let (mut batch, content, tags, edited) = match act {
-            Act::Retry => return self.retry(id, out),
+            Act::Retry => return self.retry(id, &chat, out),
             Act::Edit(text) if in_group => {
                 let content = json!({
                     "type": "group_edit_message", "targetEventId": id, "newText": text,
@@ -353,6 +354,7 @@ impl Core {
                 }
                 if self.show(&rows, Vec::new(), out) {
                     self.relays.read_packets(&rows[1], self.now);
+                    self.older_waits(&rows[2]);
                 }
             }
             (After::Found(id, act), answer) => self.found_to_act(id, act, answer, out),
@@ -370,12 +372,7 @@ impl Core {
     pub(crate) fn confirmed(&mut self, packet: Packet, out: &mut Outside) {
         let id = &packet.event.id;
         if packet.is_older() {
-            let chat = tag(&packet.event, "group");
-            let mut batch = vec![packet.remove(), history::waiting(chat)];
-            batch.extend(views(&[], ""));
-            let mut write = Write::new(format!("{id} {}", packet.reader), batch);
-            write.then = Then::Older;
-            return self.keep(write, out);
+            return self.older_done(&packet, out);
         }
         let mut batch = vec![packet.remove()];
         if packet.reader != self.keys.public_key() || tag(&packet.event, "p").is_none() {

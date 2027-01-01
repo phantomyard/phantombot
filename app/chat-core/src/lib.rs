@@ -326,7 +326,7 @@ enum Then {
     Profile,
     /// The ids of messages that are gone.
     Deleted,
-    /// A new member got a part of the older messages. What is left for them.
+    /// Some older messages are done for a new member. What is left for them.
     Older,
     Room(Box<groups::After>),
 }
@@ -337,7 +337,8 @@ struct Write {
     /// What it is about. There is one write at a time with a name, and of two that
     /// wait the later one stays, because it has all that the earlier one had:
     /// - an envelope: `in_hand` lets no second one come this far;
-    /// - `<id> <reader>` and `<id> failed`: the same statements every time;
+    /// - `<id> <reader>` and `<id> failed`: the same statements every time, or, of older
+    ///   messages that are too large, what a later look found;
     /// - `read <chat>`: made from all that is unread in the store, and an earlier
     ///   write that is not done left its messages unread there;
     /// - `unread` and `unread <chat>`: a second one while one is not done begins at the start;

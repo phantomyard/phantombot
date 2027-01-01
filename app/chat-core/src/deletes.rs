@@ -53,7 +53,8 @@ pub(crate) fn wipe(chat: &str, at: u64, only_if_there: bool) -> Vec<Statement> {
 }
 
 /// What was written outside a group is kept for 30 days after the next start (DEL-065).
-pub(crate) fn forget_outside(now: u64) -> [Statement; 2] {
+/// And no new member waits for a message that is nowhere any more.
+pub(crate) fn forget_outside(now: u64) -> [Statement; 3] {
     let month_ago = now.saturating_sub(30 * 24 * 3_600_000) as i64;
     [
         Statement::new(
@@ -63,6 +64,13 @@ pub(crate) fn forget_outside(now: u64) -> [Statement; 2] {
         Statement::new(
             "DELETE FROM outside WHERE kept_since < ?1",
             [month_ago.into()],
+        ),
+        Statement::new(
+            "DELETE FROM older WHERE NOT EXISTS (
+                 SELECT 1 FROM message WHERE id = older.message AND chat = older.chat)
+                 AND NOT EXISTS (
+                 SELECT 1 FROM outside WHERE id = older.message AND chat = older.chat)",
+            [],
         ),
     ]
 }
