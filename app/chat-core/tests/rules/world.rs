@@ -70,8 +70,10 @@ pub struct Relay {
     pub ends_feed: bool,
     /// The most stored events it gives for one question.
     pub page: Option<usize>,
-    /// Gives more than that when it is asked for more than 500.
-    pub more_on_request: bool,
+    /// The same when it is asked for more than 500, if that is different.
+    pub large_page: Option<usize>,
+    /// And then it leaves out so many of the newest.
+    pub large_skips: usize,
     /// Accepting a connection takes this long.
     pub slow_connect_ms: u64,
     /// What it does when it is asked for more than 500: it says no, or nothing.
@@ -134,8 +136,10 @@ impl Relay {
                 let filter = |f: &Value| serde_json::from_value(f.clone()).unwrap();
                 let filters: Vec<Filter> = message[2..].iter().map(filter).collect();
                 let limit = filters[0].limit.unwrap_or(usize::MAX);
-                let all = self.more_on_request && limit > 500;
-                let page = self.page.filter(|_| !all).unwrap_or(usize::MAX);
+                let large = limit > 500;
+                let page = self.large_page.filter(|_| large).or(self.page);
+                let page = page.unwrap_or(usize::MAX);
+                let skips = if large { self.large_skips } else { 0 };
                 let only = Connection {
                     asked: [(id.clone(), filters)].into(),
                     ..Connection::default()
@@ -144,7 +148,7 @@ impl Relay {
                 let mut events: Vec<&Event> = self.events.iter().collect();
                 events.sort_by_key(|event| std::cmp::Reverse(event.created_at));
                 let found = events.iter().flat_map(|event| only.deliver(event));
-                for text in found.take(limit.min(page)) {
+                for text in found.skip(skips).take(limit.min(page)) {
                     out.push((from, serde_json::from_str(&text).unwrap()));
                     self.fetched += 1;
                 }

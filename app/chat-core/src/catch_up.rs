@@ -19,7 +19,8 @@ const WIDE_EVERY_MS: u64 = 3_600_000;
 /// The most envelopes to ask for at once.
 const PAGE: usize = 500;
 /// A relay may give fewer than we ask for, but none on the list gives fewer than this
-/// when it has more. So only a smaller page is the last one.
+/// when it has more. So only a smaller page is the last one. That counts for a question
+/// of up to `PAGE`: to a larger one a relay may give fewer, or nothing.
 const SMALL: usize = 20;
 /// How many seconds to remember that did not fit in a page.
 const FULL: usize = 100;
@@ -91,8 +92,7 @@ impl Look {
         let until = self.until.unwrap_or(u64::MAX);
         let from = self.from(full);
         let more = self.more.take();
-        let mut next = if len < SMALL {
-            full.retain(|second| *second > until || Some(*second) < from);
+        let mut next = if len < SMALL && more.is_none() {
             from.and_then(|from| from.checked_sub(1))
         } else if self.last < until {
             full.retain(|second| *second > until || *second <= self.last);
@@ -102,6 +102,7 @@ impl Look {
             self.more = Some(4 * if self.wide { PAGE } else { len.min(PAGE) });
             Some(until)
         } else {
+            // Also when nothing came: the page before had some of this second.
             full.insert(until);
             until.checked_sub(1)
         };
@@ -109,7 +110,8 @@ impl Look {
             next = next.and_then(|second| second.checked_sub(1));
         }
         if next.is_none() || next < self.since {
-            next = Some(self.again.take()?);
+            // Unless a large answer on the way has brought all of it.
+            next = Some(self.again.take().filter(|second| full.contains(second))?);
             self.more = Some(4 * PAGE);
             // And nothing after it.
             self.since = Some(u64::MAX);

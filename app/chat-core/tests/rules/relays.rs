@@ -1002,7 +1002,7 @@ fn rel_041_fifty_in_one_second_at_a_relay_that_gives_forty() {
     for more_on_request in [false, true] {
         let mut world = World::new();
         world.relays[0].page = Some(40);
-        world.relays[0].more_on_request = more_on_request;
+        world.relays[0].large_page = more_on_request.then_some(usize::MAX);
         old_events(&mut world, 400);
         for event in &mut world.relays[0].events[100..150] {
             *event = from_group(&event.id.to_hex(), world_second() * 1_000);
@@ -1021,6 +1021,128 @@ fn rel_041_fifty_in_one_second_at_a_relay_that_gives_forty() {
             assert_eq!(moment(&mut world, ben), Some(world_second()));
         }
     }
+}
+
+/// 50 in one second with 100 older and 250 newer ones, at a relay that gives 40, and
+/// this many when it is asked for more than 500.
+fn relay_with_small_large_answers(large_page: usize) -> World {
+    let mut world = World::new();
+    world.relays[0].page = Some(40);
+    world.relays[0].large_page = Some(large_page);
+    old_events(&mut world, 400);
+    for event in &mut world.relays[0].events[100..150] {
+        *event = from_group(&event.id.to_hex(), world_second() * 1_000);
+    }
+    world
+}
+
+fn remembered(world: &mut World, device: usize) -> Vec<u64> {
+    let all = "SELECT value FROM relay, json_each(relay.full)";
+    let rows = world.sql(device, all, &[]);
+    rows.iter()
+        .map(|row| row.integer(0).unwrap() as u64)
+        .collect()
+}
+
+/// It may fall back to a smaller page, or give nothing, when it is asked for so many.
+/// Neither says that there is no more.
+#[test]
+fn rel_041_a_small_answer_to_a_large_question_is_not_the_last_page() {
+    for (large_page, stops) in [(10, false), (10, true), (0, false), (0, true)] {
+        let mut world = relay_with_small_large_answers(large_page);
+        let ben = world.device("ben");
+        if stops {
+            let until = "SELECT 1 FROM relay WHERE look_until < CAST(?1 AS INTEGER)";
+            let second = world_second().to_string();
+            let mut steps = 0..100_000;
+            while world.sql(ben, until, &[&second]).is_empty() {
+                assert!(steps.next().is_some() && world.step(), "{large_page}");
+            }
+            assert!(count(&mut world, ben) < 390);
+            world.restart(ben);
+        }
+        world.wait(HOUR);
+        assert_eq!(count(&mut world, ben), 390, "{large_page}, {stops}");
+        assert_eq!(moment(&mut world, ben), Some(world_second()));
+        assert_eq!(remembered(&mut world, ben), [world_second()]);
+    }
+}
+
+/// Five of that second and five older ones: the second is in, and no more than that.
+#[test]
+fn rel_041_a_small_answer_with_older_ones_in_it_is_not_the_last_page_either() {
+    let mut world = relay_with_small_large_answers(10);
+    // All that are newer have been left out already: the question ends at the second.
+    world.relays[0].large_skips = 45;
+    let older = world.relays[0].events[..100].iter();
+    let older: Vec<String> = older.map(|event| event.id.to_hex()).collect();
+    let ben = world.device("ben");
+    world.wait(HOUR);
+    let is_here = "SELECT 1 FROM unread WHERE id = ?1";
+    let here = older
+        .iter()
+        .filter(|id| !world.sql(ben, is_here, &[id]).is_empty());
+    assert_eq!(here.count(), 100);
+    assert!(remembered(&mut world, ben).is_empty());
+    assert!(moment(&mut world, ben) > Some(world.now() / 1_000 - 600));
+}
+
+/// Three seconds are remembered, and at every start one of them is tried again.
+#[test]
+fn rel_041_trying_a_second_again_forgets_no_other() {
+    let mut world = World::new();
+    world.relays[0].page = Some(40);
+    let first = world.now() / 1_000 - 100 * 3_600;
+    let seconds = [first, first + 60, first + 120];
+    world.relays[0].events = seconds.iter().flat_map(|s| crowd(50, *s)).collect();
+    let ben = world.device("ben");
+    world.wait(MINUTE);
+    assert_eq!(remembered(&mut world, ben), seconds);
+    for large_page in [10, 0] {
+        world.relays[0].large_page = Some(large_page);
+        for _ in 0..3 {
+            // Another second of the clock, so another one's turn.
+            world.wait(61_000);
+            let before = world.log.len();
+            world.restart(ben);
+            world.wait(MINUTE);
+            let large = |line: &&String| line.contains(r#""limit":2000"#);
+            assert_eq!(world.log[before..].iter().filter(large).count(), 1);
+            assert_eq!(remembered(&mut world, ben), seconds, "{large_page}");
+            assert_eq!(moment(&mut world, ben), Some(first));
+        }
+    }
+    // Five of the newest and five of the one before: only the newest is in.
+    world.relays[0].large_page = Some(10);
+    world.relays[0].large_skips = 45;
+    for _ in 0..3 {
+        world.wait(61_000);
+        world.restart(ben);
+        world.wait(MINUTE);
+        assert_eq!(moment(&mut world, ben), Some(first));
+    }
+    assert_eq!(remembered(&mut world, ben), [first]);
+}
+
+/// A large answer on the way may bring what was to be tried again.
+#[test]
+fn rel_041_what_has_come_on_the_way_is_not_tried_again() {
+    let mut world = World::new();
+    world.relays[0].page = Some(40);
+    let second = world.now() / 1_000 - 10 * 3_600;
+    world.relays[0].events = crowd(1, second - 60);
+    world.relays[0].events.extend(crowd(50, second));
+    let ben = world.device("ben");
+    world.wait(MINUTE);
+    assert_eq!(remembered(&mut world, ben), [second]);
+    world.relays[0].events.extend(crowd(30, second + 60));
+    world.relays[0].large_page = Some(usize::MAX);
+    let before = world.log.len();
+    world.restart(ben);
+    world.wait(MINUTE);
+    assert!(remembered(&mut world, ben).is_empty());
+    let large = |line: &&String| line.contains(r#""limit":2000"#);
+    assert_eq!(world.log[before..].iter().filter(large).count(), 1);
 }
 
 #[test]
