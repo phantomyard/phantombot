@@ -244,7 +244,7 @@ The group goes away for that person, with a short message that they were removed
 - Sources: P138, T:phantomchat/group-chat-api
 
 ### GRP-047 A group always has an admin who is in it
-If an admin leaves in another way, every member's app chooses the same new one without asking.
+If an admin leaves in another way, every member's app chooses the same new one without asking: the member with the lowest public key, compared as hex. Today's app does the same.
 - Bug: the group kept an admin who was gone, and nobody could change it any more.
 - Test: let an old app leave as admin. All others show the same new admin.
 - Sources: Cc2ba660, T:fuzz/invariants/groups
@@ -256,7 +256,7 @@ It shows at once in the list, at the top and in the pane, for all members. An ol
 - Sources: P360, Ce3c1e89, I365, F:3f07bfd3, T:phantomchat/group-name-revert-replay, T:phantomchat/vmt-edit-chat-title
 
 ### GRP-049 A wrong date cannot freeze a group
-A change with a date more than a minute in the future is ignored, so it cannot block all later ones.
+A change with a date more than a minute in the future does not count yet, so it cannot block all later ones. It waits, and is looked at again when the group changes or the app starts. It counts from then on if its date has come.
 - Bug: one false message would have locked the member list for ever.
 - Test: send a member change dated next year. It does nothing, and a normal change after it works.
 - Sources: T:phantomchat/group-chat-api

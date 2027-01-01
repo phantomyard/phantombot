@@ -81,6 +81,7 @@ The id is the group's id: 96 hex characters, of which the first 64 are the admin
 | `autoName` | the last name a task got automatically (its first message, or a phantom's request) |
 | `supersededGroupIds`, `reboundAt` | the old-style ids this group replaces, and when (**seconds**), section 5 |
 | `tags` | only in old records: `["session"]` means a task |
+| `adminProofs` | **new, unknown to today's app**: how the group came to its admin of now, see below |
 
 On top of the rules above, for two live copies:
 
@@ -90,6 +91,18 @@ On top of the rules above, for two live copies:
 - Once a task, always a task, if any copy says so (`kind`, `tags`, or the range of `peerId`).
 
 A field you do not know must survive: keep it and write it back.
+
+**`adminProofs`** (GRP-046) is new. Today's app never hands a group over and does not know the field. The id of a group names only its first admin, so a new member could not check an invitation from a later one. The field is a list with one signed event for each time the group was handed over, the oldest first. It is missing if that never happened. The event:
+
+| Field | Meaning |
+|---|---|
+| `kind` | 78 (data of one app, NIP-78) |
+| `pubkey`, `sig` | of the admin who hands over |
+| `content` | the group's id |
+| `tags` | `[["p", "<public key of the new admin>"]]` |
+| `created_at` | **seconds**, when |
+
+The first is signed by the key at the start of the group's id, each next one by the admin whom the one before names. Who the last one names is admin. If a signature, a group id or a name in this chain is wrong, the whole list proves nothing. The event is never sent to a relay by itself. It is only inside other things: in this field, in the field of the same name of an invitation (`group_create`), and as `proof` in the message that hands over (`group_admin_transfer`). Those two are encrypted messages to the members.
 
 ## 2c. Read state
 

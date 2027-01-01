@@ -206,13 +206,14 @@ A delete from anyone else is ignored. The admin's key is part of the group's id,
 - Sources: P184, P189, I182, I188, T:phantomchat/group-management
 
 ### DEL-063 A delete that arrives before its group waits
-Messages can arrive in the wrong order. A delete for an unknown group is kept in memory for up to 24 hours, writes nothing permanent, and counts only if the group then turns out to belong to that sender.
+Messages can arrive in the wrong order. A delete for an unknown group waits in the store with everything that cannot be read yet, so it is still there after a restart. It deletes nothing by itself, and counts only if the group then turns out to belong to that sender. The group may be in the list for a moment before the delete is applied.
 - Bug: acting at once let strangers delete; dropping it brought back groups that were really deleted.
 - Test: delete first, then create: from the admin the group does not appear; from someone else it does.
+- Old app: it waits in memory only, for up to 24 hours.
 - Sources: P184, P192, P191, I182, I190, T:phantomchat/group-management
 
 ### DEL-064 A flood of fake deletes cannot push out a real one
-The waiting list has a limit per sender and in total, and a repeat does not extend the 24 hours. Deletes that can never count are not kept at all.
+The waiting list has a limit per sender and in total. Deletes that can never count are not kept at all.
 - Bug: 512 fake deletes were enough to push out a real one.
 - Test: flood from one sender and from sixteen senders, with one real delete in between. The real one still counts.
 - Sources: P192, P194, I193
@@ -239,7 +240,7 @@ It leaves the open chat, the chat list preview and the store, and is still gone 
 - Sources: P544, Cdc00df2, T:phantomchat/delete-messages-p2p, T:e2e/e2e-deletion-and-extras, F:0ed3a22c, F:676d365a, Cb1b3c44
 
 ### DEL-081 "Also delete for" really deletes on the other side
-In a direct chat the box is shown for a phantom and for a person. For a phantom it is ticked beforehand, so that a pasted password also leaves its memory; for a person it is not. Ticked, the other side removes the message too. Cleared, only your copy goes.
+In a direct chat the box is shown for a phantom and for a person. For a phantom it is ticked beforehand, so that a pasted password also leaves its memory; for a person it is not. Ticked, the other side removes the message too. Cleared, only your copy goes. In a direct chat either side may delete any message on both sides, also one that the other wrote. Today's app allows the same.
 - Bug: the choice was lost on the way, and phantoms never got the box.
 - Test: delete with and without the tick, to a phantom and to a person, and check both stores.
 - Sources: P544, C529f1c5, T:phantomchat/delete-for-phantom, T:e2e/e2e-phantom-delete-and-secret
