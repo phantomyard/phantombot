@@ -7,6 +7,7 @@ use phantomyard_chat_protocol::crypto::hand_over;
 use serde_json::{json, Value};
 
 use crate::groups::{control, create, face, faced, ids, members, text};
+use crate::ticks::by_hand;
 use crate::world::{id, keys, World};
 
 fn add(group: &str, who: &[&str]) -> Command {
@@ -667,6 +668,39 @@ fn grp_040_046_who_is_invited_hears_who_had_left_before() {
     world.settle();
     for device in [ben, dora] {
         let expected = faced("Harbour", "ben", &["anna", "ben", "dora"]);
+        assert_eq!(face(&world, device, &group), expected);
+    }
+}
+
+/// Carl leaves and tells Dora too. But she had just been removed, and is invited again
+/// by an admin who has not heard of it yet.
+#[test]
+fn grp_040_045_who_is_invited_again_hears_who_left_meanwhile() {
+    let mut world = World::new();
+    let [anna, dora] = ["anna", "dora"].map(|name| world.device(name));
+    world.settle();
+    let group = world.group(anna, "Harbour", &["carl", "dora"]);
+    world.wait(3_000);
+    world.command(anna, remove(&group, "dora"));
+    world.settle();
+    let left = world.now();
+    world.wait(3_000);
+    world.command(anna, add(&group, &["dora"]));
+    world.settle();
+    let to = [id("anna"), id("dora")];
+    for who in ["anna", "dora"] {
+        let leave = json!({"type": "group_leave", "groupId": group}).to_string();
+        let tags: [&[&str]; 4] = [
+            &["control", "true"],
+            &["group", &group],
+            &["p", &to[0]],
+            &["p", &to[1]],
+        ];
+        world.deliver(by_hand("carl", who, &leave, &tags, left));
+    }
+    world.settle();
+    for device in [anna, dora] {
+        let expected = faced("Harbour", "anna", &["anna", "dora"]);
         assert_eq!(face(&world, device, &group), expected);
     }
 }

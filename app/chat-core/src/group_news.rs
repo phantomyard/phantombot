@@ -171,7 +171,9 @@ impl Core {
         let told = |who: &PublicKey| {
             let who = who.to_hex();
             let named = |tag: &Vec<String>| tag.len() > 1 && tag[0] == "p" && tag[1] == who;
-            who == rumor.pubkey || rumor.tags.iter().any(named)
+            // Who was invited after that got the members as they were known then.
+            let heard = rumor.tags.iter().any(named) && !room.state.came_after(&who, fact.at);
+            who == rumor.pubkey || heard
         };
         let mut missed = self.others(room);
         missed.retain(|who| !told(who));

@@ -192,6 +192,12 @@ impl State {
         last.or(times.first()).is_some_and(|(_, here)| *here)
     }
 
+    /// Whether they were invited, perhaps again, after this time.
+    pub(crate) fn came_after(&self, who: &str, at: u64) -> bool {
+        let times = self.members.get(who).map_or(&[][..], |times| times);
+        times.iter().any(|(time, here)| *here && *time > at)
+    }
+
     /// When each of those who are not in it any more went.
     pub(crate) fn went(&self) -> BTreeMap<&str, u64> {
         let gone = self.members.iter().filter_map(|(who, times)| {
