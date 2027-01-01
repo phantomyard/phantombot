@@ -19,7 +19,7 @@ pub(crate) fn last(room: &Room) -> Statement {
     Statement::new(
         "SELECT id, sender, text, written_at, reply_to FROM message
          WHERE chat = ?1 AND sender IN (SELECT value FROM json_each(?2))
-             AND (state IS NULL OR state > 0)
+             AND (state IS NULL OR state >= 0)
          ORDER BY written_at DESC, id DESC LIMIT ?3",
         [
             (&*room.entry.id).into(),

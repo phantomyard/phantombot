@@ -1,0 +1,840 @@
+//! `groups.md`, GRP-040 to GRP-050: who is in a group, who is its admin, and what it is
+//! called; and `deletes.md`, DEL-060 to DEL-082: how it goes away.
+use nostr::secp256k1::rand::{rngs::StdRng, seq::SliceRandom, SeedableRng};
+use nostr::Event;
+use phantomyard_chat_core::{Change, Command, Input};
+use phantomyard_chat_protocol::crypto::hand_over;
+use serde_json::{json, Value};
+
+use crate::groups::{control, create, face, faced, ids, members, text};
+use crate::world::{id, keys, World};
+
+fn add(group: &str, who: &[&str]) -> Command {
+    let members = who.iter().map(|who| id(who)).collect();
+    Command::AddMembers {
+        group: group.into(),
+        members,
+    }
+}
+
+fn remove(group: &str, who: &str) -> Command {
+    Command::RemoveMember {
+        group: group.into(),
+        member: id(who),
+    }
+}
+
+fn rename(group: &str, name: &str) -> Command {
+    Command::Rename {
+        chat: group.into(),
+        name: name.into(),
+    }
+}
+
+fn admin(group: &str, who: &str) -> Command {
+    Command::MakeAdmin {
+        group: group.into(),
+        member: id(who),
+    }
+}
+
+fn leave(group: &str) -> Command {
+    Command::LeaveGroup {
+        group: group.into(),
+    }
+}
+
+fn delete(group: &str) -> Command {
+    Command::DeleteGroup {
+        group: group.into(),
+    }
+}
+
+fn own_id(who: &str) -> String {
+    format!("{}{:032x}", id(who), 7)
+}
+
+fn added(who: &str) -> Value {
+    json!({"type": "group_add_member", "targetPubkey": id(who)})
+}
+
+fn removed(who: &str) -> Value {
+    json!({"type": "group_remove_member", "targetPubkey": id(who)})
+}
+
+fn named(name: &str) -> Value {
+    json!({"type": "group_info_update", "groupName": name})
+}
+
+fn handed(from: &str, to: &str, group: &str, at: u64) -> Value {
+    let mut random = StdRng::seed_from_u64(at);
+    let to = keys(to).public_key();
+    let proof = hand_over(&mut random, &keys(from), group, &to, at).unwrap();
+    json!({"type": "group_admin_transfer", "adminPubkey": to.to_hex(), "proof": proof})
+}
+
+/// Gives these to a new device of `name` in this order, and returns it.
+fn hears(world: &mut World, name: &str, events: &[Event]) -> usize {
+    let device = world.device(name);
+    world.settle();
+    for event in events {
+        world.deliver(event.clone());
+        world.settle();
+    }
+    device
+}
+
+/// Every order of these, or many different ones if there are more than that.
+fn orders(events: &[Event]) -> Vec<Vec<Event>> {
+    let mut random = StdRng::seed_from_u64(1);
+    let mut all = Vec::new();
+    let count = (1..=events.len()).product::<usize>().min(40);
+    while all.len() < count {
+        let mut order = events.to_vec();
+        order.shuffle(&mut random);
+        if events.len() > 4 || !all.contains(&order) {
+            all.push(order);
+        }
+    }
+    all
+}
+
+#[test]
+fn grp_040_adding_several_people_quickly_keeps_them_all() {
+    let everyone = ["anna", "ben", "carl", "dora", "emil", "fay", "gus"];
+    let mut world = World::new();
+    let all = members(&mut world);
+    world.settle();
+    let group = world.group(all[0], "Harbour", &["ben"]);
+    world.store_is_stuck(all[0], true);
+    for who in &everyone[2..] {
+        world.command(all[0], add(&group, &[who]));
+        world.sleep(300);
+    }
+    world.store_is_stuck(all[0], false);
+    world.settle();
+    let expected = faced("Harbour", "anna", &everyone);
+    for device in all {
+        assert_eq!(face(&world, device, &group), expected);
+    }
+    // In the other order, and for someone who comes in the middle of it.
+    let mut events = world.relays[0].events.clone();
+    events.reverse();
+    for who in ["ben", "emil"] {
+        let mut world = World::new();
+        let device = hears(&mut world, who, &events);
+        assert_eq!(face(&world, device, &group), expected);
+    }
+}
+
+#[test]
+fn grp_041_del_062_only_the_admins_changes_count() {
+    let mut world = World::new();
+    let all = members(&mut world);
+    world.settle();
+    let group = world.group(all[0], "Harbour", &["ben", "carl"]);
+    world.wait(2_000);
+    world.command(all[0], admin(&group, "ben"));
+    world.settle();
+    world.wait(2_000);
+    // Carl is a member, Anna was the admin, and Kai is nobody.
+    for who in ["carl", "anna", "kai"] {
+        for to in ["anna", "ben", "carl"] {
+            let now = world.now();
+            for (n, change) in [
+                named("Mine"),
+                added("kai"),
+                removed("ben"),
+                handed(who, who, &group, now),
+                create("Mine", &[who, to]),
+                json!({"type": "group_delete"}),
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                let event = control(who, to, &group, change, now + n as u64);
+                world.deliver(event);
+                world.settle();
+            }
+        }
+    }
+    let expected = faced("Harbour", "ben", &["anna", "ben", "carl"]);
+    for _ in 0..2 {
+        for device in all {
+            assert_eq!(face(&world, device, &group), expected);
+            world.restart(device);
+            world.settle();
+        }
+    }
+    // Nor does this app let them try.
+    for command in [
+        rename(&group, "Mine"),
+        add(&group, &["dora"]),
+        remove(&group, "ben"),
+        admin(&group, "anna"),
+        delete(&group),
+    ] {
+        world.changes(all[0]);
+        world.command(all[0], command);
+        world.settle();
+        assert_eq!(world.failures(all[0]).len(), 1);
+    }
+    for device in all {
+        assert_eq!(face(&world, device, &group), expected);
+    }
+}
+
+/// Someone announces a group with somebody else's key in its id.
+#[test]
+fn grp_041_del_062_a_forged_group_is_not_made() {
+    let mut world = World::new();
+    let ben = world.device("ben");
+    world.settle();
+    let group = own_id("anna");
+    let now = world.now();
+    let proof = handed("carl", "carl", &group, now)["proof"].clone();
+    for (n, proofs) in [json!([]), json!([proof]), json!("x")]
+        .into_iter()
+        .enumerate()
+    {
+        let mut forged = create("Mine", &["ben", "carl"]);
+        forged["adminProofs"] = proofs;
+        world.deliver(control("carl", "ben", &group, forged, now + n as u64));
+        let over = json!({"type": "group_delete"});
+        world.deliver(control("carl", "ben", &group, over, now + 10 + n as u64));
+        world.settle();
+    }
+    assert!(world.chat(ben, &group).is_none());
+    assert!(world.sql(ben, "SELECT 1 FROM deleted", &[]).is_empty());
+    world.deliver(control(
+        "anna",
+        "ben",
+        &group,
+        create("Real", &["anna", "ben"]),
+        now,
+    ));
+    world.settle();
+    assert_eq!(
+        face(&world, ben, &group),
+        faced("Real", "anna", &["anna", "ben"])
+    );
+}
+
+#[test]
+fn grp_042_048_a_new_member_gets_the_same_group_whatever_comes_first() {
+    let group = own_id("anna");
+    let now = World::new().now();
+    let old = crate::groups::text("ben", "dora", &group, "from before", now - 50_000);
+    let old = phantomyard_chat_protocol::crypto::unwrap_nip17(&old, &keys("dora")).unwrap();
+    let item = json!({
+        "rumorId": old.id, "senderPubkey": id("ben"), "createdAt": old.created_at,
+        "payload": old.content,
+    });
+    let history = json!({"type": "group_history_backfill", "historyTargetPubkey": id("dora"),
+        "historyItems": [item.to_string()]});
+    let history = match history["historyItems"][0].as_str() {
+        Some(_) => json!({"type": "group_history_backfill", "historyTargetPubkey": id("dora"),
+            "historyItems": [item]}),
+        None => unreachable!(),
+    };
+    let to = |who: &str, content: Value, at: u64| control(who, "dora", &group, content, now + at);
+    let events = [
+        to("anna", create("Harbour", &["anna", "ben", "dora"]), 0),
+        to("anna", history, 1),
+        to("anna", named("Lighthouse"), 2_000),
+        to("anna", added("carl"), 3_000),
+        text("carl", "dora", &group, "from carl", now + 4_000),
+        to("anna", removed("ben"), 5_000),
+        to("anna", named("Pier"), 6_000),
+    ];
+    for order in orders(&events) {
+        let mut world = World::new();
+        let dora = hears(&mut world, "dora", &order);
+        for _ in 0..2 {
+            let expected = faced("Pier", "anna", &["anna", "carl", "dora"]);
+            assert_eq!(face(&world, dora, &group), expected);
+            let stored = world.stored(dora, &group);
+            assert_eq!(stored.last().unwrap(), "from carl");
+            assert!(stored.len() <= 2);
+            assert!(world
+                .sql(dora, "SELECT 1 FROM unread WHERE control_by IS NULL", &[])
+                .is_empty());
+            world.restart(dora);
+            world.settle();
+        }
+    }
+}
+
+#[test]
+fn grp_043_a_new_member_sees_the_last_part() {
+    let mut world = World::new();
+    let all = members(&mut world);
+    let dora = world.device("dora");
+    world.settle();
+    let group = world.group(all[0], "Harbour", &["ben", "carl"]);
+    for n in 0..500 {
+        let writer = if n == 499 { all[2] } else { all[n % 3] };
+        world.write(writer, &group, &format!("text {n}"));
+        world.settle();
+        world.sleep(1_000);
+    }
+    world.command(all[0], remove(&group, "carl"));
+    world.settle();
+    world.changes(dora);
+    world.command(all[0], add(&group, &["dora"]));
+    world.settle();
+    let of = |n: &usize| n % 3 != 2 && *n != 499;
+    let mut expected: Vec<String> = (0..500).filter(of).map(|n| format!("text {n}")).collect();
+    assert!(expected.len() < 400);
+    for _ in 0..2 {
+        assert_eq!(world.stored(dora, &group), expected);
+        let row = world.chat(dora, &group).unwrap();
+        assert_eq!((row.unread, row.is_marked), (0, false));
+        let rows = "SELECT sender, count(*) FROM message GROUP BY sender ORDER BY sender";
+        let writers = world.sql(dora, rows, &[]);
+        let writers: Vec<_> = writers
+            .iter()
+            .map(|row| row.text(0).unwrap().to_owned())
+            .collect();
+        assert_eq!(writers, ids(&["anna", "ben"]));
+        world.restart(dora);
+        world.settle();
+    }
+    // A long conversation is cut at the old end.
+    world.write(all[1], &group, &"ä".repeat(4_000));
+    for _ in 0..4 {
+        world.sleep(1_000);
+        world.write(all[1], &group, &"\"\n".repeat(2_000));
+        world.settle();
+    }
+    world.settle();
+    world.knows(all[0], "kai", None);
+    let kai = world.device_that_knows(keys("kai"), &[id("anna")]);
+    world.command(all[0], add(&group, &["kai"]));
+    world.settle();
+    let bytes: usize = world.stored(kai, &group).iter().map(String::len).sum();
+    assert!((25_000..=32 * 1024).contains(&bytes), "{bytes}");
+    expected = world.stored(all[0], &group);
+    let here = world.stored(kai, &group);
+    assert!(expected.ends_with(&here) || here.iter().all(|text| expected.contains(text)));
+    assert_eq!(here.last(), expected.last());
+}
+
+#[test]
+fn grp_044_nobody_can_plant_old_messages() {
+    let mut world = World::new();
+    let [_, ben, carl] = members(&mut world);
+    world.settle();
+    let group = world.group(0, "Harbour", &["ben", "carl"]);
+    let now = world.now();
+    let item = |writer: &str, n: u64, at: u64, text: &str| {
+        let payload = json!({"type": "text", "content": text, "timestamp": at});
+        json!({"rumorId": format!("{n:064x}"), "senderPubkey": id(writer),
+            "createdAt": at / 1000, "payload": payload.to_string()})
+    };
+    let packet = |for_: &str, items: Vec<Value>| {
+        json!({"type": "group_history_backfill", "historyTargetPubkey": id(for_),
+            "historyItems": items})
+    };
+    let good = || item("anna", 1, now - 5_000, "planted");
+    let long = "x".repeat(33 * 1024);
+    for (from, to, content) in [
+        ("carl", "ben", packet("ben", vec![good()])),
+        ("kai", "ben", packet("ben", vec![good()])),
+        ("anna", "ben", packet("carl", vec![good()])),
+        (
+            "anna",
+            "ben",
+            packet("ben", vec![item("dora", 2, now - 5_000, "planted")]),
+        ),
+        (
+            "anna",
+            "ben",
+            packet("ben", vec![item("carl", 3, now + 90_000, "planted")]),
+        ),
+        (
+            "anna",
+            "ben",
+            packet("ben", vec![item("carl", 4, now - 5_000, &long)]),
+        ),
+        (
+            "anna",
+            "ben",
+            packet("ben", vec![json!("x"), json!({}), json!(null)]),
+        ),
+    ] {
+        world.deliver(control(from, to, &group, content, now));
+        world.settle();
+        assert!(world.stored(ben, &group).is_empty());
+    }
+    // More than it ever sends.
+    for part in 0..6 {
+        let some = (0..100).map(|n| {
+            let n = part * 100 + n;
+            item("carl", 100 + n, now - 1_000_000 + n * 1_000, "old")
+        });
+        let content = packet("ben", some.collect());
+        world.deliver(control("anna", "ben", &group, content, now + part));
+        world.settle();
+    }
+    assert_eq!(world.stored(ben, &group).len(), 400);
+    assert!(world.stored(carl, &group).is_empty());
+}
+
+#[test]
+fn grp_045_del_061_065_what_counts_is_when_it_was_sent() {
+    let group = own_id("anna");
+    let now = World::new().now();
+    let to = |content: Value, at: u64| control("anna", "ben", &group, content, now + at);
+    let whole = || create("Harbour", &["anna", "ben", "carl"]);
+    let gone_in_between = [
+        to(whole(), 0),
+        to(removed("ben"), 2_000),
+        to(whole(), 4_000),
+        to(removed("carl"), 5_000),
+        // The same second, and a list that is older.
+        to(added("carl"), 5_500),
+        to(whole(), 4_500),
+    ];
+    for order in orders(&gone_in_between) {
+        let mut world = World::new();
+        let ben = hears(&mut world, "ben", &order);
+        let expected = faced("Harbour", "anna", &["anna", "ben"]);
+        assert_eq!(face(&world, ben, &group), expected);
+        world.deliver(to(added("carl"), 9_000));
+        world.settle();
+        world.restart(ben);
+        world.settle();
+        let expected = faced("Harbour", "anna", &["anna", "ben", "carl"]);
+        assert_eq!(face(&world, ben, &group), expected);
+    }
+    // And a removal that is the last, or in the same second.
+    for at in [4_000, 4_300, 4_999, 6_000] {
+        let events = [to(whole(), 0), to(whole(), 4_300), to(removed("ben"), at)];
+        for order in orders(&events) {
+            let mut world = World::new();
+            let ben = hears(&mut world, "ben", &order);
+            assert!(world.chat(ben, &group).is_none(), "{at}");
+        }
+    }
+}
+
+#[test]
+fn grp_045_050_who_is_removed_hears_it_and_can_come_back() {
+    for offline in [false, true] {
+        let mut world = World::new();
+        let all = members(&mut world);
+        world.settle();
+        let group = world.group(all[0], "Harbour", &["ben", "carl"]);
+        world.write(all[1], &group, "private");
+        world.settle();
+        world.store_is_stuck(all[1], offline);
+        world.changes(all[1]);
+        world.command(all[0], remove(&group, "ben"));
+        if offline {
+            world.settle();
+            world.store_is_stuck(all[1], false);
+        }
+        world.settle();
+        let gone = Change::Gone {
+            chat: group.clone(),
+            by_admin: true,
+        };
+        assert!(world.changes(all[1]).contains(&gone));
+        for _ in 0..2 {
+            assert!(world.chat(all[1], &group).is_none());
+            for private in ["private", "Harbour", &id("carl")] {
+                let mut left = world.tables_with(all[1], private);
+                left.retain(|table| table != "contact");
+                assert!(left.is_empty(), "{private} {left:?}");
+            }
+            world.replay(0);
+            world.restart(all[1]);
+            world.settle();
+        }
+        world.command(all[0], add(&group, &["ben"]));
+        world.settle();
+        let everyone = ["anna", "ben", "carl"];
+        assert_eq!(
+            face(&world, all[1], &group),
+            faced("Harbour", "anna", &everyone)
+        );
+        world.write(all[1], &group, "back");
+        world.write(all[2], &group, "welcome");
+        world.settle();
+        for device in all {
+            assert_eq!(
+                face(&world, device, &group),
+                faced("Harbour", "anna", &everyone)
+            );
+            let mut stored = world.stored(device, &group);
+            stored.sort();
+            assert!(stored.ends_with(&["welcome".into()]) && stored.contains(&"back".into()));
+        }
+    }
+}
+
+#[test]
+fn grp_046_the_admin_can_hand_over() {
+    let mut world = World::new();
+    let all = members(&mut world);
+    let dora = world.device("dora");
+    world.settle();
+    let group = world.group(all[0], "Harbour", &["ben", "carl"]);
+    world.command(all[0], admin(&group, "ben"));
+    world.settle();
+    world.wait(2_000);
+    world.command(all[1], rename(&group, "Pier"));
+    world.command(all[1], add(&group, &["dora"]));
+    world.command(all[1], remove(&group, "carl"));
+    world.settle();
+    let expected = faced("Pier", "ben", &["anna", "ben", "dora"]);
+    for device in [all[0], all[1], dora] {
+        assert_eq!(face(&world, device, &group), expected);
+    }
+    assert!(world.chat(all[2], &group).is_none());
+    // Once more, by way of who was added after it.
+    world.command(all[1], admin(&group, "dora"));
+    world.settle();
+    world.wait(2_000);
+    world.command(dora, add(&group, &["carl"]));
+    world.settle();
+    let everyone = ["anna", "ben", "carl", "dora"];
+    for device in [all[0], all[1], all[2], dora] {
+        world.restart(device);
+        world.settle();
+        assert_eq!(
+            face(&world, device, &group),
+            faced("Pier", "dora", &everyone)
+        );
+    }
+    world.command(dora, delete(&group));
+    world.settle();
+    for device in [all[0], all[1], all[2], dora] {
+        assert!(world.chat(device, &group).is_none());
+    }
+}
+
+/// Only an older app leaves as the admin.
+#[test]
+fn grp_047_everyone_finds_the_same_new_admin() {
+    let mut world = World::new();
+    let all = ["ben", "carl", "dora"].map(|name| world.device(name));
+    world.settle();
+    let (group, now) = (own_id("anna"), world.now());
+    for to in ["ben", "carl", "dora"] {
+        let everyone = create("Harbour", &["anna", "ben", "carl", "dora"]);
+        world.deliver(control("anna", to, &group, everyone, now));
+        world.settle();
+        let goes = json!({"type": "group_leave"});
+        world.deliver(control("anna", to, &group, goes, now + 2_000));
+        world.settle();
+    }
+    let first = ids(&["ben", "carl", "dora"])[0].clone();
+    for device in all {
+        let (_, admin, members) = face(&world, device, &group).unwrap();
+        assert_eq!(
+            (admin, members),
+            (first.clone(), ids(&["ben", "carl", "dora"]))
+        );
+    }
+    // And that one can do everything.
+    let names = ["ben", "carl", "dora"];
+    let new = names.iter().position(|name| id(name) == first).unwrap();
+    world.wait(5_000);
+    world.command(all[new], rename(&group, "Pier"));
+    world.settle();
+    for device in all {
+        assert_eq!(
+            face(&world, device, &group),
+            faced("Pier", names[new], &names)
+        );
+    }
+}
+
+#[test]
+fn grp_047_this_app_does_not_let_the_admin_leave() {
+    let mut world = World::new();
+    let [anna, ben, _] = members(&mut world);
+    world.settle();
+    let group = world.group(anna, "Harbour", &["ben"]);
+    world.command(anna, leave(&group));
+    world.command(anna, remove(&group, "anna"));
+    world.settle();
+    assert_eq!(world.failures(anna).len(), 2);
+    world.command(anna, admin(&group, "ben"));
+    world.command(anna, leave(&group));
+    world.settle();
+    assert!(world.chat(anna, &group).is_none());
+    assert_eq!(face(&world, ben, &group), faced("Harbour", "ben", &["ben"]));
+}
+
+#[test]
+fn grp_048_the_last_name_wins_in_any_order() {
+    let mut world = World::new();
+    let all = members(&mut world);
+    world.settle();
+    let group = world.group(all[0], "Harbour", &["ben", "carl"]);
+    world.relays[0].announces_nothing = true;
+    for name in ["Pier", "Lighthouse"] {
+        world.command(all[0], rename(&group, name));
+        world.settle();
+    }
+    world.relays[0].events.reverse();
+    world.relays[0].announces_nothing = false;
+    world.replay(0);
+    world.settle();
+    for _ in 0..2 {
+        for device in all {
+            assert_eq!(face(&world, device, &group).unwrap().0, "Lighthouse");
+            world.restart(device);
+            world.settle();
+        }
+    }
+}
+
+#[test]
+fn grp_049_a_wrong_date_cannot_freeze_a_group() {
+    let mut world = World::new();
+    let all = members(&mut world);
+    world.settle();
+    let group = world.group(all[0], "Harbour", &["ben", "carl"]);
+    let (now, year) = (world.now(), 365 * 24 * 3_600_000);
+    for ahead in [61_000, 24 * 3_600_000, year] {
+        for (n, content) in [removed("carl"), added("dora"), named("Ahead")]
+            .into_iter()
+            .enumerate()
+        {
+            let at = now + ahead + n as u64;
+            world.deliver(control("anna", "ben", &group, content, at));
+        }
+    }
+    world.settle();
+    let everyone = ["anna", "ben", "carl"];
+    assert_eq!(
+        face(&world, all[1], &group),
+        faced("Harbour", "anna", &everyone)
+    );
+    world.command(all[0], rename(&group, "Pier"));
+    world.command(all[0], remove(&group, "carl"));
+    world.settle();
+    let expected = faced("Pier", "anna", &["anna", "ben"]);
+    for device in [all[0], all[1]] {
+        assert_eq!(face(&world, device, &group), expected);
+    }
+}
+
+#[test]
+fn del_060_a_group_that_was_deleted_left_or_lost_stays_gone() {
+    for (who, command) in [(0, 0), (1, 1), (1, 2)] {
+        let mut world = World::new();
+        let all = members(&mut world);
+        let laptop = world.device(["anna", "ben"][who]);
+        world.settle();
+        let group = world.group(all[0], "Harbour", &["ben", "carl"]);
+        world.write(all[1], &group, "private");
+        world.settle();
+        let old = world.sql(all[who], "SELECT entry FROM group_chat", &[]);
+        let old: Value = serde_json::from_str(old[0].text(0).unwrap()).unwrap();
+        world.wait(2_000);
+        match command {
+            0 => world.command(all[0], delete(&group)),
+            1 => world.command(all[1], leave(&group)),
+            _ => world.command(all[0], remove(&group, "ben")),
+        }
+        world.settle();
+        for round in 0..3 {
+            for device in [all[who], laptop] {
+                assert!(world.chat(device, &group).is_none(), "{command} {round}");
+                for private in ["private", "Harbour"] {
+                    assert!(
+                        world.tables_with(device, private).is_empty(),
+                        "{command} {round}"
+                    );
+                }
+                let entry = world.sql(device, "SELECT entry FROM group_chat", &[]);
+                let entry: Value = serde_json::from_str(entry[0].text(0).unwrap()).unwrap();
+                let at = entry["updatedAt"].as_u64().unwrap();
+                assert_eq!(
+                    entry,
+                    json!({"id": group, "updatedAt": at, "deleted": true})
+                );
+                world.restart(device);
+                world.sql(device, "DELETE FROM handled", &[]);
+                let groups = vec![serde_json::from_value(old.clone()).unwrap()];
+                world.give(
+                    device,
+                    Input::Learned {
+                        contacts: Vec::new(),
+                        groups,
+                    },
+                );
+            }
+            world.replay(0);
+            world.settle();
+        }
+        // The others go on, unless it was deleted for them.
+        let left = world.chat(all[2], &group).is_some();
+        assert_eq!(left, command != 0);
+        if left {
+            assert_eq!(world.stored(all[2], &group), ["private"]);
+            let expected = faced("Harbour", "anna", &["anna", "carl"]);
+            assert_eq!(face(&world, all[2], &group), expected);
+        }
+    }
+}
+
+/// A delete as it comes from another device of this account, with what hangs on it.
+#[test]
+fn del_060_a_group_deleted_on_another_device_goes_here_too() {
+    let mut world = World::new();
+    let [anna, ben, _] = members(&mut world);
+    world.settle();
+    let group = world.group(anna, "Harbour", &["ben", "carl"]);
+    world.write(anna, &group, "private");
+    world.settle();
+    world.relay_goes_away(0);
+    world.write(ben, &group, "private too");
+    world.settle();
+    let gone = json!({"id": group, "updatedAt": world.now() / 1000, "deleted": true});
+    let groups = vec![serde_json::from_value(gone).unwrap()];
+    world.give(
+        ben,
+        Input::Learned {
+            contacts: Vec::new(),
+            groups,
+        },
+    );
+    world.settle();
+    assert!(world.chat(ben, &group).is_none());
+    for private in ["private", "Harbour"] {
+        assert!(world.tables_with(ben, private).is_empty());
+    }
+    world.relay_comes_back(0);
+    world.wait(600_000);
+    assert_eq!(world.stored(anna, &group), ["private"]);
+}
+
+#[test]
+fn del_063_a_delete_that_comes_before_its_group_waits() {
+    let group = own_id("anna");
+    for deletes in ["anna", "carl"] {
+        let mut world = World::new();
+        let ben = world.device("ben");
+        world.settle();
+        let now = world.now();
+        let over = json!({"type": "group_delete"});
+        world.deliver(control(deletes, "ben", &group, over, now + 2_000));
+        world.settle();
+        assert!(world.sql(ben, "SELECT 1 FROM deleted", &[]).is_empty());
+        assert!(world.sql(ben, "SELECT 1 FROM group_chat", &[]).is_empty());
+        world.wait(3_000);
+        let whole = create("Harbour", &["anna", "ben", "carl"]);
+        world.deliver(control("anna", "ben", &group, whole, now));
+        world.settle();
+        for _ in 0..2 {
+            assert_eq!(world.chat(ben, &group).is_none(), deletes == "anna");
+            world.restart(ben);
+            world.settle();
+        }
+    }
+}
+
+#[test]
+fn del_064_a_flood_of_false_deletes_does_not_push_out_a_real_one() {
+    let mut world = World::new();
+    let ben = world.device("ben");
+    world.settle();
+    let (group, now) = (own_id("anna"), world.now());
+    let over = || json!({"type": "group_delete"});
+    for n in 0..600 {
+        if n == 300 {
+            world.deliver(control("anna", "ben", &group, over(), now + 2_000));
+        }
+        // One who is a contact, and sixteen who are nobody.
+        let who = if n % 2 == 0 {
+            "carl".into()
+        } else {
+            format!("s{}", n % 16)
+        };
+        let other = format!("{}{n:032x}", id(&who));
+        world.deliver(control(&who, "ben", &other, over(), now + n));
+        world.settle();
+    }
+    let most = "SELECT max(n) FROM (SELECT count(*) AS n FROM unread GROUP BY control_by)";
+    assert!(world.sql(ben, most, &[])[0].integer(0).unwrap() <= 100);
+    world.wait(3_000);
+    let whole = create("Harbour", &["anna", "ben"]);
+    world.deliver(control("anna", "ben", &group, whole, now));
+    world.settle();
+    assert!(world.chat(ben, &group).is_none());
+}
+
+#[test]
+fn del_082_own_messages_go_for_everyone_and_the_admin_deletes_any() {
+    let mut world = World::new();
+    let all = members(&mut world);
+    world.settle();
+    let group = world.group(all[0], "Harbour", &["ben", "carl"]);
+    for (writer, text) in [
+        (1, "private 1"),
+        (1, "private 2"),
+        (2, "private 3"),
+        (2, "stays"),
+    ] {
+        world.write(all[writer], &group, text);
+        world.settle();
+    }
+    let of = |world: &mut World, text: &str| {
+        let row = world.sql(all[0], "SELECT id FROM message WHERE text = ?1", &[text]);
+        row[0].text(0).unwrap().to_owned()
+    };
+    let [one, two, three, stays] =
+        ["private 1", "private 2", "private 3", "stays"].map(|text| of(&mut world, text));
+    world.store_is_stuck(all[2], true);
+    let delete = |id: &str, for_everyone| Command::DeleteMessages {
+        ids: vec![id.into()],
+        for_everyone,
+    };
+    // Ben cannot delete what Carl wrote, in this app or any other.
+    world.changes(all[1]);
+    world.command(all[1], delete(&stays, true));
+    world.settle();
+    assert_eq!(world.failures(all[1]).len(), 1);
+    let false_one = json!({"type": "group_delete_message", "eventIds": [stays]});
+    for to in ["anna", "carl"] {
+        for who in ["ben", "dora"] {
+            world.deliver(control(who, to, &group, false_one.clone(), world.now()));
+        }
+    }
+    world.command(all[1], delete(&one, true));
+    world.command(all[1], delete(&two, false));
+    world.command(all[0], delete(&three, true));
+    world.settle();
+    world.store_is_stuck(all[2], false);
+    for _ in 0..2 {
+        world.settle();
+        assert_eq!(world.stored(all[0], &group), ["private 2", "stays"]);
+        assert_eq!(world.stored(all[1], &group), ["stays"]);
+        assert_eq!(world.stored(all[2], &group), ["private 2", "stays"]);
+        for device in all {
+            world.sql(device, "DELETE FROM handled", &[]);
+            world.restart(device);
+        }
+        world.replay(0);
+    }
+    for gone in [&one, &three] {
+        let left = world.tables_with(all[0], gone);
+        assert_eq!(left, ["deleted"]);
+    }
+    // Someone who is not in it any more deletes nothing, also not their own.
+    world.wait(2_000);
+    world.command(all[0], remove(&group, "carl"));
+    world.settle();
+    world.wait(2_000);
+    for to in ["anna", "ben"] {
+        world.deliver(control("carl", to, &group, false_one.clone(), world.now()));
+    }
+    world.settle();
+    assert_eq!(world.stored(all[1], &group), ["stays"]);
+}

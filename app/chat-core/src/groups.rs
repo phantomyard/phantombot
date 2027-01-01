@@ -609,7 +609,7 @@ impl Core {
         let mut room = self.rooms.get(&group).cloned();
         let mut room = room.take().unwrap_or_else(|| Room::new(&group));
         let counts = if room.is_live() {
-            if fact.at < room.start().0 || room.facts.list.contains(&fact) {
+            if fact.at / 1000 < room.start().0 / 1000 || room.facts.list.contains(&fact) {
                 return self.ignore(envelope, out);
             }
             room.facts.allows(&fact)
@@ -757,6 +757,9 @@ impl Core {
     pub(crate) fn read_rooms(&mut self, rows: &[Row]) {
         let rooms = rows.iter().filter_map(Room::read);
         self.rooms = rooms.map(|room| (room.entry.id.clone(), room)).collect();
+        // The next change is later than all before it, also by another clock.
+        let facts = self.rooms.values().flat_map(|room| &room.facts.list);
+        self.last_written = facts.map(|fact| fact.at).max().unwrap_or(0);
     }
 }
 

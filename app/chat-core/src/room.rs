@@ -173,7 +173,7 @@ impl State {
                 proofs,
                 ..
             } => {
-                if self.members.is_empty() {
+                if self.admin.is_empty() {
                     (self.admin, self.auto) = (fact.by.clone(), true);
                     self.proofs = proofs.clone();
                 } else if !is_admin {
@@ -182,7 +182,10 @@ impl State {
                 members.iter().for_each(|who| self.come(who, fact.at));
                 self.call(name, *auto, *named_at);
             }
-            What::Remove { who } if is_admin || *who == fact.by => self.go(who, fact.at),
+            // Without an admin it is from the second in which we were invited.
+            What::Remove { who } if is_admin || *who == fact.by || self.admin.is_empty() => {
+                self.go(who, fact.at);
+            }
             _ if !is_admin => {}
             What::Add { who } => self.come(who, fact.at),
             What::Name { name, auto } => self.call(name, *auto, fact.at),
@@ -206,7 +209,11 @@ impl Facts {
 
     /// Whether whoever made this change could make it at that time.
     pub(crate) fn allows(&self, fact: &Fact) -> bool {
-        let state = self.until(fact.at);
+        let first = self
+            .list
+            .iter()
+            .find(|fact| matches!(fact.what, What::Start { .. }));
+        let state = self.until(fact.at.max(first.map_or(0, |fact| fact.at)));
         match &fact.what {
             What::Remove { who } if *who == fact.by => state.has(who),
             _ => state.admin == fact.by,
