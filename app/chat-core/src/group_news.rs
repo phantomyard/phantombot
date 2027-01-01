@@ -138,8 +138,10 @@ impl Core {
         room.facts.add(fact.clone());
         room.settle(&me, fact.at);
         let mut packets = Vec::new();
-        if room.is_live() && before.is_live() && room.admin() == me && room.face() != before.face()
-        {
+        // What another own device changed is its own to tell: here it may be old, and would
+        // get a new date.
+        let may_miss = by_other && room.admin() == me && room.face() != before.face();
+        if may_miss && room.is_live() && before.is_live() {
             packets = self.pass_on(&mut room, rumor, fact.what, out);
         }
         let (batch, went) = self.room_batch(&room, Some(&envelope), &packets);
@@ -176,6 +178,10 @@ impl Core {
             },
             what => what,
         };
+        if let What::Add { target_pubkey } = &what {
+            // Was invited.
+            missed.retain(|who| who.to_hex() != *target_pubkey);
+        }
         let is_so = match &what {
             What::Add { target_pubkey } => room.state.has(target_pubkey),
             What::Remove { target_pubkey } => !room.state.has(target_pubkey),

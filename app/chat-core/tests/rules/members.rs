@@ -419,6 +419,41 @@ fn grp_045_del_061_065_what_counts_is_when_it_was_sent() {
     }
 }
 
+/// Passed on with a new date, an old change would undo a later one.
+#[test]
+fn grp_045_048_a_device_that_was_offline_undoes_nothing() {
+    let group = own_id("anna");
+    let now = World::new().now();
+    let to = |who: &str, content: Value, at: u64| control("anna", who, &group, content, now + at);
+    let own = [
+        to("anna", create("Harbour", &["anna", "ben"]), 0),
+        to("anna", named("Pier"), 1_000),
+        to("anna", added("dora"), 2_000),
+        to("anna", removed("dora"), 4_000),
+        to("anna", added("carl"), 5_000),
+        to("anna", named("Lighthouse"), 7_000),
+    ];
+    let as_new_admin = [
+        to("ben", create("Harbour", &["anna", "ben"]), 0),
+        to("ben", added("dora"), 2_000),
+        to("ben", removed("dora"), 4_000),
+        to("ben", handed("anna", "ben", &group, now + 6_000), 6_000),
+    ];
+    let own_end = faced("Lighthouse", "anna", &["anna", "ben", "carl"]);
+    let admin_end = faced("Harbour", "ben", &["anna", "ben"]);
+    for (who, events, end) in [
+        ("anna", &own[..], own_end),
+        ("ben", &as_new_admin[..], admin_end),
+    ] {
+        for order in orders(events) {
+            let mut world = World::new();
+            let device = hears(&mut world, who, &order);
+            world.wait(60_000);
+            assert_eq!(face(&world, device, &group), end);
+        }
+    }
+}
+
 #[test]
 fn grp_045_050_who_is_removed_hears_it_and_can_come_back() {
     for offline in [false, true] {
