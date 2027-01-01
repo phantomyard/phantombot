@@ -390,6 +390,8 @@ pub struct Core {
     open: Option<String>,
     /// Whether read receipts may go out.
     shows_activity: bool,
+    /// The first start on this device.
+    began: u64,
     /// The time for everything that waits, in milliseconds. Unlike the clock it
     /// never goes back; `behind` is how far the clock is behind it.
     now: u64,
@@ -432,6 +434,7 @@ impl Core {
             requests: BTreeSet::new(),
             open: None,
             shows_activity: true,
+            began: 0,
             now: 0,
             behind: 0,
             last_written: 0,
@@ -704,7 +707,7 @@ impl Core {
         let mut device = [0; 16];
         out.random.fill_bytes(&mut device);
         let mut batch = vec![
-            store::open_account(&self.keys.public_key().to_hex(), device),
+            store::open_account(&self.keys.public_key().to_hex(), device, out.clock.now_ms()),
             store::account(),
             relays::without_receipts(),
             // The app stopped while a secret was on its way, and nobody has it now.
@@ -742,6 +745,7 @@ impl Core {
         };
         self.started = true;
         self.shows_activity = rows[1][0].integer(1) != Ok(0);
+        self.began = rows[1][0].integer(2).unwrap_or_default() as u64;
         self.changes.push(messages::chat_list(&rows[6]));
         self.people.read(&rows[7], &rows[8]);
         self.read_rooms(&rows[9]);

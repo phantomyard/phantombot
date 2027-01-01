@@ -6,7 +6,8 @@ CREATE TABLE account (
   only_row INTEGER PRIMARY KEY CHECK (only_row = 1),
   pubkey TEXT NOT NULL,
   device TEXT NOT NULL, -- random, names this device's own part of the catalog
-  shows_activity INTEGER NOT NULL DEFAULT 1 -- the one switch of REL-075
+  shows_activity INTEGER NOT NULL DEFAULT 1, -- the one switch of REL-075
+  began INTEGER NOT NULL -- the first start on this device
 ) STRICT;
 
 CREATE TABLE contact (
@@ -94,12 +95,23 @@ WHEN NOT EXISTS (SELECT 1 FROM known WHERE id = new.id) BEGIN SELECT RAISE(IGNOR
 CREATE TRIGGER contact_written AFTER INSERT ON contact BEGIN
   DELETE FROM profile WHERE id = new.id AND NOT EXISTS (SELECT 1 FROM known WHERE id = new.id);
   DELETE FROM outside WHERE new.id IN (sender, given_by) AND new.entry ->> '$.deleted';
+  UPDATE early SET kept_since = NULL WHERE sender = new.id AND sender IN (SELECT id FROM known);
 END;
 CREATE TRIGGER group_written AFTER INSERT ON group_chat BEGIN
   DELETE FROM profile WHERE id NOT IN (SELECT id FROM known);
+  -- If they go a second time, that gets its own time.
+  UPDATE early SET kept_since = NULL
+  WHERE kept_since IS NOT NULL AND sender IN (SELECT id FROM known);
+  UPDATE outgoing SET kept_since = NULL
+  WHERE kept_since IS NOT NULL AND number NOT IN (SELECT number FROM outgoing_stuck);
+  UPDATE older SET kept_since = NULL WHERE kept_since IS NOT NULL AND chat = new.id
+    AND EXISTS (SELECT 1 FROM older_due AS due WHERE due.chat = new.id
+      AND due.reader = older.reader AND due.message = older.message);
 END;
 CREATE TRIGGER group_gone AFTER INSERT ON group_chat WHEN new.entry ->> '$.deleted' BEGIN
-  DELETE FROM early WHERE what = 'tick' AND sender NOT IN (SELECT id FROM known);
+  -- Who went from another group may turn out to be in it.
+  DELETE FROM early WHERE what = 'tick' AND sender NOT IN (SELECT id FROM known)
+    AND sender NOT IN (SELECT who FROM away);
   DELETE FROM older WHERE chat = new.id;
 END;
 
@@ -184,6 +196,8 @@ CREATE INDEX unconfirmed_reader ON unconfirmed (reader);
 CREATE TRIGGER unconfirmed_member BEFORE INSERT ON unconfirmed
 WHEN NOT EXISTS (SELECT 1 FROM message JOIN member USING (chat)
     WHERE message.id = new.message AND member.id = new.reader)
+  AND NOT EXISTS (SELECT 1 FROM message JOIN away USING (chat)
+    WHERE message.id = new.message AND who = new.reader)
 BEGIN SELECT RAISE(IGNORE); END;
 -- Who still has to confirm it, of those who are members now.
 CREATE VIEW awaits (message, reader) AS
@@ -205,6 +219,7 @@ CREATE TABLE early (
   rank INTEGER NOT NULL,
   text TEXT,
   folded TEXT,
+  kept_since INTEGER, -- as in `outside`: a tick by somebody whom we do not know now
   PRIMARY KEY (message, chat, what, sender)
 ) STRICT, WITHOUT ROWID;
 
@@ -217,6 +232,8 @@ CREATE TRIGGER message_edited AFTER INSERT ON message BEGIN
 END;
 
 CREATE INDEX early_chat ON early (chat);
+CREATE INDEX early_ticks ON early (sender) WHERE what = 'tick';
+CREATE INDEX early_kept ON early (sender, kept_since) WHERE kept_since IS NOT NULL;
 CREATE VIEW deleted_by_admin (message, chat, at, who) AS
   SELECT message, early.chat, rank, sender FROM early JOIN reign ON reign.chat = early.chat
     AND who = sender AND rank >= since AND rank < until WHERE what = 'delete';
@@ -300,9 +317,14 @@ CREATE TABLE outgoing (
   reader TEXT NOT NULL,
   event TEXT NOT NULL,
   about TEXT NOT NULL, -- the message it is, changes or confirms, or nothing
+  kept_since INTEGER, -- as in `outside`, if it cannot go
   UNIQUE (id, reader)
 ) STRICT;
 CREATE INDEX outgoing_about ON outgoing (about);
+-- What waits for somebody who is not in the group now.
+CREATE VIEW outgoing_stuck (number) AS
+  SELECT number FROM outgoing JOIN message AS m ON m.id = about WHERE length(m.chat) != 64
+    AND NOT EXISTS (SELECT 1 FROM member WHERE chat = m.chat AND id = reader);
 CREATE TRIGGER message_has AFTER UPDATE OF state ON message WHEN new.state >= 2 BEGIN
   DELETE FROM outgoing WHERE id = new.id AND reader = new.chat;
 END;
@@ -325,23 +347,27 @@ CREATE TABLE older (
   -- When they were added, or we saw that they miss it: the date of what is sent. 0 if its
   -- writer sent it to them, and we do not know them yet.
   at INTEGER NOT NULL,
+  kept_since INTEGER, -- as in `outside`, if it cannot go to them
   PRIMARY KEY (chat, reader, message)
 ) STRICT, WITHOUT ROWID;
 CREATE INDEX older_message ON older (message);
--- Those that can go now: to who has not been out since, and if we were admin at that time. Every
--- member notes what somebody misses, because they may turn out to be admin. An own message
--- that failed goes when it is sent: nobody has it. And one that is too large for any envelope
--- goes when it is edited to a shorter one: it is a text in a text in a text there. (Without
--- the `|| ''` SQLite does not quote twice.)
-CREATE VIEW older_ready (chat, reader, at, id, sender, text, written_at, reply_to, edited_at) AS
-  SELECT older.chat, reader, at, m.id, sender, text, written_at, reply_to, edited_at
-  FROM older JOIN message AS m ON m.id = older.message AND m.chat = older.chat
-  JOIN member ON member.chat = older.chat AND member.id = reader
-  WHERE (state IS NULL OR state >= 0) AND at > 0 AND length(CAST(text AS BLOB)) <= 32768
-    AND length(CAST(json_quote(json_quote(json_quote(text) || '') || '') AS BLOB)) <= 33000
+-- To whom they can go: to who has not been out since, and if we were admin at that time. Every
+-- member notes what somebody misses, because they may turn out to be admin.
+CREATE VIEW older_due (chat, reader, at, message) AS
+  SELECT older.chat, reader, at, message FROM older
+  JOIN member ON member.chat = older.chat AND member.id = reader WHERE at > 0
     AND NOT EXISTS (SELECT 1 FROM away WHERE away.chat = older.chat AND who = reader AND until > at)
     AND EXISTS (SELECT 1 FROM reign WHERE reign.chat = older.chat AND at >= since AND at < until
       AND who = (SELECT pubkey FROM account));
+-- And which of them can go now. An own message
+-- that failed goes when it is sent: nobody has it. One that is too large for any envelope (it is
+-- a text in a text in a text there) can only be from somebody else's program. It goes when it
+-- is edited to a shorter one. (Without the `|| ''` SQLite does not quote twice.)
+CREATE VIEW older_ready (chat, reader, at, id, sender, text, written_at, reply_to, edited_at) AS
+  SELECT due.chat, reader, at, m.id, sender, text, written_at, reply_to, edited_at
+  FROM older_due AS due JOIN message AS m ON m.id = due.message AND m.chat = due.chat
+  WHERE (state IS NULL OR state >= 0) AND length(CAST(text AS BLOB)) <= 32768
+    AND length(CAST(json_quote(json_quote(json_quote(text) || '') || '') AS BLOB)) <= 39000;
 
 -- Envelopes that need no second look.
 CREATE TABLE handled (event TEXT PRIMARY KEY) STRICT, WITHOUT ROWID;

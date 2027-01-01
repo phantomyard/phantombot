@@ -851,7 +851,9 @@ fn del_020_060_who_is_in_no_group_with_us_any_more_has_no_name_here() {
             world.settle();
             let there = world.sql(anna, "SELECT 1 FROM profile", &[]).len();
             assert_eq!(there, left, "{end} {fails}");
-            // They may turn out to have been there, so their ticks stay until a start.
+            // They may turn out to have been there, so their ticks stay for 30 days.
+            world.restart(anna);
+            world.wait(31 * 24 * 3_600_000);
             world.restart(anna);
             world.settle();
             let ticks = world.sql(anna, "SELECT 1 FROM early", &[]).len();

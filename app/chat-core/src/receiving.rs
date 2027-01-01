@@ -274,12 +274,13 @@ impl Core {
         // Also for one that was here already: the sender may have missed the first.
         let receipt = self.reader(&rumor.pubkey);
         let receipt = receipt.map(|to| self.receipt(&to, &message.id, "delivery", out));
-        let room = self.rooms.get(&message.chat).filter(|_| own);
-        let mut readers = room.map_or(Vec::new(), |room| room.members());
-        readers.retain(|who| {
-            let named = |tag: &Vec<String>| tag.len() > 1 && tag[0] == "p" && tag[1] == *who;
-            rumor.tags.iter().any(named)
-        });
+        // Of these a trigger takes who is or was in the group: this may come right behind the news.
+        let named = rumor
+            .tags
+            .iter()
+            .filter(|tag| own && tag.len() > 1 && tag[0] == "p");
+        let readers = named.map(|tag| tag[1].clone());
+        let readers: Vec<String> = readers.filter(|who| *who != rumor.pubkey).collect();
         let mut batch = message.save(position(rumor), message.written_at, &readers, None);
         batch.splice(
             1..1,

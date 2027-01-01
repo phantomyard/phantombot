@@ -5,12 +5,13 @@ use phantomyard_chat_protocol::crypto::{hand_over, leaving, Rumor};
 use serde_json::{json, Value as Json};
 
 use crate::deletes::wipe;
+use crate::history::too_old;
 use crate::messages::views_in;
 use crate::proofs;
 use crate::receiving::{chat_of, handled};
 use crate::relays::{outgoing, Packet};
 use crate::requests::Request;
-use crate::room::{key, Fact, Room, What, UNNAMED};
+use crate::room::{key, Behind, Fact, Room, What, UNNAMED};
 use crate::store::{Answer, Row, Statement};
 use crate::{history, Change, Core, Outside};
 
@@ -435,7 +436,7 @@ impl Core {
                 "INSERT INTO chat (id) VALUES (?1) ON CONFLICT DO NOTHING",
                 [id.into()],
             ));
-            let behind = room.state.behind(&before.state, &self.me());
+            let behind = room.state.behind(&before.state, &self.me(), self.began);
             batch.extend(sort_out(id, &came, &behind, now));
             // An end that turned out to be false keeps nothing out.
             batch.push(Statement::new(
@@ -444,7 +445,12 @@ impl Core {
             ));
         } else {
             let until = room.facts.gone.max(room.facts.said_gone);
-            batch.extend(wipe(id, room.facts.gone, until, false));
+            batch.extend(wipe(
+                id,
+                room.facts.gone,
+                until,
+                (false, room.facts.removed),
+            ));
         }
         batch.extend(envelope.map(handled));
         batch.extend(packets.iter().map(|packet| packet.save(None)));
@@ -488,9 +494,14 @@ impl Core {
         }
         self.show(&rows, after.packets, out);
         let members = before.map(|room| room.members()).unwrap_or_default();
-        if members != self.rooms[&id].members() {
+        let mut came = self.rooms[&id].members();
+        if members != came {
             self.people_changed(out);
         }
+        // Who is no contact may have confirmed a message before we knew them.
+        came.retain(|who| !members.contains(who) && !self.people.is_contact(who));
+        came.into_iter()
+            .for_each(|who| self.read_waiting(Some(who)));
         self.read_waiting(Some(id.clone()));
         match after.how {
             How::Made(press) => {
@@ -547,12 +558,7 @@ pub(crate) use columns;
 /// puts back what was taken out and does count, as the changes of the group are now. It is
 /// as read or unread as it was. The second returns the ids that are deleted, the fourth those
 /// that went, the fifth those that are back, and the sixth what waits to be sent about these.
-fn sort_out(
-    group: &str,
-    came: &[String],
-    behind: &[(String, u64, u64, bool)],
-    now: u64,
-) -> [Statement; 10] {
+fn sort_out(group: &str, came: &[String], behind: &[Behind], now: u64) -> [Statement; 10] {
     let id = || Vec::from([group.into()]);
     let new = |sql| Statement::new(sql, id());
     [
@@ -593,13 +599,13 @@ fn sort_out(
         outgoing(Some((group, came))),
         // What somebody may miss: see [`State::behind`].
         Statement::new(
-            "INSERT INTO older (chat, reader, message, at)
+            concat!("INSERT INTO older (chat, reader, message, at)
              SELECT ?1, value ->> 0, m.id, ?3 FROM json_each(?2) JOIN message AS m ON chat = ?1
              WHERE sender != value ->> 0
                  AND NOT EXISTS (SELECT 1 FROM unconfirmed WHERE message = m.id AND reader = value ->> 0)
                  AND written_at >= value ->> 1 AND written_at < value ->> 2
-                 AND (value ->> 3 OR m.id IN (SELECT id FROM outside WHERE chat = ?1))
-             ON CONFLICT DO NOTHING",
+                 AND (value ->> 3 OR m.id IN (SELECT id FROM outside WHERE chat = ?1)
+                     AND NOT ", too_old!("m", "value ->> 4"), ") ON CONFLICT DO NOTHING"),
             [
                 group.into(),
                 (&*json!(behind).to_string()).into(),

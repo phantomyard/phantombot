@@ -13,13 +13,32 @@ use crate::sending::early;
 use crate::store::{Answer, Row, Statement};
 use crate::{After, Core, Outside, Write};
 
-/// Who was invited so long after a message gets it too, if it reaches us later.
+/// Who was invited so long after a message gets it too, if it reaches us later. That is for a
+/// device that is newer than the message.
 pub(crate) const LATE_MS: u64 = 24 * 3_600_000;
 const MOST: usize = 400;
 const MOST_TEXT: usize = 32 * 1024;
-/// In bytes, as it stands in the event. The envelope around it makes it up to 1.8 times
-/// as large, and takes no more than 65,535.
-const PART: usize = 34_000;
+/// In bytes, as it stands in the event. An envelope takes an event of 40,960. So everything
+/// fits that an app lets somebody write in one message (MSG-006).
+const PART: usize = 40_000;
+
+/// Whether the message `$m` was too old for somebody who came at `$since`: more than a new
+/// member gets had been written after it.
+macro_rules! too_old {
+    ($m:literal, $since:literal) => {
+        concat!(
+            "(SELECT count(*) > 400 OR total(size) > 32768 FROM (
+                 SELECT length(CAST(text AS BLOB)) AS size FROM message AS n WHERE n.chat = ",
+            $m,
+            ".chat AND n.written_at >= ",
+            $m,
+            ".written_at AND n.written_at < ",
+            $since,
+            " ORDER BY n.written_at LIMIT 401))"
+        )
+    };
+}
+pub(crate) use too_old;
 
 /// Which are the last messages of these people, newest first, with their size.
 pub(crate) fn last(room: &Room, members: &[String]) -> Statement {
@@ -110,21 +129,25 @@ impl Core {
         let (me, at) = (self.me(), rumor_instant(rumor));
         let named = named(rumor)?;
         let mut rows = Vec::new();
-        for who in room.readers(at) {
+        for (who, since) in room.readers(at, self.began) {
             if who != me && who != rumor.pubkey && !named.contains(&who) {
-                rows.push((who, true));
+                rows.push((who, true, since));
             }
         }
         let strangers = named.into_iter().filter(|who| !room.state.has(who));
-        rows.extend(strangers.map(|who| (who, false)));
+        rows.extend(strangers.map(|who| (who, false, 0)));
         if rows.is_empty() {
             return None;
         }
         Some(Statement::new(
-            "INSERT INTO older (chat, reader, message, at)
-             SELECT ?1, value ->> 0, ?2, iif(value ->> 1, ?3, 0) FROM json_each(?4)
-             WHERE EXISTS (SELECT 1 FROM live WHERE id = ?1) AND changes() > 0
-             ON CONFLICT DO NOTHING",
+            concat!(
+                "INSERT INTO older (chat, reader, message, at)
+                 SELECT ?1, value ->> 0, ?2, iif(value ->> 1, ?3, 0) FROM json_each(?4)
+                 WHERE EXISTS (SELECT 1 FROM live WHERE id = ?1) AND changes() > 0
+                     AND NOT EXISTS (SELECT 1 FROM message AS m WHERE id = ?2 AND ",
+                too_old!("m", "value ->> 2"),
+                ") ON CONFLICT DO NOTHING"
+            ),
             [
                 chat.into(),
                 id.into(),

@@ -401,7 +401,7 @@ fn awaited(id: &str, readers: &str) -> [Statement; 2] {
         ),
         Statement::new(
             "UPDATE message SET state = 2 WHERE id = ?1 AND state < 2
-                 AND EXISTS (SELECT 1 FROM unconfirmed WHERE message = ?1)
+                 AND EXISTS (SELECT 1 FROM unconfirmed WHERE message = ?1 AND has = 1)
                  AND NOT EXISTS (SELECT 1 FROM awaits WHERE message = ?1)",
             [id.into()],
         ),

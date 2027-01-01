@@ -420,3 +420,54 @@ fn cmp_042_del_065_what_was_done_outside_changes_no_earlier_reaction() {
     }
     assert_eq!(it.count("SELECT 1 FROM reaction"), 10);
 }
+
+/// Dora is taken out before a relay has what she wrote, or a change of it. That goes out when
+/// she is added again, and is gone if she is not, or if the group is deleted.
+#[test]
+fn msg_020_del_065_what_no_relay_has_yet_goes_out_when_they_are_back() {
+    let end = || json!({"type": "group_delete"});
+    for restarts in [false, true] {
+        for (goes, days, is_back) in [
+            (removed("dora"), 1, true),
+            (removed("dora"), 31, false),
+            (end(), 1, false),
+        ] {
+            let mut it = harbour();
+            let sent = it.write("sent");
+            it.refuses(true);
+            let text = it.write("changed");
+            it.command(Command::Edit {
+                id: sent.clone(),
+                text: "better".into(),
+            });
+            let before = it.sent();
+            it.hears(&it.news(goes, 5_000), restarts);
+            assert!(it.world.chat(it.dora, &it.group).is_none());
+            it.refuses(false);
+            it.restart();
+            it.world.wait(days * 24 * 3_600_000);
+            it.restart();
+            assert_eq!(it.sent(), before);
+            assert_eq!(
+                it.world.tables_with(it.dora, "changed").is_empty(),
+                !is_back
+            );
+            let now = it.world.now() - it.start;
+            it.hears(&it.news(create("Harbour", &ALL), now), restarts);
+            it.world.wait(LONG);
+            let mut stored = it.world.stored(it.dora, &it.group.clone());
+            stored.sort();
+            let expected: &[&str] = if is_back { &["better", "changed"] } else { &[] };
+            assert_eq!(stored, expected);
+            assert_eq!(it.readers(&text), if is_back { &ALL[..] } else { &[] });
+            let edits = it
+                .kinds()
+                .into_iter()
+                .find(|(kind, _)| kind == "group_edit_message");
+            assert_eq!(
+                edits.map_or(0, |(_, count)| count),
+                if is_back { 3 } else { 0 }
+            );
+        }
+    }
+}

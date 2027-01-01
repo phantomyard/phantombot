@@ -4144,6 +4144,107 @@ fn grp_043_046_who_was_out_for_a_moment_misses_nothing() {
     }
 }
 
+/// The same, and the app starts again meanwhile. What waits for Dora stays for 30 days from the
+/// first start at which she is out, however old it is, and each time anew.
+#[test]
+fn grp_043_046_del_065_what_waits_for_who_is_out_stays_for_30_days() {
+    for (days_out, is_kept) in [
+        (&[0][..], true),
+        (&[20], true),
+        (&[20, 20], true),
+        (&[31], false),
+        (&[20, 31], false),
+    ] {
+        let (group, mut world) = (own_id("ben"), World::new());
+        let now = world.now();
+        world.sleep(40_000);
+        let anna = world.device("anna");
+        world.knows(anna, "dora", None);
+        let to =
+            |by: &str, what: &Value, at: u64| control(by, "anna", &group, what.clone(), now + at);
+        world.deliver(to("ben", &create("Harbour", &["anna", "ben", "carl"]), 0));
+        world.deliver(text("carl", "anna", &group, "before", now + 1_000));
+        let mut before = handed("ben", "anna", &group, now + 4_000);
+        world.deliver(to("ben", &before, 4_000));
+        world.settle();
+        world.write(anna, &group, "mine");
+        world.settle();
+        world.relays[0].refuses_for = Some("dora".into());
+        world.command(anna, add(&group, &["dora"]));
+        world.write(anna, &group, "for all of them");
+        let at = world.now();
+        world.deliver(writes(
+            "carl",
+            "anna",
+            &group,
+            "to gus",
+            &["anna", "gus"],
+            at,
+        ));
+        world.wait(40 * 24 * 3_600_000);
+        let find = "SELECT id FROM message WHERE text = 'mine'";
+        let id_of = world.sql(anna, find, &[])[0].text(0).unwrap().to_owned();
+        world.command(
+            anna,
+            Command::React {
+                id: id_of,
+                emoji: "❤".into(),
+                on: true,
+            },
+        );
+        world.settle();
+        let mut hands_over = |world: &mut World, n: u64| {
+            let (from, heir) = if n % 2 == 1 {
+                ("anna", "ben")
+            } else {
+                ("ben", "anna")
+            };
+            let at = 4_000 + 1_000 * n;
+            before = handed_on(&before, from, heir, &group, now + at);
+            world.deliver(to(from, &before, at));
+            world.settle();
+        };
+        let has_dora = |world: &World| face(world, anna, &group).unwrap().2.contains(&id("dora"));
+        for (n, days) in days_out.iter().enumerate() {
+            hands_over(&mut world, 2 * n as u64 + 1);
+            assert!(!has_dora(&world));
+            world.restart(anna);
+            world.wait(days * 24 * 3_600_000);
+            world.restart(anna);
+            world.settle();
+            let waits = "SELECT 1 FROM outgoing WHERE about != '' AND reader = ?1
+                 UNION ALL SELECT 1 FROM older WHERE reader = ?1";
+            let waits = world.sql(anna, waits, &[&id("dora")]).len();
+            assert_eq!(waits == 0, n + 1 == days_out.len() && !is_kept);
+            hands_over(&mut world, 2 * n as u64 + 2);
+            assert!(has_dora(&world));
+        }
+        world.relay_goes_away(0);
+        world.relays[0].refuses_for = None;
+        world.relay_comes_back(0);
+        world.wait(1_500_000);
+        for kind in ["text", "group_reaction", "group_history_backfill"] {
+            assert_eq!(
+                controls_to(&world, "dora", kind),
+                usize::from(is_kept),
+                "{kind}"
+            );
+        }
+        if days_out == [0] {
+            // He was there all the time, and Carl knew it.
+            world.deliver(to("ben", &added("gus"), 2_000));
+            world.wait(1_500_000);
+            let gus = world.sql(
+                anna,
+                "SELECT at FROM older WHERE reader = ?1",
+                &[&id("gus")],
+            );
+            assert_eq!(gus.len(), 1);
+            assert_eq!(gus[0].integer(0), Ok(0));
+        }
+    }
+}
+
 /// A text that says who gets it.
 fn writes(by: &str, to: &str, group: &str, words: &str, others: &[&str], at: u64) -> Event {
     let content = json!({"type": "text", "content": words, "id": at.to_string()});
@@ -4588,5 +4689,87 @@ fn grp_045_046_who_is_added_again_keeps_what_is_from_after_it() {
         let carl = hears_between_restarts(&mut world, "carl", &[start, order].concat());
         let expected = faced("Harbour", "anna", &["anna", "carl", "dora"]);
         assert_eq!(face(&world, carl, &group), expected);
+    }
+}
+
+/// Carl writes without a connection. Dora is added 30 hours later, and then his text gets here.
+/// It goes to her as if it had been here when she came: not if more than a new member gets is
+/// newer, and not by a device of the admin that is new and finds all of it on the relays.
+#[test]
+fn grp_043_what_comes_in_late_reaches_a_new_member() {
+    for (newer, restarts) in [(1, false), (1, true), (9, false)] {
+        let mut world = World::new();
+        let (anna, dora) = (world.device("anna"), world.device("dora"));
+        world.settle();
+        let group = world.group(anna, "Harbour", &["ben", "carl"]);
+        world.wait(5_000);
+        let at = world.now();
+        let late = writes("carl", "anna", &group, "late", &["anna", "ben"], at);
+        world.wait(5_000);
+        for n in 0..newer {
+            world.write(anna, &group, &format!("{n}{}", "a".repeat(4_000)));
+            world.wait(2_000);
+        }
+        world.sleep(30 * 3_600_000);
+        world.command(anna, add(&group, &["dora"]));
+        world.wait(5_000);
+        if restarts {
+            world.restart(anna);
+        }
+        world.deliver(late);
+        world.wait(10_000);
+        let has = world.stored(dora, &group).contains(&"late".into());
+        assert_eq!(has, newer == 1);
+        let sent = sent_to(&world, "dora");
+        let other = world.device("anna");
+        world.wait(1_800_000);
+        assert!(world.stored(other, &group).contains(&"late".into()));
+        assert_eq!(sent_to(&world, "dora"), sent);
+    }
+}
+
+/// Gus confirms a message that Anna wrote on another device, before this one has it. He seems to
+/// be out when the app starts again, and was in the group all the time.
+#[test]
+fn msg_030_del_065_a_tick_of_who_seems_to_be_out_stays_for_30_days() {
+    for (days, before, counts) in [
+        (0, false, true),
+        (0, true, true),
+        (29, false, true),
+        (29, true, true),
+        (31, false, false),
+    ] {
+        let (group, mut world) = (own_id("anna"), World::new());
+        let now = world.now();
+        world.sleep(60_000);
+        let (anna, all) = (world.device("anna"), ["anna", "gus"]);
+        let to = |by: &str, what: Value, at: u64| names(by, "anna", &group, what, &all, now + at);
+        world.deliver(to("anna", create("Harbour", &all), 0));
+        let text = writes("anna", "anna", &group, "hello", &["gus"], now + 2_000);
+        let text = unwrap_nip17(&text, &keys("anna")).unwrap();
+        let message = text.id.clone();
+        let tags: [&[&str]; 2] = [&["e", &message], &["receipt-type", "delivery"]];
+        world.deliver(by_hand("gus", "anna", "", &tags, now + 3_000));
+        world.deliver(to("anna", removed("gus"), 4_000));
+        world.settle();
+        world.restart(anna);
+        world.wait(days * 24 * 3_600_000);
+        world.restart(anna);
+        // The other device had no connection until now.
+        let (mut random, me) = (StdRng::seed_from_u64(1), keys("anna"));
+        let text = envelope(&mut random, &text, &me, &me.public_key(), world.now()).unwrap();
+        let back = to("anna", added("gus"), 5_000);
+        for event in if before { [text, back] } else { [back, text] } {
+            world.deliver(event);
+        }
+        world.settle();
+        let state = world.sql(anna, "SELECT state FROM message WHERE id = ?1", &[&message]);
+        let expected = if counts {
+            State::Delivered
+        } else {
+            State::Sent
+        };
+        assert!(!state.is_empty(), "{days} {before}");
+        assert_eq!(state[0].integer(0), Ok(expected as i64), "{days} {before}");
     }
 }

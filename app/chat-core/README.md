@@ -88,7 +88,7 @@ in the schema look again at the moment of writing: for a write that failed befor
 | `message`, `reaction`, `early` | what is for a live contact or group; a tick also from a member |
 | `message` in a group | not what somebody wrote while they were not in the group, and no older message that somebody sent on who was not admin then: that goes into `outside` |
 | `outside` | that, unless it is from a deleted contact |
-| `unconfirmed` | who is in the group |
+| `unconfirmed` | who is or was in the group |
 | `profile` | live contacts and members of live groups. When somebody is neither any more, it goes (`contact_written`, `group_written`) |
 
 `People` has the same profiles in memory, and `Core::people_changed` takes out the same ones. An envelope that waits in `unread` may be
@@ -111,7 +111,8 @@ up with the same group, and a change from someone who was not admin at that mome
     When the message comes back, the same batch hands it to `Relays` again, for who did not get it yet. So it goes out by itself and not by "try again": the store has
     all that is needed, and the person never saw that it was stopped. Only what had failed before comes back as failed. When the message goes for good, a trigger takes the rows.
     A delete for everyone is about no message in there, and always goes out: others may have what it deletes.
-  - **What waits for somebody who went stays too**, for 30 days after a start: they may turn out to have been there (`outgoing`, `older`, `unconfirmed`, and early ticks until the next start). It is
+  - **What waits for somebody who went stays too**, for 30 days after a start: they may turn out to have been there (`outgoing`, `older`, `unconfirmed`, and their ticks in `early`). `kept_since` is the
+    first start at which it could not go, and is cleared when it can, so each time out gets its own 30 days. It is
     only not sent and not counted. `awaits` and `older_ready` have it without them, and when they come back the batch hands over what waits, as above.
   - Ticks go when a message goes, and an edit stays in the text. A reaction stays where it is. The last ten of one person with one emoji are kept, and
     the last one counts that was made while they were a member.
@@ -121,9 +122,10 @@ up with the same group, and a change from someone who was not admin at that mome
   packet for each new member and group; a relay that has one envelope makes room for the next. It never sends an old copy again: after a sign-in it reads again.
   The view `older_ready` has those that can go now: not what is out of sight, and not an own message that failed, which goes when somebody has it. `views`, at the end of every
   batch that changes a message, looks there, so whatever makes one ready also sends it. If no relay takes them, they do not fail: while the app is visible there is, after ten attempts,
-  one each hour and one when a relay connects. What is too large for any envelope stays until it is edited to a shorter one. Taken out of `older` is, at a start, what is neither in `message` nor in `outside` any more.
+  one each hour and one when a relay connects. What is too large for any envelope (only from somebody else's program, see "Known limits") stays until it is edited to a shorter one. Taken out of `older` is, at a start, what is neither in `message` nor in `outside` any more.
 - **What a member missed** because its writer, or the admin, did not know then that they are a member goes the same way, by `older`. The tags of a message say who got it (`messages::named`; of a change by today's app nobody knows): `Core::note_behind`
-  notes the others when it comes in, and `State::behind` those who turn out to have been members, or back, when something was written. That includes what comes up to 24 hours late for who was just added.
+  notes the others when it comes in, and `State::behind` those who turn out to have been members, or back, when something was written. The admin also notes what was written before somebody was added and comes in after that, as long as it is among the newest 400
+  messages and 32 KB of then (GRP-043). A new device of the admin finds old messages on the relays that another one dealt with long ago: so of what is from before its own first start (`account.began`) it notes only the last 24 hours.
   Every member notes it, because they may turn out to be admin, and only who was admin at that time sends it. A delete for everyone is passed on by the admin in the same step (`Core::pass_delete`).
 - **Older messages and deletes by the admin** count if they are from who was admin at the time of sending (GRP-044, DEL-082), also when we hear of a
   hand-over later. `message.given_by` and `given_at` say who sent an older message on, and `group_chat.admins` who was admin when. `sort_out` moves
@@ -312,32 +314,44 @@ A message that has failed is not in memory any more; only "try again" brings it 
 
 ## Known limits
 
-- What a new member has got of the earlier conversation stays there when it goes out of sight for the admin later, until the new member hears the same news.
-- If late news changes who was admin, the group can have another admin for a moment. Whom the admin added is out of it then, and comes back with the rest of the news.
-- A message from more than 24 hours before a member was added, which reaches the admin only after that, does not go to them.
+**These cannot be done:** nobody has what is needed to know better.
+
+- If late news changes who was admin, the group can have another admin for a moment, because nobody can know of news that is still to come. Whom the admin added is out of it then, and comes back with the rest of the news.
 - Somebody who was admin can still send a name, an addition or a removal with a date from that time. It looks the same as real news that is late. The admin of now can put it right.
   If they left with today's app, without a signature, that also goes for a hand-over and for a removal of the next admin.
-- Somebody who leaves with today's app, and is made admin by one who has not heard of it: who hears of the leaving only from that one still has them as admin. The hand-over is signed, and the leaving is not.
-  The same if they have another device that goes on as the admin before it hears that they left.
+- Nobody signs a leaving in today's app, so there is nothing that a third person could pass on as proven:
+  - Somebody leaves with it, and is made admin by one who has not heard of it: who hears of the leaving only from that one still has them as admin, because the hand-over is signed and the leaving is not.
+    The same if they have another device that goes on as the admin before it hears that they left.
+  - Somebody leaves with it and does not know the newest admin, and those who were admin before have left too or never hear of it: the newest admin and whom they invite
+    still have them as a member until they remove them.
+  - Somebody leaves with it and is added again before the admin hears of the leaving: who was not told of it by themselves may still see what they wrote in between. Today's app
+    would take a word of the admin about it as a new removal.
 - Somebody who was admin can sign two things that do not go together: two hand-overs to different people, or that they left and a hand-over dated after it. Two devices of theirs that do not know of each other can do that without
   meaning to. Each member keeps the one they heard of first, so they may end up with different admins for good. Nobody can tell which one is true: the signatures and the dates are all by the same person. Any rule that
   chooses one could be used by somebody who was admin to take the group back or to give it away.
-- With today's app nobody signs a leaving. So if somebody leaves with it and does not know the newest admin, and those who were admin before have left too or never hear of it, the newest admin and whom they invite
-  still have them as a member until they remove them. And if they were added again before the admin heard of the leaving, who was not told of it by themselves may still see what they wrote in between: today's app
-  would take a word of the admin about it as a new removal.
-- A device that knows a group only from the record of the account: that has who is in it now, and no dates. So nothing is shown of who left before, and all of who came back.
 - Who was invited later cannot know when the group was made, or when the others came. If a wrong `asOf` of a leaving is from before that, everything that person wrote goes out of sight there. This app never sends one.
-- A message that is too large for any envelope does not go to a new member, unless it is edited to a shorter one.
-- Today's app does not say who got an edit, a delete, a name, an addition or a removal in a group. If its writer did not know a new member, that member does not hear of it.
-- A task gets its name from its first text (GRP-022). That is the name of the group then: it is sent, and stays, also if the message is deleted.
-- A new member has to trust the admin for the earlier conversation (GRP-043, GRP-044). Who wrote a message did not sign the copy that
-  the admin sends, so a dishonest admin can change it or make one up, also in the name of the new member.
-- Somebody who was admin, does not know of the hand-over, and deletes a message of somebody else for everyone: who hears of the delete first has lost the
-  message, and who hears of the hand-over first keeps it. It is the same with somebody who had left and was made admin by one who did not know it. The same goes for a group that they delete, and for us if they remove us. The content is gone then.
+- Today's app does not say who got an edit, a delete, a name, an addition or a removal in a group. If its writer did not know a new member, that member does not hear of it, and nobody knows that.
+- What a new member has got of the earlier conversation stays there when it goes out of sight for the admin later, until the new member hears the same news: that news goes to all members, and nobody can look into the device of another.
+
+**These are choices:** they could be done, and would cost more than they give.
+
+- A deleted text, and the old text of an edited message, is really gone at once. No hidden copy is kept, also not for the case that a later fact would give it back:
+  - Somebody who was admin and does not know of the hand-over deletes a message of somebody else for everyone: who hears of the delete first has lost the
+    message, and who hears of the hand-over first keeps it. It is the same with somebody who had left and was made admin by one who did not know it.
+  - The same goes for a group that they delete, and for us if they remove us: the content is gone. The admin of now invites again whoever lost it. But if the admin of now has lost it on all devices, nobody can,
+    and the others have a group without its admin, until they leave it. For that the name and the members of a deleted group would have to be kept.
+  - An edit or a reaction by somebody who was removed, about a message that is gone with the group: when they are added again, an edit of an own message that waits goes out, and a reaction to a message of somebody else does not.
+  - Someone who is removed and edits an older message of their own before they hear of it: who hears of the edit first keeps the new text, and
+    who hears of the removal first keeps the old one.
+- Who wrote a message does not sign it, so that nobody can prove to others what somebody wrote. So a new member has to trust the admin for the earlier conversation (GRP-043, GRP-044): the copy that
+  the admin sends could be changed or made up, also in the name of the new member.
+- A task gets its name from its first text (GRP-022). That is the name of the group then: it is sent, and stays, also if the message is deleted. It can be given another name.
+- A message of more than 32 KB does not go to a new member, unless it is edited to a shorter one. That is the limit of GRP-043 for all of the earlier conversation together. No app lets somebody write one: both split a text after 4,096
+  characters (MSG-006), and that always fits.
+- A device that knows a group only from the record of the account has who is in it now, and no dates. So nothing is shown of who left before, and all of who came back. The record has the form of today's app; with dates it would
+  grow with every change.
 - An admin who sends on a false older message with the id of a real one in another group: the real one is missing there, until its writer sends it directly. They have to know that id. If they delete the false one, ticks for it that came before the message itself are lost, if the one who confirmed it is in that group too.
-- Someone who is removed and edits an older message of their own before they hear of it: who hears of the edit first keeps the new text, and
-  who hears of the removal first keeps the old one. To undo the edit, the earlier text of every edited message would have to be kept.
-- Someone who was removed and added again: what they wrote before the removal and no relay has yet is gone.
+  To end that, every table would need the group beside the id of a message.
 
 ## Search
 
@@ -376,4 +390,4 @@ relay, so a field we do not know survives, and a deleted one stays as a deleted 
 A chat has no column for direct, group or task. The id and the group's entry say so, and then a task
 cannot stand in the wrong place (GRP-025).
 
-To change the schema, add `2.sql` and name it in `src/store.rs`. Until the first release, change `1.sql`.
+To change the schema, add `2.sql` and name it in `src/store.rs`. Until the first Preview, change `1.sql`.

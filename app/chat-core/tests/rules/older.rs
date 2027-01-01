@@ -670,6 +670,21 @@ fn grp_043_what_is_too_large_for_any_envelope_is_not_read() {
     }
 }
 
+/// The longest text of today's app and of this one, with what takes the most room in there. It
+/// may also be the edit of another one.
+#[test]
+fn grp_043_msg_006_everything_that_an_app_lets_you_write_fits() {
+    for (n, longest) in ["\u{1}", "\"", "\n", "\u{1F30A}"].iter().enumerate() {
+        let mut it = harbour(1);
+        it.only_new_ones();
+        let words = longest.repeat(4_094);
+        it.hears(it.carls(0, &words, 8_000));
+        it.adds(0, &["dora"]);
+        it.connects();
+        assert!(it.got("dora") == [format!("{words} 0")], "{n}");
+    }
+}
+
 /// Older than several full envelopes.
 #[test]
 fn grp_043_what_is_too_large_comes_after_full_envelopes() {

@@ -22,13 +22,29 @@ pub(crate) enum After {
     Chat(String),
 }
 
+/// What of a chat that goes stays out of sight: what is later, and with `?3` what we wrote
+/// ourselves and about which something still has to go out.
+macro_rules! stays {
+    () => {
+        "coalesce(given_at, written_at) / 1000 > ?2
+             OR ?3 AND sender = (SELECT pubkey FROM account) AND id IN (SELECT about FROM outgoing)"
+    };
+}
+
 /// Deletes a chat with everything in it up to `until`. The triggers of `deleted` take each
 /// message and what hangs on it. What was written, or sent on by an admin, later stays out of
 /// sight: an invitation may still come for which it counts (DEL-061). `at` is what nothing older comes back from.
-/// The first statement returns a row, unless this is `only_if_there` and it is not.
-pub(crate) fn wipe(chat: &str, at: u64, until: u64, only_if_there: bool) -> Vec<Statement> {
+/// The first statement returns a row, unless this is `only_if_there` and it is not. Who is
+/// taken out of a group `keeps_unsent` what they wrote: it goes out if they are added again.
+pub(crate) fn wipe(
+    chat: &str,
+    at: u64,
+    until: u64,
+    (only_if_there, keeps_unsent): (bool, bool),
+) -> Vec<Statement> {
     let id = || Vec::from([chat.into()]);
     let upto = || Vec::from([chat.into(), ((until / 1000) as i64).into()]);
+    let upto_or_unsent = || [upto(), vec![i64::from(keeps_unsent).into()]].concat();
     vec![
         Statement::new(
             "INSERT OR REPLACE INTO deleted (what, id, at) SELECT 'chat', ?1, max(?2, coalesce(
@@ -52,8 +68,12 @@ pub(crate) fn wipe(chat: &str, at: u64, until: u64, only_if_there: bool) -> Vec<
             upto(),
         ),
         Statement::new(
-            "DELETE FROM outside WHERE chat = ?1 AND coalesce(given_at, written_at) / 1000 <= ?2",
-            upto(),
+            concat!(
+                "DELETE FROM outside WHERE chat = ?1 AND NOT (",
+                stays!(),
+                ")"
+            ),
+            upto_or_unsent(),
         ),
         Statement::new(
             concat!(
@@ -61,14 +81,15 @@ pub(crate) fn wipe(chat: &str, at: u64, until: u64, only_if_there: bool) -> Vec<
                 columns!(),
                 ", unread) SELECT ",
                 columns!(),
-                ", unread FROM message WHERE chat = ?1 AND coalesce(given_at, written_at) / 1000 > ?2
-                 ON CONFLICT DO NOTHING"
+                ", unread FROM message WHERE chat = ?1 AND (",
+                stays!(),
+                ") ON CONFLICT DO NOTHING"
             ),
-            upto(),
+            upto_or_unsent(),
         ),
         Statement::new(
-            "DELETE FROM message WHERE chat = ?1 AND coalesce(given_at, written_at) / 1000 > ?2",
-            upto(),
+            concat!("DELETE FROM message WHERE chat = ?1 AND (", stays!(), ")"),
+            upto_or_unsent(),
         ),
         Statement::new(
             "INSERT OR IGNORE INTO deleted (what, id, chat, at, by)
@@ -91,34 +112,36 @@ pub(crate) fn wipe(chat: &str, at: u64, until: u64, only_if_there: bool) -> Vec<
 }
 
 /// What was written outside a group is kept for 30 days after the next start (DEL-065).
-/// The same goes for what waits for somebody who went, or for who is admin. And no new member
-/// waits for a message that is nowhere any more.
-pub(crate) fn forget_outside(now: u64) -> [Statement; 6] {
-    let month_ago = now.saturating_sub(30 * 24 * 3_600_000) as i64;
+/// The same goes for what waits for somebody who went or is not known yet, or for who is admin,
+/// and for their ticks. And no new member waits for a message that is nowhere any more.
+pub(crate) fn forget_outside(now: u64) -> [Statement; 9] {
+    let month_ago = now.saturating_sub(30 * 24 * 3_600_000);
+    let at = |sql, time: u64| Statement::new(sql, [(time as i64).into()]);
     [
-        Statement::new(
+        at(
             "UPDATE outside SET kept_since = ?1 WHERE kept_since IS NULL",
-            [(now as i64).into()],
+            now,
         ),
-        Statement::new(
-            "DELETE FROM outside WHERE kept_since < ?1",
-            [month_ago.into()],
+        at(
+            "UPDATE early SET kept_since = ?1 WHERE kept_since IS NULL
+                AND what = 'tick' AND sender NOT IN (SELECT id FROM known)",
+            now,
         ),
-        Statement::new(
-            "DELETE FROM early WHERE what = 'tick' AND sender NOT IN (SELECT id FROM known)",
-            [],
+        at(
+            "UPDATE outgoing SET kept_since = ?1 WHERE kept_since IS NULL
+                AND number IN (SELECT number FROM outgoing_stuck)",
+            now,
         ),
-        Statement::new(
-            "DELETE FROM outgoing WHERE EXISTS (SELECT 1 FROM message AS m
-                 WHERE id = about AND length(chat) != 64 AND written_at < ?1 AND NOT EXISTS (
-                     SELECT 1 FROM member WHERE chat = m.chat AND id = reader))",
-            [month_ago.into()],
+        at(
+            "UPDATE older SET kept_since = ?1 WHERE kept_since IS NULL
+                AND NOT EXISTS (SELECT 1 FROM older_due AS due WHERE due.chat = older.chat
+                    AND due.reader = older.reader AND due.message = older.message)",
+            now,
         ),
-        Statement::new(
-            "DELETE FROM older WHERE at < ?1 AND NOT EXISTS (SELECT 1 FROM older_ready AS o
-                 WHERE o.chat = older.chat AND o.reader = older.reader AND o.id = message)",
-            [month_ago.into()],
-        ),
+        at("DELETE FROM outside WHERE kept_since < ?1", month_ago),
+        at("DELETE FROM early WHERE kept_since < ?1", month_ago),
+        at("DELETE FROM outgoing WHERE kept_since < ?1", month_ago),
+        at("DELETE FROM older WHERE kept_since < ?1", month_ago),
         Statement::new(
             "DELETE FROM older WHERE NOT EXISTS (
                  SELECT 1 FROM message WHERE id = older.message AND chat = older.chat)
@@ -207,7 +230,7 @@ impl Core {
             }
             return self.delete_old_group(&chat, out);
         }
-        let batch = wipe(&chat, self.next_time(out), ALWAYS, true);
+        let batch = wipe(&chat, self.next_time(out), ALWAYS, (true, false));
         self.changing.insert(chat.clone());
         self.submit(batch, After::Chat(chat).into(), out);
     }

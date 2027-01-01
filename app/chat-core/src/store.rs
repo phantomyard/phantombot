@@ -67,7 +67,7 @@ impl Row {
 pub type Answer = Result<Vec<Vec<Row>>, StoreError>;
 
 /// The first start makes the row; later ones keep it.
-pub(crate) fn open_account(pubkey: &str, random: [u8; 16]) -> Statement {
+pub(crate) fn open_account(pubkey: &str, random: [u8; 16], now: u64) -> Statement {
     let number = u128::from_be_bytes(random);
     // The bits that say "a random UUID" (version 4).
     let uuid = number & !(0xf << 76) & !(0x3 << 62) | 0x4 << 76 | 0x2 << 62;
@@ -80,11 +80,16 @@ pub(crate) fn open_account(pubkey: &str, random: [u8; 16]) -> Statement {
         &hex[20..],
     ];
     Statement::new(
-        "INSERT INTO account (only_row, pubkey, device) VALUES (1, ?1, ?2) ON CONFLICT DO NOTHING",
-        [pubkey.into(), (&*parts.join("-")).into()],
+        "INSERT INTO account (only_row, pubkey, device, began) VALUES (1, ?1, ?2, ?3)
+         ON CONFLICT DO NOTHING",
+        [
+            pubkey.into(),
+            (&*parts.join("-")).into(),
+            (now as i64).into(),
+        ],
     )
 }
 
 pub(crate) fn account() -> Statement {
-    Statement::new("SELECT pubkey, shows_activity FROM account", [])
+    Statement::new("SELECT pubkey, shows_activity, began FROM account", [])
 }
