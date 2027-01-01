@@ -97,7 +97,7 @@ pub(crate) fn take_in(
         let at = exact.unwrap_or(seconds.saturating_mul(1000));
         // An id is a hash, as a key is.
         let fits = id.len() == 64 && payload["type"] == "text" && size <= MOST_TEXT;
-        if !fits || at > now + AHEAD_MS || key(&sender).is_none() || !room.state.has(&sender) {
+        if !fits || at > now + AHEAD_MS || key(&sender).is_none() || !room.state.had(&sender, at) {
             continue;
         }
         let message = Message {

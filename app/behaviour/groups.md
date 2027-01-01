@@ -218,9 +218,9 @@ The admin's app sends the newest messages to that person: up to 32 KB of text an
 - Sources: P367, T:phantomchat/group-history-backfill, T:phantomchat/group-history-backfill-api
 
 ### GRP-044 Nobody can plant old messages
-Older messages are only accepted from the admin, only by the new member they are meant for, only if written by a member, and not with a date in the future. The receiver has its own limit.
+Older messages are only accepted from the admin, only by the new member they are meant for, only if the writer was a member at that time, and not with a date in the future. The receiver has its own limit.
 - Bug: any member could have made up messages in someone else's name.
-- Test: send such a packet as a member, to the wrong person, with a stranger as writer, with a future date and far too large. Nothing wrong appears.
+- Test: send such a packet as a member, to the wrong person, with a stranger as writer, with a message a member wrote after they were removed, with a future date and far too large. Nothing wrong appears. What they wrote while they were a member is there, whether the removal arrives before or after it.
 - Sources: P367, T:phantomchat/group-history-backfill, T:phantomchat/group-history-backfill-api
 
 ### GRP-045 Removing and inviting again works, also after days offline

@@ -249,8 +249,7 @@ fn grp_042_048_a_new_member_gets_the_same_group_whatever_comes_first() {
             let expected = faced("Pier", "anna", &["anna", "carl", "dora"]);
             assert_eq!(face(&world, dora, &group), expected);
             let stored = world.stored(dora, &group);
-            assert_eq!(stored.last().unwrap(), "from carl");
-            assert!(stored.len() <= 2);
+            assert_eq!(stored, ["from before", "from carl"]);
             assert!(world
                 .sql(dora, "SELECT 1 FROM unread WHERE control_by IS NULL", &[])
                 .is_empty());
@@ -374,6 +373,46 @@ fn grp_044_nobody_can_plant_old_messages() {
     }
     assert_eq!(world.stored(ben, &group).len(), 400);
     assert!(world.stored(carl, &group).is_empty());
+}
+
+/// What counts is whether they were in the group when they wrote it, also if they have
+/// left since, and whatever comes first.
+#[test]
+fn grp_044_del_065_old_messages_are_from_who_was_a_member_then() {
+    let group = own_id("anna");
+    let now = World::new().now();
+    let to = |content: Value, at: u64| control("anna", "dora", &group, content, now + at);
+    let item = |writer: &str, at: u64, text: &str| {
+        let payload = json!({"type": "text", "content": text, "timestamp": now + at});
+        json!({"rumorId": id(text), "senderPubkey": id(writer),
+            "createdAt": (now + at) / 1000, "payload": payload.to_string()})
+    };
+    let items = [
+        item("ben", 1_000, "as a member"),
+        item("ben", 3_000, "after that"),
+        item("ben", 5_000, "back again"),
+        item("kai", 1_000, "never a member"),
+    ];
+    let history = json!({"type": "group_history_backfill", "historyTargetPubkey": id("dora"),
+        "historyItems": items});
+    let whole = to(create("Harbour", &["anna", "ben", "dora"]), 0);
+    let [goes, returns] = [to(removed("ben"), 2_000), to(added("ben"), 4_000)];
+    let history = to(history, 9_000);
+    let gone = orders(&[whole.clone(), goes.clone(), history.clone()]);
+    let gone = gone.into_iter().map(|order| (order, &["as a member"][..]));
+    // Here she has heard of both when the messages come.
+    let back = orders(&[whole, goes, returns]).into_iter();
+    let back = back.map(|order| [order, vec![history.clone()]].concat());
+    let back = back.map(|order| (order, &["as a member", "back again"][..]));
+    for (order, expected) in gone.chain(back) {
+        let mut world = World::new();
+        let dora = hears(&mut world, "dora", &order);
+        for _ in 0..2 {
+            assert_eq!(world.stored(dora, &group), expected);
+            world.restart(dora);
+            world.settle();
+        }
+    }
 }
 
 #[test]
