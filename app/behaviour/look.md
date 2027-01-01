@@ -2,7 +2,7 @@
 
 Themes, colours and the parts of the look that people asked for. The look and
 feel stays; how it is made does not. Drawings for people without a picture are in
-`contacts.md`.
+`contacts.md`. Colours, sizes and parts are in `../DESIGN.md`.
 
 ## Themes
 
