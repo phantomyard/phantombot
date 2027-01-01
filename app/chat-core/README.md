@@ -119,10 +119,14 @@ up with the same group, and a change from someone who was not admin at that mome
 - An admin who leaves in an older app: the member with the lowest key becomes admin (GRP-047).
 - **Handing over** (GRP-046): the key in the group's id proves who the first admin was. Each hand-over has an event, signed by the
   admin of that time (kind 78, never sent by itself), and an invitation has all of them. So a new member can check the later admin.
-- Someone who changes a group may not know all its members yet. The app of the admin then tells the others: `Core::pass_on`.
-  So does whoever was admin when a member left, as of that moment; and for somebody they invited after it, as of the invitation, which still had the one who left. Not for a change
-  by another own device: what comes in may be old, and passed on with a new date it would undo what came after it. So two own devices
-  that change the members in the same moment can leave a member with an older list.
+- **Someone who changes a group may not know all its members yet** (GRP-046). The app of who was admin at that time tells the others.
+  - `Core::pass_on`: a change that came in now. It goes to all whom its writer did not name, and to those we invited after it and so without it, also after we handed the group over.
+    Any other change by another own device is that device's to tell.
+  - `Core::catch_up`: what came in says that we were admin earlier than we knew, or that somebody was a member earlier. Then the changes after it that were ours to tell go to
+    those who may have missed them, with their own date. `Leave.told` keeps whom the one who left has told.
+  - Only news that was not here yet does this, so nothing is told again after a restart or at a later change.
+  - **A date of its own for what is passed on.** The admin of now cannot sign for the time before, so `pass_on` sends the news with a later date, and `asOf` says when it was changed.
+    Every app compares by `asOf`. So it undoes nothing that was changed in between, also if that comes later. Today's app does not know `asOf` and goes by the later date.
 - **An old-style id** (GRP-084) has no key in it, so nobody can prove to be admin. Such a group can be read and deleted on the own
   devices, and every change to it is ignored. If its record is deleted while a live group of the same admin names it in
   `supersededGroupIds`, it was replaced and stays.
@@ -268,8 +272,6 @@ A message that has failed is not in memory any more; only "try again" brings it 
   the admin sends, so a dishonest admin can change it or make one up, also in the name of the new member.
 - Somebody who was admin, does not know of the hand-over, and deletes a message of somebody else for everyone: who hears of the delete first has lost the
   message, and who hears of the hand-over first keeps it. It is the same with somebody who had left and was made admin by one who did not know it. The same goes for a group that they delete, and for us if they remove us. The content is gone then.
-- Somebody leaves without knowing the newest member, and the new admin hears of that before they hear that they are the admin: the newest member keeps the one
-  who left in the list, until one of these two is invited again or removed.
 - Somebody who was admin and sends on a false older message with the id of a real one that the new admin sends on too: the real one may be missing.
 - The admin sends on an older message as it was changed, without saying so: if the writer's own first copy still comes and the edit does not, the first text is there.
 - Someone who is removed and edits an older message of their own before they hear of it: who hears of the edit first keeps the new text, and

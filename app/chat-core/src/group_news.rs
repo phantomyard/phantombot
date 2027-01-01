@@ -6,7 +6,7 @@ use phantomyard_chat_protocol::envelope::{parse_envelope, Envelope};
 use phantomyard_chat_protocol::group_control::rumor_instant;
 use serde_json::Value as Json;
 
-use crate::groups::{After, How, AHEAD_MS};
+use crate::groups::{content, After, How, AHEAD_MS};
 use crate::messages::{tag, views_in};
 use crate::receiving::handled;
 use crate::records::{Entry, Group};
@@ -34,7 +34,14 @@ impl Core {
             return self.ignore(envelope, out);
         }
         let change = serde_json::from_value(said.clone()).ok();
-        if let Some(what) = change.filter(|_| is_control) {
+        if let Some(mut what) = change.filter(|_| is_control) {
+            if let What::Leave { told } = &mut what {
+                let named = rumor
+                    .tags
+                    .iter()
+                    .filter(|tag| tag.len() > 1 && tag[0] == "p");
+                *told = named.map(|tag| tag[1].clone()).collect();
+            }
             // Nobody can prove that they may change one with an old-style id.
             if is_old(&group) {
                 return self.ignore(envelope, out);
@@ -146,14 +153,13 @@ impl Core {
         room.facts.add(fact.clone());
         room.settle(&me, fact.at);
         let mut packets = Vec::new();
-        // What another own device changed is its own to tell: here it may be old, and would
-        // get a new date.
         // Who leaves may not know who became admin: then whoever was it has to tell them.
         let was_admin = before.facts.until(fact.at).admin == me;
-        let may_tell = by_other && (was_admin || room.admin() == me);
-        let may_miss = may_tell && room.face() != before.face();
-        if may_miss && room.is_live() && before.is_live() {
-            packets = self.pass_on(&mut room, rumor, fact, out);
+        if room.is_live() && before.is_live() {
+            packets = self.catch_up(&before, &room, fact.at);
+            if room.face() != before.face() {
+                packets.extend(self.pass_on(&mut room, rumor, fact, was_admin, out));
+            }
         }
         let (batch, went) = self.room_batch(&room, Some(&envelope), &packets);
         self.changing.insert(group);
@@ -167,6 +173,45 @@ impl Core {
         self.keep(write, out);
     }
 
+    /// What came in, dated `since`, may say that we were admin already, or that somebody was
+    /// a member already, when something changed after it. Then nobody may have told them of
+    /// that change, and it is for the admin of that time to do. It keeps its date, so it
+    /// undoes nothing that came later. The same news a second time does not get here.
+    fn catch_up(&self, before: &Room, room: &Room, since: u64) -> Vec<Packet> {
+        let me = self.me();
+        let mut packets = Vec::new();
+        for fact in room.facts.list.iter().filter(|fact| fact.at > since) {
+            let (then, seemed) = (room.facts.until(fact.at), before.facts.until(fact.at));
+            let (what, told, was_ours) = match &fact.what {
+                What::Leave { told } if then.admin == me => {
+                    let target_pubkey = fact.by.clone();
+                    let what = What::Remove {
+                        target_pubkey,
+                        as_of: None,
+                    };
+                    (what, &told[..], seemed.admin == me)
+                }
+                What::Add { .. } | What::Remove { .. } | What::Name { .. } | What::Admin { .. }
+                    if fact.by == me =>
+                {
+                    (fact.what.clone(), &[][..], true)
+                }
+                _ => continue,
+            };
+            let mut missed = self.others(room);
+            missed.retain(|who| {
+                let who = who.to_hex();
+                then.has(&who) && !(was_ours && seemed.has(&who)) && !told.contains(&who)
+            });
+            if !missed.is_empty() {
+                let content = content(&what, &me, room);
+                let rumor = self.group_control(&room.entry.id, &missed, content, fact.at);
+                packets.extend(self.packets(rumor, &missed, ""));
+            }
+        }
+        packets
+    }
+
     /// Whoever made this change did not know all members yet. As the admin, tells the
     /// others.
     fn pass_on(
@@ -174,8 +219,10 @@ impl Core {
         room: &mut Room,
         rumor: &Rumor,
         fact: Fact,
+        was_admin: bool,
         out: &mut Outside,
     ) -> Vec<Packet> {
+        let me = self.me();
         let told = |who: &PublicKey| {
             let who = who.to_hex();
             let named = |tag: &Vec<String>| tag.len() > 1 && tag[0] == "p" && tag[1] == who;
@@ -184,36 +231,47 @@ impl Core {
                 rumor.tags.iter().any(named) && room.state.came_after(&who, fact.at).is_none();
             who == rumor.pubkey || heard
         };
+        let came = |who: &PublicKey| room.state.came_after(&who.to_hex(), fact.at);
+        let invited_by_us = |at: &u64| room.facts.until(*at).admin == me;
+        // What another own device changed is its own to tell. But whom we invited without
+        // knowing it has to hear it from us.
+        let to_all = rumor.pubkey != me && (was_admin || room.admin() == me);
         let mut missed = self.others(room);
-        missed.retain(|who| !told(who));
-        let what = match fact.what {
-            What::Leave => What::Remove {
+        missed
+            .retain(|who| !told(who) && (to_all || came(who).as_ref().is_some_and(invited_by_us)));
+        let mut what = match fact.what {
+            What::Leave { .. } => What::Remove {
                 target_pubkey: rumor.pubkey.clone(),
+                as_of: None,
             },
             what => what,
         };
-        if let What::Add { target_pubkey } = &what {
+        if let What::Add { target_pubkey, .. } = &what {
             // Was invited.
             missed.retain(|who| who.to_hex() != *target_pubkey);
         }
         let is_so = match &what {
-            What::Add { target_pubkey } => room.state.has(target_pubkey),
-            What::Remove { target_pubkey } => !room.state.has(target_pubkey),
+            What::Add { target_pubkey, .. } => room.state.has(target_pubkey),
+            What::Remove { target_pubkey, .. } => !room.state.has(target_pubkey),
             What::Name { group_name, .. } => room.state.name == *group_name,
             _ => false,
         };
         if missed.is_empty() || !is_so {
             return Vec::new();
         }
-        let came = |who: &PublicKey| room.state.came_after(&who.to_hex(), fact.at);
         let invited = missed.iter().filter_map(came).max();
-        let at = match invited.filter(|at| room.facts.until(*at).admin == self.me()) {
+        let at = match invited.filter(invited_by_us) {
             // Puts our own invitation right as of then: they may know a later admin.
             Some(at) => at,
-            None if room.admin() == self.me() => self.next_time(out),
+            None if room.admin() == me => self.next_time(out),
             // Who is not admin any more can only tell it as of then.
             None => fact.at,
         };
+        if let What::Add { as_of, .. } | What::Remove { as_of, .. } | What::Name { as_of, .. } =
+            &mut what
+        {
+            as_of.get_or_insert(fact.at);
+        }
         self.tell(room, what, &missed, at)
     }
 

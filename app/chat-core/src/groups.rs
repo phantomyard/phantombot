@@ -48,7 +48,7 @@ pub(crate) fn usable_name(text: &str) -> String {
 }
 
 /// What goes out for a change, with what today's app wants to know besides.
-fn content(what: &What, by: &str, room: &Room) -> Json {
+pub(crate) fn content(what: &What, by: &str, room: &Room) -> Json {
     let mut content = json!(what);
     match what {
         What::Start { .. } => content["adminPubkey"] = by.into(),
@@ -196,6 +196,7 @@ impl Core {
             What::Name {
                 group_name: name,
                 auto,
+                as_of: None,
             },
             &to,
             now,
@@ -269,7 +270,15 @@ impl Core {
             let at = self.next_time(out).max(after);
             self.last_written = at;
             let to = self.others(&room);
-            packets.extend(self.tell(&mut room, What::Add { target_pubkey: who }, &to, at));
+            packets.extend(self.tell(
+                &mut room,
+                What::Add {
+                    target_pubkey: who,
+                    as_of: None,
+                },
+                &to,
+                at,
+            ));
             let content = content(&room.whole(), &self.me(), &room);
             let invitation = self.group_control(&group, &[new], content, at);
             packets.push(Packet::new(invitation, new, ""));
@@ -293,6 +302,7 @@ impl Core {
         let (now, to) = (self.next_time(out), self.others(&room));
         let what = What::Remove {
             target_pubkey: who.into(),
+            as_of: None,
         };
         let packets = self.tell(&mut room, what, &to, now);
         self.save_room(room, packets, how, out);
@@ -335,7 +345,11 @@ impl Core {
                 "the admin cannot leave: make someone else admin, or delete the group"
             });
         }
-        let what = if for_everyone { What::End } else { What::Leave };
+        let what = if for_everyone {
+            What::End
+        } else {
+            What::Leave { told: Vec::new() }
+        };
         let (now, to) = (self.next_time(out), self.others(&room));
         let packets = self.tell(&mut room, what, &to, now);
         self.save_room(room, packets, How::Asked, out);

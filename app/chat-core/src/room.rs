@@ -60,20 +60,32 @@ pub(crate) enum What {
     Add {
         #[serde(deserialize_with = "a_key")]
         target_pubkey: String,
+        /// When it was changed, if the admin only passes it on here. What was changed after
+        /// that still counts.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        as_of: Option<u64>,
     },
     #[serde(rename = "group_remove_member")]
     Remove {
         #[serde(deserialize_with = "a_key")]
         target_pubkey: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        as_of: Option<u64>,
     },
     #[serde(rename = "group_leave")]
-    Leave,
+    Leave {
+        /// Whom they told. Not sent: it is in the tags of the message.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        told: Vec<String>,
+    },
     #[serde(rename = "group_info_update")]
     Name {
         #[serde(deserialize_with = "a_name")]
         group_name: String,
         #[serde(default)]
         auto: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        as_of: Option<u64>,
     },
     #[serde(rename = "group_admin_transfer")]
     Admin {
@@ -127,6 +139,8 @@ pub(crate) struct State {
     admins: Vec<(u64, String)>,
     /// When each came and went.
     members: BTreeMap<String, Vec<(u64, bool)>>,
+    /// As of when each was last added or went, other than in a list of all members.
+    moved: BTreeMap<String, (u64, bool)>,
     pub(crate) proofs: Vec<Json>,
     /// When the admin deleted it.
     over: Option<u64>,
@@ -159,15 +173,24 @@ pub(crate) fn is_group(id: &str) -> bool {
 }
 
 impl State {
-    fn come(&mut self, who: &str, at: u64) {
-        let times = self.members.entry(who.into()).or_default();
+    /// Whether they came.
+    fn come(&mut self, who: &str, at: u64, as_of: u64) -> bool {
         // In the same second, going wins (DEL-065).
-        if !matches!(times.last(), Some((gone, false)) if gone / 1000 >= at / 1000) {
+        let gone =
+            matches!(self.moved.get(who), Some((gone, false)) if gone / 1000 >= as_of / 1000);
+        if !gone {
+            let times = self.members.entry(who.into()).or_default();
             times.push((at, true));
         }
+        !gone
     }
 
-    fn go(&mut self, who: &str, at: u64) {
+    fn go(&mut self, who: &str, at: u64, as_of: u64) {
+        // Was added again since.
+        if matches!(self.moved.get(who), Some((came, true)) if came / 1000 > as_of / 1000) {
+            return;
+        }
+        self.moved.insert(who.into(), (as_of, false));
         self.members
             .entry(who.into())
             .or_default()
@@ -272,6 +295,7 @@ impl State {
 
     fn add(&mut self, fact: &Fact) {
         let is_admin = self.admin == fact.by;
+        let since = |as_of: &Option<u64>| as_of.map_or(fact.at, |as_of| as_of.min(fact.at));
         match &fact.what {
             What::Start {
                 group_name,
@@ -289,23 +313,36 @@ impl State {
                 } else if !is_admin {
                     return;
                 }
-                member_pubkeys
-                    .iter()
-                    .for_each(|who| self.come(who, fact.at));
+                for who in member_pubkeys {
+                    self.come(who, fact.at, fact.at);
+                }
                 let auto = *auto || is_session(group_kind) && group_name == UNNAMED;
                 let named_at = Some(*group_name_at).filter(|at| *at > 0);
                 self.call(group_name, auto, named_at.unwrap_or(fact.at));
             }
-            What::Leave => self.go(&fact.by, fact.at),
+            What::Leave { .. } => self.go(&fact.by, fact.at, fact.at),
             // Without an admin it is from the second in which we were invited.
-            What::Remove { target_pubkey }
-                if is_admin || *target_pubkey == fact.by || self.admin.is_empty() =>
-            {
-                self.go(target_pubkey, fact.at);
+            What::Remove {
+                target_pubkey,
+                as_of,
+            } if is_admin || *target_pubkey == fact.by || self.admin.is_empty() => {
+                self.go(target_pubkey, fact.at, since(as_of));
             }
             _ if !is_admin => {}
-            What::Add { target_pubkey } => self.come(target_pubkey, fact.at),
-            What::Name { group_name, auto } => self.call(group_name, *auto, fact.at),
+            What::Add {
+                target_pubkey,
+                as_of,
+            } => {
+                if self.come(target_pubkey, fact.at, since(as_of)) {
+                    let moved = (since(as_of), true);
+                    self.moved.insert(target_pubkey.clone(), moved);
+                }
+            }
+            What::Name {
+                group_name,
+                auto,
+                as_of,
+            } => self.call(group_name, *auto, since(as_of)),
             What::Admin {
                 admin_pubkey,
                 proof,
@@ -335,16 +372,19 @@ impl Facts {
             .find(|fact| matches!(fact.what, What::Start { .. }));
         let state = self.until(fact.at.max(first.map_or(0, |fact| fact.at)));
         match &fact.what {
-            What::Leave => state.has(&fact.by),
-            What::Remove { target_pubkey } if *target_pubkey == fact.by => state.has(&fact.by),
+            What::Leave { .. } => state.has(&fact.by),
+            What::Remove { target_pubkey, .. } if *target_pubkey == fact.by => state.has(&fact.by),
             _ => state.admin == fact.by,
         }
     }
 
     pub(crate) fn add(&mut self, fact: Fact) {
         self.list.push(fact);
-        self.list
-            .sort_by_cached_key(|fact| (fact.at, json(&fact.what)));
+        // A list of all members first: the rest of that moment changes it.
+        self.list.sort_by_cached_key(|fact| {
+            let is_start = matches!(fact.what, What::Start { .. });
+            (fact.at, !is_start, json(&fact.what))
+        });
     }
 }
 

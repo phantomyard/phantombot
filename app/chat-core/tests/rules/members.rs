@@ -1177,22 +1177,33 @@ fn grp_045_048_a_device_that_was_offline_undoes_nothing() {
         to("anna", named("Lighthouse"), 7_000),
     ];
     let as_new_admin = [
-        to("ben", create("Harbour", &["anna", "ben"]), 0),
+        to("ben", create("Harbour", &["anna", "ben", "carl"]), 0),
         to("ben", added("dora"), 2_000),
+        to("ben", named("Pier"), 2_500),
         to("ben", removed("dora"), 4_000),
+        to("ben", named("Lighthouse"), 4_500),
         to("ben", handed("anna", "ben", &group, now + 6_000), 6_000),
     ];
     let own_end = faced("Lighthouse", "anna", &["anna", "ben", "carl"]);
-    let admin_end = faced("Harbour", "ben", &["anna", "ben"]);
+    let admin_end = faced("Lighthouse", "ben", &["anna", "ben", "carl"]);
     for (who, events, end) in [
         ("anna", &own[..], own_end),
         ("ben", &as_new_admin[..], admin_end),
     ] {
         for order in orders(events) {
             let mut world = World::new();
+            // Carl has it from Anna that Ben is the admin, and the rest from Ben.
+            let whole = to("carl", create("Harbour", &["anna", "ben", "carl"]), 0);
+            let hands_over = handed("anna", "ben", &group, now + 6_000);
+            let carl = hears(&mut world, "carl", &[whole, to("carl", hands_over, 6_000)]);
             let device = hears(&mut world, who, &order);
             world.wait(60_000);
             assert_eq!(face(&world, device, &group), end);
+            if who == "ben" {
+                let (name, _, members) = face(&world, carl, &group).unwrap();
+                assert_eq!(members, end.as_ref().unwrap().2);
+                assert_ne!(name, "Pier");
+            }
         }
     }
 }
@@ -1460,6 +1471,206 @@ fn grp_040_046_the_new_admin_puts_an_older_invitation_right() {
     }
 }
 
+/// The envelopes for this reader that the relays have.
+fn sent_to(world: &World, reader: &str) -> usize {
+    let all = world.relays.iter().flat_map(|relay| &relay.events);
+    let mine = |event: &&Event| {
+        event
+            .tags
+            .iter()
+            .any(|tag| tag.as_slice() == ["p", &id(reader)])
+    };
+    all.filter(mine).count()
+}
+
+/// A change as its writer sends it, which says who else gets it.
+fn names(by: &str, to: &str, group: &str, mut content: Value, others: &[&str], at: u64) -> Event {
+    content["groupId"] = group.into();
+    let others = ids(others);
+    let mut tags = vec![vec!["control", "true"], vec!["group", group]];
+    tags.extend(others.iter().map(|who| vec!["p", &**who]));
+    let tags: Vec<&[&str]> = tags.iter().map(|tag| &**tag).collect();
+    by_hand(by, to, &content.to_string(), &tags, at)
+}
+
+/// Dora hears from Carl that he invited her, and that Anna is the admin now.
+fn dora_is_invited(world: &mut World, group: &str, now: u64) -> usize {
+    let whole = create("Harbour", &["anna", "ben", "carl", "dora"]);
+    let hands_over = handed("carl", "anna", group, now + 6_000);
+    let news = [(whole, 1_000), (hands_over, 6_000)];
+    hears(
+        world,
+        "dora",
+        &news.map(|(content, at)| control("carl", "dora", group, content, now + at)),
+    )
+}
+
+/// Ben leaves and does not know Dora. Anna may hear that before she hears that she is the
+/// admin, or that Dora is there. It was seed 524 of the storm.
+#[test]
+fn grp_046_050_nobody_writes_to_who_left_around_a_hand_over() {
+    let group = own_id("carl");
+    let now = World::new().now();
+    let to = |by: &str, others: &[&str], content: Value, at: u64| {
+        names(by, "anna", &group, content, others, now + at)
+    };
+    let hands_over = handed("carl", "anna", &group, now + 6_000);
+    let events = [
+        to(
+            "carl",
+            &["ben"],
+            create("Harbour", &["anna", "ben", "carl"]),
+            0,
+        ),
+        to("carl", &["ben", "dora"], added("dora"), 1_000),
+        to("carl", &["ben", "dora"], hands_over, 6_000),
+        to("ben", &["carl"], json!({"type": "group_leave"}), 8_000),
+    ];
+    for order in orders(&events) {
+        let mut world = World::new();
+        let dora = dora_is_invited(&mut world, &group, now);
+        let before = ["dora", "ben", "carl"].map(|who| sent_to(&world, who));
+        let anna = hears_between_restarts(&mut world, "anna", &order);
+        for device in [anna, dora] {
+            let expected = faced("Harbour", "anna", &["anna", "carl", "dora"]);
+            assert_eq!(face(&world, device, &group), expected);
+        }
+        // Only Dora may have missed it, and is told once.
+        let after = ["dora", "ben", "carl"].map(|who| sent_to(&world, who));
+        assert_eq!(after, [before[0] + 1, before[1], before[2]]);
+        for _ in 0..2 {
+            world.sql(anna, "DELETE FROM handled", &[]);
+            world.restart(anna);
+            world.replay(0);
+            world.settle();
+        }
+        assert_eq!(sent_to(&world, "dora"), after[0]);
+        // And a later change is all that she gets for it.
+        world.command(anna, rename(&group, "Pier"));
+        world.settle();
+        assert_eq!(sent_to(&world, "dora"), after[0] + 1);
+        world.write(dora, &group, "Hello");
+        world.settle();
+        assert_eq!(sent_to(&world, "ben"), before[1]);
+    }
+}
+
+/// The same, but Ben has been added again since: by Anna on another device, or by Carl
+/// while he was still the admin.
+#[test]
+fn grp_045_046_who_was_added_again_since_stays() {
+    let group = own_id("carl");
+    let now = World::new().now();
+    for (by, left, again) in [("anna", 8_000, 10_000), ("carl", 2_000, 4_000)] {
+        let to =
+            |who: &str, by: &str, content: Value, at| control(by, who, &group, content, now + at);
+        let events = [
+            to(
+                "anna",
+                "carl",
+                create("Harbour", &["anna", "ben", "carl"]),
+                0,
+            ),
+            to("anna", "carl", added("dora"), 1_000),
+            to(
+                "anna",
+                "carl",
+                handed("carl", "anna", &group, now + 6_000),
+                6_000,
+            ),
+            to("anna", "ben", json!({"type": "group_leave"}), left),
+            to("anna", by, added("ben"), again),
+        ];
+        for order in orders(&events) {
+            let mut world = World::new();
+            let dora = dora_is_invited(&mut world, &group, now);
+            world.wait(20_000);
+            world.deliver(to("dora", by, added("ben"), again));
+            world.settle();
+            let before = sent_to(&world, "dora");
+            let anna = hears_between_restarts(&mut world, "anna", &order);
+            for device in [anna, dora] {
+                let expected = faced("Harbour", "anna", &["anna", "ben", "carl", "dora"]);
+                assert_eq!(face(&world, device, &group), expected);
+            }
+            assert!(sent_to(&world, "dora") <= before + 3);
+        }
+    }
+}
+
+/// Anna changes the group before she hears that Carl had invited Dora, and may have handed
+/// it over as well.
+#[test]
+fn grp_040_046_048_who_was_not_known_hears_all_that_was_changed() {
+    for hands_over in [false, true] {
+        let mut world = World::new();
+        let (group, now) = (own_id("carl"), world.now());
+        let to = |content: Value, at: u64| control("carl", "anna", &group, content, now + at);
+        let dora = dora_is_invited(&mut world, &group, now);
+        let whole = to(create("Harbour", &["anna", "ben", "carl"]), 0);
+        let admin_now = to(handed("carl", "anna", &group, now + 6_000), 6_000);
+        let anna = hears(&mut world, "anna", &[whole, admin_now]);
+        let emil = world.device("emil");
+        world.wait(10_000);
+        for command in [
+            rename(&group, "Pier"),
+            add(&group, &["emil"]),
+            remove(&group, "ben"),
+        ] {
+            world.command(anna, command);
+            world.settle();
+        }
+        if hands_over {
+            world.command(anna, admin(&group, "emil"));
+            world.settle();
+        }
+        let before = sent_to(&world, "dora");
+        world.deliver(to(added("dora"), 1_000));
+        world.settle();
+        world.restart(anna);
+        world.settle();
+        let who = if hands_over { "emil" } else { "anna" };
+        for device in [anna, dora, emil] {
+            let expected = faced("Pier", who, &["anna", "carl", "dora", "emil"]);
+            assert_eq!(face(&world, device, &group), expected);
+        }
+        let told = sent_to(&world, "dora") - before;
+        assert_eq!(told, 3 + usize::from(hands_over));
+    }
+}
+
+/// Anna removes Ben on one device and adds Dora on the other, which do not know it of each
+/// other yet.
+#[test]
+fn grp_040_two_devices_of_the_admin_leave_nobody_with_an_older_list() {
+    for removes_here in [false, true] {
+        let mut world = World::new();
+        let [anna, dora] = ["anna", "dora"].map(|name| world.device(name));
+        world.settle();
+        let group = world.group(anna, "Harbour", &["ben", "carl"]);
+        world.wait(5_000);
+        let there = world.now();
+        world.wait(5_000);
+        let there = |to: &str, content: Value| control("anna", to, &group, content, there);
+        if removes_here {
+            let whole = create("Harbour", &["anna", "ben", "carl", "dora"]);
+            world.deliver(there("dora", whole));
+            world.command(anna, remove(&group, "ben"));
+            world.settle();
+            world.deliver(there("anna", added("dora")));
+        } else {
+            world.command(anna, add(&group, &["dora"]));
+            world.settle();
+            world.deliver(there("anna", removed("ben")));
+        }
+        world.settle();
+        for device in [anna, dora] {
+            let expected = faced("Harbour", "anna", &["anna", "carl", "dora"]);
+            assert_eq!(face(&world, device, &group), expected);
+        }
+    }
+}
+
 #[test]
 fn grp_047_this_app_does_not_let_the_admin_leave() {
     let mut world = World::new();
@@ -1530,6 +1741,32 @@ fn grp_049_a_wrong_date_cannot_freeze_a_group() {
     for device in [all[0], all[1]] {
         assert_eq!(face(&world, device, &group), expected);
     }
+}
+
+/// Nor can a change of now that says it was made next year.
+#[test]
+fn grp_049_what_is_passed_on_cannot_freeze_a_group() {
+    let mut world = World::new();
+    let all = members(&mut world);
+    world.settle();
+    let group = world.group(all[0], "Harbour", &["ben", "carl"]);
+    let year = world.now() + 365 * 24 * 3_600_000;
+    for (n, mut content) in [named("Ahead"), removed("carl")].into_iter().enumerate() {
+        content["asOf"] = year.into();
+        let at = world.now() + n as u64;
+        world.deliver(control("anna", "ben", &group, content, at));
+    }
+    world.wait(5_000);
+    let expected = faced("Ahead", "anna", &["anna", "ben"]);
+    assert_eq!(face(&world, all[1], &group), expected);
+    let news = [named("Pier"), added("carl")];
+    for (n, content) in news.into_iter().enumerate() {
+        let at = world.now() + n as u64;
+        world.deliver(control("anna", "ben", &group, content, at));
+    }
+    world.settle();
+    let expected = faced("Pier", "anna", &["anna", "ben", "carl"]);
+    assert_eq!(face(&world, all[1], &group), expected);
 }
 
 #[test]

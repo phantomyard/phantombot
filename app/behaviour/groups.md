@@ -237,9 +237,9 @@ The group goes away for that person, with a short message that they were removed
 - Sources: CODE
 
 ### GRP-046 The admin can hand over
-"Make Admin" asks first, then the other person is admin on every device. The new admin can do everything the old one could, and the old one cannot any more.
+"Make Admin" asks first, then the other person is admin on every device. The new admin can do everything the old one could, and the old one cannot any more. Whoever leaves, is added or gets removed around that moment, and every new name, reaches all members, also those whom its sender did not know. Each is told once, and nothing that was changed after it is undone.
 - Bug: the button's message was understood by everyone but never sent.
-- Test: hand over, then let the new admin rename, add, remove and delete, and let the old one try. Someone the new admin adds really gets the group.
+- Test: hand over, then let the new admin rename, add, remove and delete, and let the old one try. Someone the new admin adds really gets the group. Let Ben leave without knowing Dora, and let the new admin hear that before the hand-over: Dora does not have Ben in her list, and what she writes does not go to him. If Ben was added again since, he stays.
 - Old app: a new member accepts an invitation only from the person who made the group. After a hand-over the others see a new member who never got it.
 - Sources: P138, T:phantomchat/group-chat-api
 
