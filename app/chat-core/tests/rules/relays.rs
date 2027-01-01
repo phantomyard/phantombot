@@ -953,6 +953,227 @@ fn rel_041_the_moment_waits_for_what_is_not_saved_yet() {
     }
 }
 
+/// So many envelopes for Ben of this second, and always another text.
+fn crowd(number: usize, second: u64) -> Vec<Event> {
+    let text = |n| format!("{second}, {n}");
+    (0..number)
+        .map(|n| from_group(&text(n), second * 1_000))
+        .collect()
+}
+
+fn count(world: &mut World, device: usize) -> usize {
+    world.sql(device, "SELECT 1 FROM unread", &[]).len()
+}
+
+/// The moment up to which everything is in.
+fn moment(world: &mut World, device: usize) -> Option<u64> {
+    let row = world.sql(device, "SELECT complete FROM relay", &[]);
+    Some(row.first()?.integer(0).ok()? as u64)
+}
+
+/// Ten older ones, this many in one second, and ten newer ones.
+fn relay_with_a_crowd(number: usize) -> (World, u64) {
+    let mut world = World::new();
+    let second = world.now() / 1_000 - 10 * 3_600;
+    let others = |from: u64| (0..10).flat_map(move |n| crowd(1, from + n * 60));
+    let events = others(second - 3_600).chain(crowd(number, second));
+    world.relays[0].events = events.chain(others(second + 3_600)).collect();
+    (world, second)
+}
+
+#[test]
+fn rel_041_the_moment_does_not_pass_a_second_that_did_not_fit() {
+    for answer in [None, Some("no"), Some("nothing")] {
+        let (mut world, second) = relay_with_a_crowd(501);
+        world.relays[0].page = Some(500);
+        world.relays[0].no_more_than_500 = answer;
+        let ben = world.device("ben");
+        world.wait(HOUR);
+        assert_eq!(count(&mut world, ben), 520);
+        assert_eq!(moment(&mut world, ben), Some(second));
+        assert_ne!(world.networks(ben).last(), Some(&Network::Syncing));
+        assert_eq!(world.relays[0].attempts.len(), 1);
+    }
+}
+
+#[test]
+fn rel_041_a_stop_does_not_forget_the_second_that_did_not_fit() {
+    let (mut world, second) = relay_with_a_crowd(501);
+    world.relays[0].page = Some(500);
+    let ben = world.device("ben");
+    let until = "SELECT 1 FROM relay WHERE look_until < CAST(?1 AS INTEGER)";
+    while world.sql(ben, until, &[&second.to_string()]).is_empty() {
+        assert!(world.step());
+    }
+    assert!(count(&mut world, ben) < 520);
+    world.restart(ben);
+    world.wait(HOUR);
+    assert_eq!(count(&mut world, ben), 520);
+    assert_eq!(moment(&mut world, ben), Some(second));
+}
+
+/// A relay may hang up at the large question instead of refusing it.
+#[test]
+fn rel_041_a_connection_that_ends_at_the_large_question_holds_up_nothing() {
+    let (mut world, second) = relay_with_a_crowd(501);
+    world.relays[0].page = Some(500);
+    let ben = world.device("ben");
+    world.wait_for(&["> wss", r#""limit":2000"#]);
+    world.relay_goes_away(0);
+    let before = world.log.len();
+    world.relay_comes_back(0);
+    world.wait(MINUTE);
+    assert_eq!(count(&mut world, ben), 520);
+    assert_eq!(moment(&mut world, ben), Some(second));
+    let large = |line: &String| line.contains(r#""limit":2000"#);
+    assert!(!world.log[before..].iter().any(large));
+}
+
+#[test]
+fn rel_041_a_relay_that_gives_more_when_asked_gives_all_of_the_second() {
+    for number in [500, 501, 1_999] {
+        let (mut world, second) = relay_with_a_crowd(number);
+        let ben = world.device("ben");
+        world.wait(10 * MINUTE);
+        assert_eq!(count(&mut world, ben), number + 20);
+        assert!(moment(&mut world, ben) > Some(second + 10 * 3_600));
+    }
+}
+
+/// Nothing tells such a second from one with more in it.
+#[test]
+fn rel_041_exactly_a_full_page_in_one_second_stays_in_doubt() {
+    let (mut world, second) = relay_with_a_crowd(500);
+    world.relays[0].page = Some(500);
+    let ben = world.device("ben");
+    world.wait(10 * MINUTE);
+    assert_eq!(count(&mut world, ben), 520);
+    assert_eq!(moment(&mut world, ben), Some(second));
+    // It costs nothing at the questions every 15 seconds.
+    let fetched = world.relays[0].fetched;
+    world.wait(HOUR);
+    assert_eq!(world.relays[0].fetched, fetched);
+    // At a start it is tried again, and the relay has become more generous.
+    world.relays[0].page = None;
+    world.restart(ben);
+    world.wait(10 * MINUTE);
+    assert!(moment(&mut world, ben) > Some(second + 10 * 3_600));
+}
+
+/// Also when it is so old that no look for blurred dates comes there.
+#[test]
+fn rel_041_an_old_second_that_did_not_fit_is_tried_again() {
+    let (mut world, second) = relay_with_a_crowd(501);
+    world.relays[0].page = Some(500);
+    let ben = world.device("ben");
+    world.wait(100 * HOUR);
+    assert_eq!(count(&mut world, ben), 520);
+    world.relays[0].page = None;
+    world.relay_goes_away(0);
+    world.relay_comes_back(0);
+    world.wait(HOUR);
+    assert_eq!(count(&mut world, ben), 521);
+    assert!(moment(&mut world, ben) > Some(second + 90 * 3_600));
+}
+
+/// For three hours a stranger sends 60 with one date every five minutes, and the
+/// connection ends every ten. The relay gives 50 at once.
+#[test]
+fn rel_041_a_flood_in_single_seconds_costs_a_fixed_number_of_times_its_size() {
+    let mut world = World::new();
+    world.relays[0].page = Some(50);
+    let ben = world.device("ben");
+    world.wait(MINUTE);
+    let (fetched, start) = (world.relays[0].fetched, world.log.len());
+    for n in 0..36 {
+        for event in crowd(60, world.now() / 1_000) {
+            world.publish(0, event);
+        }
+        world.wait(5 * MINUTE);
+        if n % 2 == 1 {
+            world.relay_goes_away(0);
+            world.relay_comes_back(0);
+            world.wait(1_000);
+        }
+        assert_ne!(world.networks(ben).last(), Some(&Network::Syncing));
+    }
+    assert_eq!(count(&mut world, ben), 36 * 60);
+    let fetched = world.relays[0].fetched - fetched;
+    let asks = |line: &&String| line.contains(r#"> wss://relay0.test ["REQ","#);
+    let asked = world.log[start..].iter().filter(asks).count();
+    // Three pages when it is new, and when it is tried again.
+    assert!(fetched < 36 * 150 + 4 * 150 + 100, "{fetched}");
+    assert!(asked < 1_500, "{asked}");
+    let fetched = world.relays[0].fetched;
+    world.wait(HOUR);
+    assert!(world.relays[0].fetched - fetched <= 150);
+}
+
+/// What is remembered of them has a limit, and the moment stays where it was.
+#[test]
+fn rel_041_more_full_seconds_than_are_remembered_do_not_move_the_moment() {
+    let mut world = World::new();
+    world.relays[0].page = Some(20);
+    let first = world.now() / 1_000 - 10 * 3_600;
+    let crowds = (0..110).flat_map(|n| crowd(21, first + n * 60));
+    world.relays[0].events = crowds.collect();
+    let ben = world.device("ben");
+    world.wait(MINUTE);
+    assert_eq!(count(&mut world, ben), 110 * 20);
+    let remembered = "SELECT 1 FROM relay, json_each(relay.full)";
+    assert_eq!(world.sql(ben, remembered, &[]).len(), 100);
+    assert_eq!(moment(&mut world, ben), Some(first));
+    // Also when the rest has come in the meantime.
+    world.relays[0].page = None;
+    world.restart(ben);
+    for _ in 0..3 {
+        world.wait(HOUR);
+        world.restart(ben);
+    }
+    assert_eq!(moment(&mut world, ben), Some(first));
+    assert_ne!(world.networks(ben).last(), Some(&Network::Syncing));
+}
+
+/// A new envelope with an old date says nothing about how far back the page came.
+#[test]
+fn rel_041_a_blurred_date_while_the_store_is_busy_skips_nothing() {
+    let mut world = World::new();
+    world.relays[0].page = Some(40);
+    old_events(&mut world, 200);
+    let ben = world.device("ben");
+    while world.relays[0].fetched < 41 {
+        assert!(world.step());
+    }
+    world.store_is_stuck(ben, true);
+    world.settle();
+    let older = world.now() - 31 * 24 * HOUR;
+    world.publish(0, from_group("older", older));
+    world.settle();
+    world.store_is_stuck(ben, false);
+    world.settle();
+    assert_eq!(count(&mut world, ben), 201);
+}
+
+/// A question is repeated while the store is busy. The second answer may come when
+/// the next question is out, and must not count for that one.
+#[test]
+fn rel_041_an_answer_counts_only_for_its_own_question() {
+    let mut world = World::new();
+    world.relays[0].page = Some(40);
+    old_events(&mut world, 200);
+    let ben = world.device("ben");
+    while world.relays[0].fetched < 41 {
+        assert!(world.step());
+    }
+    world.relays[0].delay_ms = 2_000;
+    world.store_is_stuck(ben, true);
+    world.wait(16_000);
+    world.store_is_stuck(ben, false);
+    world.wait(MINUTE);
+    assert_eq!(count(&mut world, ben), 200);
+    assert!(moment(&mut world, ben) > Some(world.now() / 1_000 - 600));
+}
+
 /// An envelope with a date in the past, as other apps make them.
 /// It came by the live feed, and its date is too old for any look but one from before
 /// it was here.

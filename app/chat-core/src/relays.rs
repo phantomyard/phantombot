@@ -41,6 +41,7 @@ const HOUR: u64 = 3_600_000;
 /// The names of our subscriptions. Only the first stays open.
 const INBOX: &str = "inbox";
 pub(crate) const LOOK: &str = "look";
+pub(crate) const OLDER: [&str; 2] = ["older 1", "older 2"];
 const CHECK: &str = "check";
 
 /// The wait after so many earlier attempts.
@@ -203,11 +204,18 @@ pub(crate) struct Relay {
     /// How long the last answer on this connection took.
     pub(crate) answer_ms: Option<u64>,
 
-    /// Everything that reached the relay before this moment is in. Seconds.
-    pub(crate) complete: Option<u64>,
+    /// Everything that reached the relay before this moment is in, except for what is
+    /// in `full` and what was given up. Seconds.
+    pub(crate) reached: Option<u64>,
     /// What the store has of that.
     pub(crate) saved: u64,
+    /// The seconds with more envelopes than the relay gives at once. And the first of
+    /// those that there was no room for any more.
+    pub(crate) full: BTreeSet<u64>,
+    pub(crate) given_up: Option<u64>,
     pub(crate) look: Option<Look>,
+    /// The name of the last question for a look.
+    pub(crate) question: &'static str,
     /// Has a look ended on this connection?
     pub(crate) looked: bool,
     /// When the last look for blurred dates began, and whether the live feed was
@@ -255,9 +263,12 @@ impl Relay {
             answered: false,
             misses: 0,
             answer_ms: None,
-            complete: None,
+            reached: None,
+            full: BTreeSet::new(),
+            given_up: None,
             saved: 0,
             look: None,
+            question: LOOK,
             looked: false,
             wide_at: None,
             gap: false,
@@ -275,7 +286,7 @@ impl Relay {
     }
 
     pub(crate) fn request(&mut self, url: &str, id: &str, filter: Filter, out: &mut Outside) {
-        // It cannot fail: the names are ours, and there are three.
+        // It cannot fail: the names are ours, and there are five.
         if let Ok(request) = self.conversation.request(id, vec![filter]) {
             out.sockets.send(url, request.frame().to_string());
             let _ = self.conversation.subscribed(request);
@@ -293,9 +304,10 @@ impl Relay {
         self.checking.clear();
         self.check_at = None;
         self.unanswered.clear();
-        for id in [LOOK, CHECK] {
+        for id in [self.question, CHECK] {
             self.conversation.unsubscribe(id);
         }
+        self.question = LOOK;
     }
 }
 
@@ -609,7 +621,7 @@ impl Relays {
                     silent.push(url.clone());
                     continue;
                 }
-                relay.ask(url, &self.inbox, now, out);
+                relay.ask_again(url, &self.inbox, now, out);
             }
             if relay.feed_at.is_some_and(|at| at <= now) {
                 relay.feed_at = None;
@@ -774,7 +786,7 @@ impl Relays {
             _ => return news,
         };
         match (&*subscription, &event) {
-            (LOOK, _) => {
+            (name, _) if name == relay.question => {
                 relay.misses = 0;
                 let first = !std::mem::replace(&mut relay.answered, true);
                 if first && !refused {

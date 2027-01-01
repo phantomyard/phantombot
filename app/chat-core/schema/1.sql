@@ -148,7 +148,11 @@ END;
 -- was not finished has come.
 CREATE TABLE relay (
   url TEXT PRIMARY KEY,
-  complete INTEGER, -- all that reached the relay before this moment
+  reached INTEGER, -- looks have come to here, past the seconds in `full`
+  full TEXT NOT NULL, -- a list: more envelopes than the relay gives at once
+  given_up INTEGER, -- the first that there was no room for in that list
+  complete INTEGER -- all that reached the relay before this moment
+    AS (min(reached, coalesce(json_extract(full, '$[0]'), reached), coalesce(given_up, reached))),
   look_started INTEGER,
   look_until INTEGER
 ) STRICT;

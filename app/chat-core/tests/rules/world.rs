@@ -70,6 +70,8 @@ pub struct Relay {
     pub ends_feed: bool,
     /// The most stored events it gives for one question.
     pub page: Option<usize>,
+    /// What it does when it is asked for more than 500: it says no, or nothing.
+    pub no_more_than_500: Option<&'static str>,
     /// When a device tried to connect, and which.
     pub attempts: Vec<(u64, usize)>,
     /// How many stored events it gave.
@@ -115,6 +117,13 @@ impl Relay {
             }
             "REQ" if self.ends_feed && message[1] == "inbox" => {
                 out.push((from, json!(["CLOSED", message[1], "error: too busy"])));
+            }
+            "REQ"
+                if self.no_more_than_500.is_some() && message[2]["limit"].as_u64() > Some(500) =>
+            {
+                if self.no_more_than_500 == Some("no") {
+                    out.push((from, json!(["CLOSED", message[1], "error: limit"])));
+                }
             }
             "REQ" => {
                 let id = message[1].as_str().unwrap().to_owned();
