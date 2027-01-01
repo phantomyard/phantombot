@@ -135,6 +135,8 @@ fn a_name<'a, D: Deserializer<'a>>(from: D) -> Result<String, D::Error> {
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub(crate) struct Facts {
+    /// Whose device this is.
+    me: String,
     /// When it was deleted, or we left or were removed. Milliseconds. Only what is
     /// later counts, and nothing before that is kept.
     pub(crate) gone: u64,
@@ -217,6 +219,15 @@ impl State {
             self.added.insert((who.into(), as_of));
         }
         !gone
+    }
+
+    /// They were added then.
+    fn join(&mut self, who: &str, at: u64) {
+        if self.come(who, at, true) {
+            // An older addition does not take back a later one.
+            let before = self.moved.get(who).map_or(0, |(time, _)| *time);
+            self.moved.insert(who.into(), (at.max(before), true));
+        }
     }
 
     /// What was noted for later than this does not count any more: see [`Self::go`].
@@ -401,7 +412,7 @@ impl State {
                 .is_some_and(|next| next["pubkey"] == *self.admin)
     }
 
-    fn add(&mut self, fact: &Fact) {
+    fn add(&mut self, fact: &Fact, me: &str) {
         let is_admin = self.admin == fact.by;
         let since = |as_of: &Option<u64>| as_of.map_or(fact.at, |as_of| as_of.min(fact.at));
         match &fact.what {
@@ -433,7 +444,12 @@ impl State {
                 // The one that made the group has the date of its first name.
                 let is_first = *group_name_at == fact.at;
                 for who in member_pubkeys {
-                    self.come(who, fact.at, is_first);
+                    if who == me {
+                        // We were not only in a list: they invited us.
+                        self.join(me, fact.at);
+                    } else {
+                        self.come(who, fact.at, is_first);
+                    }
                 }
                 let auto = *auto || is_session(group_kind) && group_name == UNNAMED;
                 let named_at = Some(*group_name_at).filter(|at| *at > 0);
@@ -460,12 +476,7 @@ impl State {
                 target_pubkey,
                 as_of,
             } => {
-                if self.come(target_pubkey, since(as_of), true) {
-                    // An older addition does not take back a later one.
-                    let before = self.moved.get(target_pubkey).map_or(0, |(time, _)| *time);
-                    let moved = (since(as_of).max(before), true);
-                    self.moved.insert(target_pubkey.clone(), moved);
-                }
+                self.join(target_pubkey, since(as_of));
             }
             What::Name {
                 group_name,
@@ -494,7 +505,7 @@ impl Facts {
     fn first(&self, count: usize) -> State {
         let mut state = State::default();
         for n in (0..count).filter(|n| !self.is_denied(*n)) {
-            state.add(&self.list[n]);
+            state.add(&self.list[n], &self.me);
         }
         state
     }
@@ -745,6 +756,7 @@ impl Room {
     /// As another device of this account has it. `None` if `me` is not in it.
     pub(crate) fn learned(entry: Entry<Group>, me: &str) -> Option<Self> {
         let mut room = Self::new(&entry.id);
+        room.facts.me = me.into();
         let end = entry.updated_at.saturating_mul(1000);
         let Some(data) = entry.data.as_ref().filter(|_| !entry.deleted) else {
             room.entry.updated_at = entry.updated_at;
@@ -782,10 +794,18 @@ impl Room {
 
     /// Works out what the group is now, for `me`. `now` in milliseconds.
     pub(crate) fn settle(&mut self, me: &str, now: u64) {
+        if self.facts.me != me {
+            self.facts.me = me.into();
+        }
         self.state = self.facts.until(u64::MAX);
         while self.state.over.is_some() || !self.state.has(me) {
             let went = self.state.went().get(me).copied();
-            let gone = self.state.over.or(went).unwrap_or(now);
+            let news = self.state.over.or(went).unwrap_or(now);
+            // An invitation from after we were out may still come, also if it is older than
+            // the news.
+            let out = self.state.moved.get(me).filter(|(_, here)| !here);
+            let out = out.filter(|_| self.state.over.is_none());
+            let gone = out.map_or(news, |(at, _)| news.min(*at));
             let mut facts = self.facts.list.iter();
             let is_own = facts.any(|fact| fact.at == gone && fact.by == me);
             // No name, key or anything else of it stays, unless something later came
@@ -794,7 +814,7 @@ impl Room {
             let is_said = self.state.is_said;
             self.facts.list.retain(|fact| {
                 let ended = matches!(fact.what, What::End | What::Remove { .. });
-                fact.at / 1000 > gone / 1000 || is_said && ended && fact.at == gone
+                fact.at / 1000 > news / 1000 || is_said && ended && fact.at == news
             });
             if self.state.is_said {
                 self.facts.said_gone = gone;

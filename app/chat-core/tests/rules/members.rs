@@ -456,6 +456,43 @@ fn grp_047_who_leaves_without_knowing_that_they_are_admin_names_the_next_one() {
     }
 }
 
+/// Dora is invited again, and hears later of a removal from before that. The admin passes it on
+/// with a later date, for today's app too. She came in at that moment, whoever passes it on.
+#[test]
+fn grp_045_046_who_is_invited_again_is_not_out_by_older_news() {
+    let (group, now) = (own_id("anna"), World::new().now());
+    let all = ["anna", "ben", "carl", "dora"];
+    let to = |by: &str, what: Value, at: u64| control(by, "dora", &group, what, now + at);
+    let mut out = removed("dora");
+    out["asOf"] = (now + 3_000).into();
+    let mut whole = create("Harbour", &all);
+    whole["groupNameAt"] = (now + 1_000).into();
+    let events = [
+        to("anna", whole.clone(), 1_000),
+        to("anna", removed("dora"), 3_000),
+        to("anna", whole.clone(), 5_000),
+        to("anna", out, 8_000),
+        text("dora", "dora", &group, "here", now + 9_000),
+    ];
+    for order in orders(&events) {
+        let mut world = World::new();
+        world.sleep(20_000);
+        let dora = hears_between_restarts(&mut world, "dora", &order);
+        assert_eq!(face(&world, dora, &group), faced("Harbour", "anna", &all));
+        assert_eq!(world.stored(dora, &group), ["here"]);
+    }
+    // Who is only in the list of an invitation may have left before it.
+    let mut gone = removed("carl");
+    gone["asOf"] = (now + 3_000).into();
+    for order in orders(&[to("anna", whole, 5_000), to("anna", gone, 8_000)]) {
+        let mut world = World::new();
+        world.sleep(20_000);
+        let dora = hears_between_restarts(&mut world, "dora", &order);
+        let expected = faced("Harbour", "anna", &["anna", "ben", "dora"]);
+        assert_eq!(face(&world, dora, &group), expected);
+    }
+}
+
 /// Somebody was admin once. What they send now with a date from then takes the group from
 /// nobody, and no right from who is admin now.
 fn sends_an_old(
@@ -2753,8 +2790,7 @@ fn grp_041_045_a_later_admin_ends_no_later_stay() {
 fn del_060_grp_045_the_own_group_goes_as_of_the_date_of_the_news() {
     let whole = |at| ("anna", create("Harbour", &WITH_BEN), at);
     let out = ("anna", as_of(removed("gus"), 5_000), 12_000);
-    // A list is no adding, whichever comes first.
-    for order in orders(&to_gus(&[whole(1_000), whole(8_000), out.clone()], &[])) {
+    for order in orders(&to_gus(&[whole(1_000), whole(4_000), out.clone()], &[])) {
         let mut world = World::new();
         world.sleep(40_000);
         let gus = hears(&mut world, "gus", &order);
