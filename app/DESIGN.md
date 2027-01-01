@@ -103,8 +103,8 @@ shadows. Nothing moves unless you did something.
 | `raised` | Search, text box, menus, windows, the round "down" button |
 | `fill` | Figures, heads of cards and tables, fields in a card, code, notices |
 | `pill` | The day between messages |
-| `line`, `line-strong` | Between parts of the app; round cards, tables and fields in a card |
-| `control` | Icons, and the edge of a tick box, a choice, a field in settings or a switch that is off |
+| `line`, `line-strong` | Between parts of the app; round cards, tables and second buttons. Never the only sign of a control: it is under 1.5 to 1 |
+| `control` | Icons, and the edge of a tick box, a choice, a field (in settings and in a card) or a switch that is off; the line of a slider or of progress |
 | `text`, `muted` | Everything you read; times, second lines, hints, empty fields |
 | `accent` | Fill of the main button, unread number, switch that is on |
 | `accent-text` | Blue letters and icons: links, chosen folder, "online", "working" |
@@ -117,7 +117,7 @@ shadows. Nothing moves unless you did something.
 - Colour never says something alone: a word, sign or icon says it too.
 - Every letter stands out at least 4.5 to 1 from what is behind it, and every icon
   and edge you need to see a control at least 3 to 1. Ticks count as letters: 4.5 to 1 (LOK-011). Every value above
-  passes on the surfaces it is used on; on `own-quote` use only `text` and `accent-text`. Do not fade letters to make them quieter: use `muted`.
+  passes on the surfaces it is used on. A second button, search and the text box are known by their words and icons, so their own edge or surface may be faint; on `own-quote` use only `text` and `accent-text`. Do not fade letters to make them quieter: use `muted`.
 
 ## Letters
 
@@ -246,7 +246,7 @@ Ticks only on your own, in `muted`: waiting is a clock, one tick is sent, two is
 **Reply and quote.** A bar of 3 in `accent-text` at the left, `own-quote` or `fill` behind it, 13/17.
 
 **Card.** A 1 wide edge in `line-strong`, corners 12. Head in `fill` with title and subtitle, then parts 8 apart
-with 12 at the sides. Main button `accent`; second button only an edge. Buttons and fields 36 high, 44 on touch.
+with 12 at the sides. Main button `accent`; second button only an edge in `line-strong`. Fields are `fill` with a 1 wide edge in `control`. Buttons and fields 36 high, 44 on touch.
 Under 360 wide, figures and buttons go below each other and a table becomes a list (CRD-013).
 
 **Code.** `fill`, corners 4, head with the language, wrap and copy. Words in code use `text`, `muted`,
@@ -254,7 +254,7 @@ Under 360 wide, figures and buttons go below each other and a table becomes a li
 
 **Activity bubble.** At the left, `hover` with an edge in `own-line`, corners 12, 13/18, in `muted`; the newest step or decision in `text`.
 
-**Buttons.** Main: `accent`, white, 600. Second: only an edge. Danger: letters in `danger` with the edge of a second button, never filled.
+**Buttons.** Main: `accent`, white, 600. Second: only an edge in `line-strong`. Danger: letters in `danger` with the edge of a second button, never filled.
 One main button per window or card.
 
 **Window with a question.** In the middle, 312 wide, or the screen less 16 at each side if that is smaller. `raised`, corners `card`, 24 inside.
@@ -267,8 +267,8 @@ One main button per window or card.
 
 **Wiping in progress (DEL-104).** The whole screen in `background`, above every other window, with nothing to press. In the middle, at most 312 wide:
 the `title` ("Removing your data from this device"), 8 below it one sentence in `field`, `muted` ("This takes a moment. Do not close the app."),
-24 below that a line of 4 high, `round`, `line-strong`, filled from the left in `accent-text` by the share that is done. No spinner.
-If it goes wrong, the line makes way for what "Went wrong" says under "States".
+24 below that a bar of 8 high, `round`, empty inside with a 1 wide edge in `control`, filled from the left in `accent-text` by the share that is done. No spinner.
+If it goes wrong, the bar makes way for what "Went wrong" says under "States".
 
 **Settings.** The page stands in the place of the list; on a phone it takes the screen.
 
@@ -282,7 +282,8 @@ If it goes wrong, the line makes way for what "Went wrong" says under "States".
   2 wide, in `control`. The chosen one: ring in `accent-text` with a dot of 10 in it. No pull-down lists.
 - **Tick box:** 20, corners `code`, edge 2 in `control`. Ticked: `accent` with `check` 16 in `on-accent`.
 - **Slider** (text size, 12 to 20, steps of 1): title at the left and the number at the right, both `field`, the number in `muted`. 12 below it a line of 4, `round`,
-  `line-strong`, filled in `accent-text` up to a round knob of 20 in `accent-text`. Under it an example message in the chosen size (SET-020).
+  in `control`, and in `accent-text` up to a round knob of 20 in `accent-text`. The knob and the number say the value, not the difference between
+  the two colours, which is small. Under it an example message in the chosen size (SET-020).
 - **Field:** the name above it in `body-small`, `muted`, 4 between. 44 high, 12 inside, `raised`, corners `input`, edge 1 in `control`, letters `field`.
   A field for more lines starts at 3 and grows to 6. Help, or how many letters are left, is below it in `body-small`, `muted`.
   Wrong: edge and help in `danger`, and the help says what to do.
