@@ -58,7 +58,7 @@ pub fn own_id(who: &str) -> String {
     format!("{}{:032x}", id(who), 7)
 }
 
-fn added(who: &str) -> Value {
+pub fn added(who: &str) -> Value {
     json!({"type": "group_add_member", "targetPubkey": id(who)})
 }
 
@@ -101,7 +101,7 @@ fn hears(world: &mut World, name: &str, events: &[Event]) -> usize {
 }
 
 /// The same with a stop of the app after each of them.
-fn hears_between_restarts(world: &mut World, name: &str, events: &[Event]) -> usize {
+pub fn hears_between_restarts(world: &mut World, name: &str, events: &[Event]) -> usize {
     let device = hears(world, name, &[]);
     for event in events {
         world.deliver(event.clone());

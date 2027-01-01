@@ -149,6 +149,12 @@ CREATE TRIGGER message_first_hand BEFORE INSERT ON message WHEN new.given_by IS 
   UPDATE outside SET given_by = '' WHERE id = new.id AND given_by IS NOT NULL;
   DELETE FROM outside WHERE id = new.id AND given_by = '';
 END;
+-- The id of what was sent on is only what the sender says, and may be that of a message in
+-- another chat. So it takes the place of none. This too has to run before `message_outside`.
+CREATE TRIGGER message_given BEFORE INSERT ON message WHEN new.given_by IS NOT NULL
+  AND (EXISTS (SELECT 1 FROM message WHERE id = new.id)
+    OR EXISTS (SELECT 1 FROM outside WHERE id = new.id AND chat != new.chat))
+BEGIN SELECT RAISE(IGNORE); END;
 
 -- The members who have to confirm an own message in a group. When all have, the
 -- message is delivered and the rows go.
@@ -172,20 +178,20 @@ CREATE TABLE early (
   message TEXT NOT NULL,
   what TEXT NOT NULL CHECK (what IN ('tick', 'edit', 'delete')),
   sender TEXT NOT NULL,
-  chat TEXT NOT NULL,
+  chat TEXT NOT NULL, -- where it was sent: an edit or delete counts only there
   -- The highest wins: the state, or the time of the edit. Of a delete: 1 if it counts
   -- whoever wrote the message, and in a group its time, for it counts also if they were
   -- admin then.
   rank INTEGER NOT NULL,
   text TEXT,
   folded TEXT,
-  PRIMARY KEY (message, what, sender)
+  PRIMARY KEY (message, chat, what, sender)
 ) STRICT, WITHOUT ROWID;
 
 CREATE TRIGGER message_edited AFTER INSERT ON message BEGIN
   UPDATE message SET text = early.text, folded = early.folded, edited_at = rank FROM early
   WHERE message.id = new.id AND early.message = new.id AND what = 'edit'
-    AND early.sender = new.sender AND rank <= written_at + 172800000
+    AND early.chat = new.chat AND early.sender = new.sender AND rank <= written_at + 172800000
     AND (edited_at IS NULL OR edited_at < rank);
   DELETE FROM early WHERE message = new.id AND what = 'edit' AND new.given_by IS NULL;
 END;
@@ -204,7 +210,7 @@ CREATE TABLE reaction (
   chat TEXT NOT NULL, -- where it was made; it counts only if the message is there too
   at INTEGER NOT NULL,
   removed INTEGER NOT NULL,
-  PRIMARY KEY (message, sender, emoji)
+  PRIMARY KEY (message, chat, sender, emoji)
 ) STRICT, WITHOUT ROWID;
 
 CREATE TRIGGER reaction_known BEFORE INSERT ON reaction
@@ -219,8 +225,9 @@ BEGIN SELECT RAISE(IGNORE); END;
 CREATE TABLE deleted (
   what TEXT NOT NULL CHECK (what IN ('chat', 'message')),
   id TEXT NOT NULL,
+  chat TEXT NOT NULL DEFAULT '', -- of a message: in another chat this says nothing
   at INTEGER NOT NULL,
-  PRIMARY KEY (what, id)
+  PRIMARY KEY (what, id, chat)
 ) STRICT, WITHOUT ROWID;
 -- Whoever deletes does not have to think of these.
 CREATE TRIGGER deleted_chat AFTER INSERT ON deleted WHEN new.what = 'chat' BEGIN
@@ -230,8 +237,8 @@ CREATE TRIGGER deleted_chat AFTER INSERT ON deleted WHEN new.what = 'chat' BEGIN
 END;
 CREATE TRIGGER deleted_message AFTER INSERT ON deleted WHEN new.what = 'message' BEGIN
   DELETE FROM message WHERE id = new.id;
-  DELETE FROM early WHERE message = new.id;
-  DELETE FROM reaction WHERE message = new.id;
+  DELETE FROM early WHERE message = new.id AND (what = 'tick' OR chat = new.chat);
+  DELETE FROM reaction WHERE message = new.id AND chat = new.chat;
   DELETE FROM unconfirmed WHERE message = new.id;
   DELETE FROM outgoing WHERE about = new.id;
   DELETE FROM outside WHERE id = new.id;

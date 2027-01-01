@@ -29,10 +29,10 @@ pub(crate) fn save(id: &str, chat: &str, who: &str, emoji: &str, on: bool, at: i
     Statement::new(
         "INSERT INTO reaction (message, chat, sender, emoji, removed, at)
          SELECT ?1, ?2, ?3, ?4, ?5, ?6
-         WHERE NOT EXISTS (SELECT 1 FROM deleted WHERE what = 'message' AND id = ?1)
+         WHERE NOT EXISTS (SELECT 1 FROM deleted
+                   WHERE what = 'message' AND id = ?1 AND chat = ?2)
            AND NOT EXISTS (SELECT 1 FROM deleted WHERE what = 'chat' AND id = ?2 AND at >= ?6)
-         ON CONFLICT DO UPDATE SET chat = excluded.chat, removed = excluded.removed,
-             at = excluded.at
+         ON CONFLICT DO UPDATE SET removed = excluded.removed, at = excluded.at
          WHERE excluded.at > at RETURNING 1",
         [
             id.into(),

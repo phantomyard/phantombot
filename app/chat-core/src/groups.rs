@@ -509,7 +509,7 @@ fn sort_out(group: &str) -> [Statement; 7] {
     let id = || Vec::from([group.into()]);
     let new = |sql| Statement::new(sql, id());
     [
-        new("INSERT INTO deleted (what, id, at) SELECT 'message', message, at FROM deleted_by_admin AS d
+        new("INSERT INTO deleted (what, id, chat, at) SELECT 'message', message, chat, at FROM deleted_by_admin AS d
                  WHERE chat = ?1 AND EXISTS (
                      SELECT 1 FROM message WHERE id = d.message AND chat = ?1
                      UNION ALL SELECT 1 FROM outside WHERE id = d.message AND chat = ?1)

@@ -140,6 +140,11 @@ up with the same group, and a change from someone who was not admin at that mome
 - Ticks (GRP-009): `unconfirmed` has the members who have not confirmed a message. Nothing is sent again because of it, and nobody
   tells a group that they read.
 
+**Who names a message by its id changes nothing in another chat.** An edit, a reaction and a delete count only in the chat in which they were sent, also when they
+wait: `early`, `reaction` and `deleted` have the chat in their key. A tick has no chat, and counts by who sent it: the other person, or a member who has to confirm. An id that
+comes with the message itself is a hash, which is checked. An older message that the admin sends on has only the word of the admin for its id: so it takes the place of none
+(trigger `message_given`), and deleting it says nothing about another chat.
+
 **A delete** writes its record first, in the same step as the data goes: `deletes::wipe` and `deletes::delete`. Triggers on `deleted`
 clear ticks, edits, reactions and what waits in `outgoing`. `Relays` has a copy of that, so a delete takes it out there with
 `Relays::withdraw`: after that no relay gets it again, also not after a late sign-in. The time of a delete comes from
@@ -276,7 +281,8 @@ A message that has failed is not in memory any more; only "try again" brings it 
   the admin sends, so a dishonest admin can change it or make one up, also in the name of the new member.
 - Somebody who was admin, does not know of the hand-over, and deletes a message of somebody else for everyone: who hears of the delete first has lost the
   message, and who hears of the hand-over first keeps it. It is the same with somebody who had left and was made admin by one who did not know it. The same goes for a group that they delete, and for us if they remove us. The content is gone then.
-- Somebody who was admin and sends on a false older message with the id of a real one that the new admin sends on too: the real one may be missing.
+- Somebody who was admin and sends on a false older message with the id of a real one that the new admin sends on too: the real one may be missing. It is the same if the false one is in another group. What its writer sends directly is always there.
+- Somebody who does that with the id of an own message and deletes the false one: ticks for the own message that came before it are lost.
 - The admin sends on an older message as it was changed, without saying so: if the writer's own first copy still comes and the edit does not, the first text is there.
 - Someone who is removed and edits an older message of their own before they hear of it: who hears of the edit first keeps the new text, and
   who hears of the removal first keeps the old one. To undo the edit, the earlier text of every edited message would have to be kept.

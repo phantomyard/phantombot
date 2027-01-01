@@ -38,8 +38,8 @@ pub(crate) fn wipe(chat: &str, at: u64, only_if_there: bool) -> Vec<Statement> {
             ],
         ),
         Statement::new(
-            "INSERT OR IGNORE INTO deleted (what, id, at)
-             SELECT 'message', id, ?2 FROM message WHERE chat = ?1",
+            "INSERT OR IGNORE INTO deleted (what, id, chat, at)
+             SELECT 'message', id, ?1, ?2 FROM message WHERE chat = ?1",
             [chat.into(), (at as i64).into()],
         ),
         Statement::new("DELETE FROM chat WHERE id = ?1", id()),
@@ -102,7 +102,7 @@ pub(crate) fn delete(ids: &[String], chat: &str, who: &str, rank: i64, at: u64) 
     let values = || Vec::from([(&*ids).into(), chat.into(), who.into(), rank.into()]);
     vec![
         Statement::new(
-            "INSERT INTO deleted (what, id, at) SELECT 'message', id, ?5 FROM
+            "INSERT INTO deleted (what, id, chat, at) SELECT 'message', id, ?2, ?5 FROM
                  (SELECT id, chat, sender FROM message UNION ALL SELECT id, chat, sender FROM outside)
              WHERE id IN (SELECT value FROM json_each(?1)) AND chat = ?2
                  AND (?4 = 1 OR sender = ?3 OR EXISTS (SELECT 1 FROM reign
@@ -113,7 +113,8 @@ pub(crate) fn delete(ids: &[String], chat: &str, who: &str, rank: i64, at: u64) 
         Statement::new(
             "INSERT INTO early (message, what, sender, chat, rank)
              SELECT value, 'delete', ?3, ?2, ?4 FROM json_each(?1)
-             WHERE NOT EXISTS (SELECT 1 FROM deleted WHERE what = 'message' AND id = value)
+             WHERE NOT EXISTS (SELECT 1 FROM deleted
+                 WHERE what = 'message' AND id = value AND chat = ?2)
              ON CONFLICT DO UPDATE SET rank = max(rank, excluded.rank)",
             values(),
         ),

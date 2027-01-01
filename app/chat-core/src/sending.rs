@@ -50,7 +50,7 @@ fn secret(text: &str) -> Option<(&str, &str)> {
         .then_some((name, trim(value)))
 }
 
-/// Changes a text if `sender` wrote it, within 48 hours, and it was not changed
+/// Changes a text if `sender` wrote it in this chat, within 48 hours, and it was not changed
 /// later than this. Without the message, the edit is kept for it.
 pub(crate) fn edit(id: &str, chat: &str, sender: &str, text: &str, at: i64) -> [Statement; 2] {
     let values = [
@@ -60,12 +60,13 @@ pub(crate) fn edit(id: &str, chat: &str, sender: &str, text: &str, at: i64) -> [
         text.into(),
         folded(text),
     ];
+    let in_chat = [values.clone().into(), vec![chat.into()]].concat();
     let change = Statement::new(
         "UPDATE message SET text = ?4, folded = ?5, edited_at = ?3
-         WHERE id = ?1 AND sender = ?2 AND ?3 <= written_at + 172800000
+         WHERE id = ?1 AND chat = ?6 AND sender = ?2 AND ?3 <= written_at + 172800000
            AND (edited_at IS NULL OR (edited_at, text) < (?3, ?4))
          RETURNING 1",
-        values.clone(),
+        in_chat,
     );
     [change, early("edit", chat, values)]
 }
@@ -79,7 +80,8 @@ pub(crate) fn early(what: &'static str, chat: &str, values: [Value; 5]) -> State
         "INSERT INTO early (message, what, sender, rank, text, folded, chat)
          SELECT ?1, ?6, ?2, ?3, ?4, ?5, ?7
          WHERE NOT EXISTS (SELECT 1 FROM message WHERE id = ?1 AND given_by IS NULL)
-           AND NOT EXISTS (SELECT 1 FROM deleted WHERE what = 'message' AND id = ?1)
+           AND NOT EXISTS (SELECT 1 FROM deleted
+               WHERE what = 'message' AND id = ?1 AND (?6 = 'tick' OR chat = ?7))
            AND NOT EXISTS (SELECT 1 FROM deleted
                WHERE what = 'chat' AND id = ?7 AND ?6 = 'edit' AND at >= ?3)
          ON CONFLICT DO UPDATE SET rank = excluded.rank, text = excluded.text,

@@ -336,9 +336,10 @@ impl Message {
                   given_by, given_at)
              SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?6 IS NULL AND ?11 IS NULL AND
                  ?7 > coalesce((SELECT elsewhere FROM read_position WHERE chat = ?2), 0)
-                 AND NOT EXISTS (SELECT 1 FROM message WHERE id = ?1 AND sender = ?3
+                 AND NOT EXISTS (SELECT 1 FROM message WHERE id = ?1 AND chat = ?2 AND sender = ?3
                      AND (text = ?5 OR edited_at IS NOT NULL)), ?11, ?12
-             WHERE NOT EXISTS (SELECT 1 FROM deleted WHERE what = 'message' AND id = ?1)
+             WHERE NOT EXISTS (SELECT 1 FROM deleted
+                   WHERE what = 'message' AND id = ?1 AND chat = ?2)
                AND NOT EXISTS (SELECT 1 FROM deleted WHERE what = 'chat' AND id = ?2 AND at >= ?10)
                AND NOT EXISTS (SELECT 1 FROM early WHERE message = ?1 AND what = 'delete'
                    AND chat = ?2 AND (rank = 1 OR sender = ?3))

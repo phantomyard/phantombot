@@ -49,7 +49,7 @@ fn msg_006_del_001_a_long_text_is_refused_whole_and_can_be_sent_again() {
     let mut world = World::new();
     let [anna, ben] = ["anna", "ben"].map(|name| world.device(name));
     world.settle();
-    let deleted = "INSERT INTO deleted SELECT 'chat', ?1, CAST(?2 AS INTEGER)";
+    let deleted = "INSERT INTO deleted (what, id, at) SELECT 'chat', ?1, CAST(?2 AS INTEGER)";
     let now = world.now().to_string();
     world.sql(anna, deleted, &[&id("ben"), &now]);
     world.changes(anna);
