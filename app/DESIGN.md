@@ -103,20 +103,20 @@ shadows. Nothing moves unless you did something.
 | `raised` | Search, text box, menus, windows, the round "down" button |
 | `fill` | Figures, heads of cards and tables, fields in a card, code, notices |
 | `pill` | The day between messages |
-| `line`, `line-strong` | Between parts of the app; round cards, tables and fields |
-| `control` | Icons, and the edge of a tick box, a choice or a switch that is off |
+| `line`, `line-strong` | Between parts of the app; round cards, tables and fields in a card |
+| `control` | Icons, and the edge of a tick box, a choice, a field in settings or a switch that is off |
 | `text`, `muted` | Everything you read; times, second lines, hints, empty fields |
 | `accent` | Fill of the main button, unread number, switch that is on |
 | `accent-text` | Blue letters and icons: links, chosen folder, "online", "working" |
 | `own` | Your bubble and the open chat in the list: always the same colour (LOK-010) |
-| `own-quote`, `own-line` | The quote in your bubble; the edge of the open chat |
+| `own-quote`, `own-line` | The quote in your bubble; the soft edge of the open chat and of the activity bubble. That edge is decoration, so the contrast rule below does not count for it |
 | `hover` | The chat under the pointer |
 | `danger`, `good`, `warn` | Letters and icons only. Never a whole surface |
 
 - Dark has two blues. Letters use `accent-text`, because `accent` is too dark to read.
 - Colour never says something alone: a word, sign or icon says it too.
 - Every letter stands out at least 4.5 to 1 from what is behind it, and every icon
-  and edge you need to see a control at least 3 to 1 (LOK-011). Every value above
+  and edge you need to see a control at least 3 to 1. Ticks count as letters: 4.5 to 1 (LOK-011). Every value above
   passes on the surfaces it is used on; on `own-quote` use only `text` and `accent-text`. Do not fade letters to make them quieter: use `muted`.
 
 ## Letters
@@ -147,7 +147,8 @@ The system's own font, so nothing is downloaded. Two weights do nearly everythin
 down to pictures only), chat, and the pane if it is open. Under 1280 the pane lies over the chat.
 
 **Phone, up to 925 wide.** One thing at a time: the list, or a chat with a back arrow.
-Folders stand in one row above the list, 44 high, all four in sight.
+Folders stand in one row above the list, 44 high, all four in sight. Only if the person has own folders
+from an older version does that row scroll sideways.
 
 | Part | Computer | Phone |
 |---|---|---|
@@ -162,7 +163,7 @@ Folders stand in one row above the list, 44 high, all four in sight.
 - A message takes at most three quarters of the chat, and never more than 500. Cards too.
 - Space comes from the list 4, 8, 12, 16, 24. Messages of one person 4 apart, of two people 8.
 - On a touch screen everything you press is at least 44 by 44, also if it looks smaller.
-- Works from 320 wide. Only a table or code may scroll sideways, inside itself.
+- Works from 320 wide. Only a table, code or a row with own folders may scroll sideways, inside itself.
 
 ## Shapes and depth
 
@@ -175,14 +176,72 @@ Folders stand in one row above the list, 44 high, all four in sight.
 
 ## Parts
 
+Parts that are not in the picture are our own choice, made from the same values. The principal sees them on the first real screen.
+
+**Folder.** Icon above the name, both in the middle, in `control`; the chosen one in `accent-text`. The name is a `label`, on one line.
+
+| | At the left (rail) | In a row (phone, or a computer with folders on top) |
+|---|---|---|
+| Size | 56 wide, 72 high, 12 above the icon | equal parts, 44 high, 2 above the icon |
+| Icon | 26, name 5 below it | 22, name 2 below it |
+
+- Unread number: the same as in a row of the list, over the top right corner of the icon: it starts 15 from the icon's
+  left and 5 above it. Grey when every chat in it is muted (LST-003).
+- Icons: Chats `message-circle`, Groups `users`, Tasks `hash`, Archived `archive`.
+- An own folder stands between Tasks and Archived. It shows its emoji at the size of the icon, or the Lucide icon that
+  stands for its old one; if there is none, `folder` (LST-010). In a row above the list it is 72 wide. The rail scrolls if it does not fit.
+- The menu button is at the top of the rail, 56 high, icon 24. With folders in a row it is left of search, 40 round.
+
 **Row in the list.** Picture, name, last line, time at the right, and under it the unread
 number: 18 high, `accent`, white 11/600. A muted chat has the same number in `control`, letters in `background`.
-The open chat is `own` with a 1 wide edge in `own-line`.
+The open chat is `own` with a 1 wide edge in `own-line`. The edge may be faint: the name above the
+chat also says which chat is open. Its name, last line, time and ticks do meet LOK-011.
+
+- Inside: 12 at the sides, 10 between picture and text. The name is `name`, the last line `body-small` in `muted`, the time
+  `time-list` in `muted`. Name and last line take one line and end in "…". Ticks are 15 and stand before the time.
+- The last line shows one thing, the first that is true: working, draft, last message.
+- **Working:** three dots and "working", or "typing" for a person, in `accent-text`, `body-small`. In a group the name comes first: "Nova is working" (LST-030).
+- **Draft:** "Draft:" in `text`, 600, then the text in `muted` (LST-032).
+- **Muted:** `bell-off`, 14, in `control`, 4 after the name. The name gets shorter, not the sign. The picture above does not show it yet.
+- **Pinned:** `pin`, 16, in `control`, under the time. With an unread number both stand there, the pin at the left, 4 apart.
+- **Marked as unread:** the unread number without a figure, a dot of 18. In `control` if the chat is muted.
+- List pulled in to pictures only: 72 wide, rows 56, picture 28 in the middle, the unread number over its top right corner.
+  Working is a dot of 8 in `accent-text` at the bottom right of the picture; it may blink.
+
+**Bar above a chat.** From left to right, all in the middle of the 56:
+
+| | Computer | Phone |
+|---|---|---|
+| Sides, and space between parts | 16, 12 | 8, 8 |
+| Back arrow | none | 40 round, icon 24 |
+| Picture | 32 | 32 |
+| Name, with a second line below it | `name`, `body-small` 17 high | same |
+| Menu | 40 round, icon 24 | same |
+
+- With one chat in the list there is no picture, and the name moves to its place (LOK-020).
+- The second line shows the first that is true: working (as in the list), "online" in `accent-text`, the number of members in `muted`.
+  With nothing to say the line goes, and the name stands in the middle.
+- Name and second line take one line and end in "…". Pressing picture or name opens the pane.
+
+**"Down" button.** 44 round, `raised`, a 1 wide edge in `line`, `chevron-down` 24 in `control`. 12 above the text box, in line with
+the right side of the send button. New messages: the unread number over the middle of its top edge.
 
 **Messages.** Your own: `own`, corners 16, 4 above and below, 8 at the sides, at the right.
 Others: no bubble, at the left. In a group: picture 36 at the bottom of a series, name above
 the first message, in `muted`. The time follows the last word; if it does not fit it goes below.
-Ticks only on your own: waiting is a clock, one tick is sent, two is delivered, two in `accent-text` is read, `danger` with "!" is not sent.
+Ticks only on your own, in `muted`: waiting is a clock, one tick is sent, two is delivered. Two in `accent-text` is read,
+`danger` with "!" is not sent. Never `control` for ticks, also not in the list: on `own` in light it is only 4.1 to 1.
+
+- **Day:** in the middle, `pill`, `round`, `body-small` at 600 in `muted`, 4 above and below, 10 at the sides, 8 from the messages.
+- **Edited:** the word "edited" before the time, in `time` and `muted`, 4 apart: "edited 13:08" (MSG-100). No icon.
+- **Reactions:** under the message, 4 below it, never on the bubble, so they look the same for both sides. At the right under your own message,
+  at the left under others; 4 apart, and they go on to a next line.
+  - One reaction: 24 high, `round`, 8 at the sides, emoji 14, then the number in `label`, 4 apart. The number is there from 1 up (CMP-043).
+  - Not yours: `fill`, number in `muted`. With yours in it: `own`, a 1 wide edge in `accent-text`, number in `accent-text`.
+  - Pointing or holding shows the names in a small window like a menu, `body-small`, one name on each line.
+- **Choosing a reaction:** a row above the menu of the message, 8 from it: `raised`, edge `line`, corners `card`, 4 inside, and the shadow of a menu.
+  The eight usual ones and "More" (`plus`) (CMP-047). Computer: places of 32, emoji 20, one line. Touch: places of 44, emoji 24, on two lines
+  if the screen is under 420 wide. Yours has `own` behind it.
 
 **Reply and quote.** A bar of 3 in `accent-text` at the left, `own-quote` or `fill` behind it, 13/17.
 
@@ -195,14 +254,38 @@ Under 360 wide, figures and buttons go below each other and a table becomes a li
 
 **Activity bubble.** At the left, `hover` with an edge in `own-line`, corners 12, 13/18, in `muted`; the newest step or decision in `text`.
 
-**Buttons.** Main: `accent`, white, 600. Second: only an edge. Danger: letters in `danger`, never filled.
+**Buttons.** Main: `accent`, white, 600. Second: only an edge. Danger: letters in `danger` with the edge of a second button, never filled.
 One main button per window or card.
 
-**Window with a question.** 312 wide, corners 12, the question as title, one sentence, then Cancel and the action.
-The button names the action ("Delete chat"), not "OK".
+**Window with a question.** In the middle, 312 wide, or the screen less 16 at each side if that is smaller. `raised`, corners `card`, 24 inside.
 
-**Settings.** Groups with a small title, rows of 48 or more: icon 24, title, one line of explanation, and the control at the right.
-Switch: a line of 31 by 14 with a round knob of 20.
+- The question is the `title`, in `text`. 8 below it one sentence in `field`, `muted`. 24 below that the buttons.
+- Buttons side by side at the right, 8 apart: Cancel first, then the action. 40 high, 44 on touch, 16 at the sides, `name`.
+  If they do not fit on one line they go below each other at full width, the action on top.
+- Cancel is a second button. The action is a main button, or a danger button: letters in `danger` with the edge of a second button.
+- The button names the action ("Delete chat"), not "OK". In a danger window Cancel has the focus.
+
+**Wiping in progress (DEL-104).** The whole screen in `background`, above every other window, with nothing to press. In the middle, at most 312 wide:
+the `title` ("Removing your data from this device"), 8 below it one sentence in `field`, `muted` ("This takes a moment. Do not close the app."),
+24 below that a line of 4 high, `round`, `line-strong`, filled from the left in `accent-text` by the share that is done. No spinner.
+If it goes wrong, the line makes way for what "Went wrong" says under "States".
+
+**Settings.** The page stands in the place of the list; on a phone it takes the screen.
+
+- Top: 56 high, back arrow 40 round with icon 24, 8 from the left, then the heading in `title`, starting at 72.
+- A group: its small title in `name`, `text`, 16 from the left, 16 above it and 8 below. Groups are parted by a `line`.
+- A row: 48 or more high, 16 at the sides. Icon 24 in `control`, then the title in `field` starting at 64, one line of explanation in
+  `body-small`, `muted`, and the control at the right. Without an icon the title starts at 16.
+- A row that opens a page ends with the present value in `field`, `muted`, and `chevron-right` 20 in `control`.
+- **Switch:** a line of 31 by 14 with a round knob of 20. Off: line in `control`, knob `raised` with an edge in `control`. On: both in `accent`.
+- **Choice** (light, dark, system; 12 or 24 hours; folders left or on top): every possibility is a row of its own, with a ring of 20 at the right,
+  2 wide, in `control`. The chosen one: ring in `accent-text` with a dot of 10 in it. No pull-down lists.
+- **Tick box:** 20, corners `code`, edge 2 in `control`. Ticked: `accent` with `check` 16 in `on-accent`.
+- **Slider** (text size, 12 to 20, steps of 1): title at the left and the number at the right, both `field`, the number in `muted`. 12 below it a line of 4, `round`,
+  `line-strong`, filled in `accent-text` up to a round knob of 20 in `accent-text`. Under it an example message in the chosen size (SET-020).
+- **Field:** the name above it in `body-small`, `muted`, 4 between. 44 high, 12 inside, `raised`, corners `input`, edge 1 in `control`, letters `field`.
+  A field for more lines starts at 3 and grows to 6. Help, or how many letters are left, is below it in `body-small`, `muted`.
+  Wrong: edge and help in `danger`, and the help says what to do.
 
 **Pictures without a photo.** Phantoms are a grey figure in a hood with blue eyes, each a little different
 (LOK-012, CNT-081). Drawn by us.
@@ -225,7 +308,7 @@ The source and licence of every asset are recorded next to it.
 ## Motion
 
 `quick` for colours, `normal` for menus and windows, `page` for changing screens on a phone. Nothing bounces,
-and nothing moves by itself except the three dots of "working". With "less movement", here or in the system, all of it is off.
+and nothing moves by itself except the three dots of "working" and its dot in the narrow list. With "less movement", here or in the system, all of it is off.
 
 ## Do and do not
 
