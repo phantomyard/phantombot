@@ -67,8 +67,7 @@ impl Core {
             let mut by = by.to_owned();
             let mut at = at;
             if let What::Signed { proof } = what {
-                let signed = Fact::signed(proof).filter(|fact| fact.by != self.me());
-                let Some(fact) = signed else {
+                let Some(fact) = Fact::signed(proof) else {
                     return self.ignore(envelope, out);
                 };
                 Fact { at, by, what } = fact;

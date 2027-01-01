@@ -327,7 +327,7 @@ A message that has failed is not in memory any more; only "try again" brings it 
   - Somebody leaves with it, and is made admin by one who has not heard of it: who hears of the leaving only from that one still has them as admin, because the hand-over is signed and the leaving is not.
     The same if they have another device that goes on as the admin before it hears that they left.
   - Somebody leaves with it and does not know the newest admin, and those who were admin before have left too or never hear of it: the newest admin and whom they invite
-    still have them as a member until they remove them.
+    still have them as a member until they remove them. The same if the newest admin had removed and added them again just before they left: what an earlier admin then says about it is from after their time.
   - Somebody leaves with it and is added again before the admin hears of the leaving: who was not told of it by themselves may still see what they wrote in between. Today's app
     would take a word of the admin about it as a new removal.
 - Somebody who was admin can sign two things that do not go together: two hand-overs to different people, or that they left and a hand-over dated after it. Two devices of theirs that do not know of each other can do that without

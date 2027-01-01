@@ -582,6 +582,50 @@ fn grp_040_046_a_signed_leaving_gets_to_an_admin_whom_nobody_could_tell() {
     }
 }
 
+/// Dora leaves, and who is admin is not told. In the first case one who was told becomes the
+/// admin after that, and tells the others, also if nothing is signed (storm seed 1693). In the
+/// second the admin had taken her out and added her again just before, so the word of the
+/// earlier admin is no proof to them, and the signature is (1169).
+#[test]
+fn grp_040_046_who_left_without_telling_the_admin_is_out_for_everybody() {
+    let (group, now) = (own_id("anna"), World::new().now());
+    let all = ["anna", "ben", "carl", "dora", "gus"];
+    let to = |by: &str, reader: &'static str, what: Value, at: u64| {
+        (reader, names(by, reader, &group, what, &all, now + at))
+    };
+    let hand_over = |at| handed("anna", "ben", &group, now + at);
+    for (signed, again) in [(false, false), (true, false), (true, true)] {
+        let mut events = Vec::new();
+        for reader in ["anna", "ben", "gus"] {
+            events.push(to("anna", reader, create("Harbour", &all), 1_000));
+            let at = if again { 4_000 } else { 12_000 };
+            events.push(to("anna", reader, hand_over(at), at));
+            if again {
+                events.push(to("ben", reader, removed("dora"), 6_000));
+                events.push(to("ben", reader, added("dora"), 8_000));
+            }
+        }
+        let what = match signed {
+            true => left("dora", "anna", &group, now + 10_000),
+            false => json!({"type": "group_leave"}),
+        };
+        // Ben is the admin in the end. In the first case he was told.
+        let (told, others): (&[&'static str], &[&str]) = match again {
+            true => (&["anna", "gus"], &["anna", "carl", "gus"]),
+            false => (&["ben"], &["ben", "carl"]),
+        };
+        for reader in told {
+            let event = names("dora", reader, &group, what.clone(), others, now + 10_000);
+            events.push((reader, event));
+        }
+        for (n, order) in some_orders(&events).iter().enumerate() {
+            let expected = faced("Harbour", "ben", &["anna", "ben", "carl", "gus"]);
+            let what = format!("{signed} {again} {n}");
+            told_by_each_other(&group, order, n % 2 == 0, expected, &[], &what);
+        }
+    }
+}
+
 /// Ben leaves and only Dora hears of it, who has added him again since. So nobody may take him
 /// out, but what he wrote in between goes, also for who was not told of his leaving.
 #[test]

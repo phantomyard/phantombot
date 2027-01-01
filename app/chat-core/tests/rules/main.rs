@@ -4,6 +4,7 @@ mod changes;
 mod contacts;
 mod deletes;
 mod direct;
+mod every_way;
 mod frame;
 mod groups;
 mod history;

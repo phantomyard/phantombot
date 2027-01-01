@@ -9,15 +9,17 @@ use phantomyard_chat_protocol::crypto::{create_rumor, envelope};
 use serde_json::{json, Value};
 
 use crate::groups::{control, face, text};
-use crate::members::history;
+use crate::members::{history, names};
 use crate::old_groups::{learned, old, OLD};
 use crate::ticks::by_hand;
 use crate::world::{id, keys, World};
 
 const NAMES: [&str; 4] = ["anna", "ben", "carl", "dora"];
 const SEEDS: u64 = 120;
-/// They found a fault once.
-const FOUND: [u64; 2] = [1243, 1420];
+/// They found a fault once. (Those below `SEEDS` too: 7, 75 and 111.)
+const FOUND: [u64; 15] = [
+    342, 445, 495, 524, 603, 675, 833, 1151, 1169, 1243, 1397, 1420, 1572, 1741, 1967,
+];
 
 struct Sent {
     text: String,
@@ -64,6 +66,45 @@ fn admin_then(facts: &[Value], at: i64) -> String {
         }
     }
     admin
+}
+
+/// Whether this change is by `who`, or names them.
+fn is_about(fact: &Value, who: &str) -> bool {
+    let listed = fact["memberPubkeys"].as_array();
+    fact["by"] == *who
+        || fact["targetPubkey"] == *who
+        || listed.is_some_and(|all| all.contains(&json!(who)))
+}
+
+/// The invitation that the admin of this time sends to `new`.
+fn whole(facts: &[Value], at: u64, new: &str) -> Value {
+    let mut whole = facts[0].clone();
+    let members = NAMES.map(id);
+    let is_in = |who: &&String| *who == new || was_in(facts, who, at as i64);
+    whole["memberPubkeys"] = members.iter().filter(is_in).cloned().collect();
+    let mut proofs = whole["adminProofs"].as_array().cloned().unwrap_or_default();
+    for fact in facts
+        .iter()
+        .filter(|fact| fact["at"].as_u64().unwrap() <= at)
+    {
+        if fact["type"] == "group_info_update" {
+            whole["groupName"] = fact["groupName"].clone();
+            whole["groupNameAt"] = fact.get("asOf").unwrap_or(&fact["at"]).clone();
+        }
+        // Without those by somebody who left as the admin: then nobody knows more than a word.
+        proofs.extend(
+            fact.get("proof")
+                .filter(|_| fact["adminPubkey"].is_string())
+                .cloned(),
+        );
+    }
+    whole["adminProofs"] = proofs.into();
+    whole
+}
+
+/// Whether something that is delivered is not heard at once.
+fn is_quiet(world: &World) -> bool {
+    world.relays[0].away || world.relays[0].announces_nothing
 }
 
 /// The changes of a group that this device knows, in the order of their dates.
@@ -177,6 +218,12 @@ fn storm(seed: u64) {
     let mut went: BTreeSet<(String, usize)> = BTreeSet::new();
     let mut over: BTreeSet<String> = BTreeSet::new();
     let mut claims: Vec<Claim> = Vec::new();
+    // Where somebody who was admin may have taken the group from the admin of now: if all their
+    // devices heard that before the hand-over, nobody can give it back (../../README.md).
+    let mut lost: BTreeSet<String> = BTreeSet::new();
+    // Who left with today's app. A hand-over to them by who did not hear it is signed, and
+    // their leaving is not: that is a limit (../../README.md).
+    let mut unsigned: BTreeSet<(String, String)> = BTreeSet::new();
     // What a relay took from somebody who left a moment later.
     let mut early: Vec<String> = Vec::new();
     // What they wrote after it, and when they had left.
@@ -194,7 +241,7 @@ fn storm(seed: u64) {
         let is_admin = group.as_ref().is_some_and(|g| {
             face(&world, device, g).is_some_and(|(_, admin, _)| admin == NAMES.map(id)[who])
         });
-        match (random.gen_range(0..23), group) {
+        match (random.gen_range(0..27), group) {
             (0, _) if groups.len() < 4 => {
                 let others = NAMES.iter().filter(|name| **name != NAMES[who]);
                 let some = random.gen_range(1..4);
@@ -242,7 +289,7 @@ fn storm(seed: u64) {
                     },
                 );
             }
-            (9, Some(group)) if is_admin => {
+            (9, Some(group)) if is_admin && !unsigned.contains(&(group.clone(), id(other))) => {
                 world.command(
                     device,
                     Command::MakeAdmin {
@@ -442,10 +489,12 @@ fn storm(seed: u64) {
                     for (kind, as_of) in parts {
                         world.wait(1_000);
                         let what = json!({"type": kind, "targetPubkey": member, "asOf": as_of});
-                        // The app never tells it to the one it is about.
-                        for to in NAMES.iter().filter(|name| *name != other) {
+                        // The app never tells it to the one it is about, or to who is not in it.
+                        let to = members(&world, device, &group);
+                        for to in to.into_iter().filter(|number| *number != by) {
                             let now = world.now();
-                            world.deliver(control(NAMES[who], to, &group, what.clone(), now));
+                            let what = what.clone();
+                            world.deliver(control(NAMES[who], NAMES[to], &group, what, now));
                         }
                     }
                 }
@@ -458,7 +507,11 @@ fn storm(seed: u64) {
             // The admin hands over. Both of them send on an older message and delete a text
             // of the other, a second before and a second after it. Everybody may hear of
             // the hand-over later than of these.
-            (21 | 22, Some(group)) if is_admin && *other != NAMES[who] => {
+            (21 | 22, Some(group))
+                if is_admin
+                    && *other != NAMES[who]
+                    && !unsigned.contains(&(group.clone(), id(other))) =>
+            {
                 let heir = NAMES.iter().position(|name| name == other).unwrap();
                 let quiet = random.gen_bool(0.7);
                 for relay in &mut world.relays {
@@ -520,6 +573,80 @@ fn storm(seed: u64) {
                     world.replay(relay);
                 }
             }
+            // The admin leaves with today's app, which tells each reader by itself and signs
+            // nothing. Nobody hands over: the others choose, and whoever they choose goes on.
+            // Their own devices hear it before they do anything else (../../README.md).
+            (23, Some(group)) if is_admin && !is_quiet(&world) => {
+                let all = members(&world, device, &group);
+                if all.len() > 1 {
+                    went.insert((group.clone(), who));
+                    unsigned.insert((group.clone(), id(NAMES[who])));
+                    // No app dates two changes alike.
+                    let now = world.now() + 1_000;
+                    for to in all {
+                        let leaves = json!({"type": "group_leave"});
+                        world.deliver(control(NAMES[who], NAMES[to], &group, leaves, now));
+                    }
+                    let own = |n: &usize| NAMES[n % 4] == NAMES[who];
+                    let own: Vec<usize> = (0..devices.len()).filter(own).collect();
+                    let knows =
+                        |world: &World, n: &usize| world.chat(devices[*n], &group).is_none();
+                    while !own.iter().all(|n| knows(&world, n)) && world.step() {}
+                }
+            }
+            // Somebody who was admin and handed over sends something from that time, or what
+            // looks like it. It counts for all or for nobody.
+            (24 | 25, Some(group)) if !is_admin => {
+                let facts = facts(&mut world, device, &group);
+                let me = id(NAMES[who]);
+                let gave = facts
+                    .iter()
+                    .rposition(|fact| fact["by"] == *me && fact["adminPubkey"].is_string());
+                let Some(gave) = gave else { continue };
+                let until = facts[gave]["at"].as_u64().unwrap();
+                let since = facts[..gave]
+                    .iter()
+                    .rfind(|fact| fact["adminPubkey"] == *me);
+                let since = since.or(facts.first()).unwrap()["at"].as_u64().unwrap();
+                let at = random.gen_range(since..=until);
+                let target = NAMES.iter().position(|name| name == other).unwrap();
+                let was_there = was_in(&facts, &id(other), at as i64);
+                let what = match random.gen_range(0..4) {
+                    0 => json!({"type": "group_info_update", "groupName": format!("late {n}")}),
+                    // No app adds who is there.
+                    1 if was_there => continue,
+                    1 => json!({"type": "group_add_member", "targetPubkey": id(other)}),
+                    2 if target != who => {
+                        went.insert((group.clone(), target));
+                        lost.insert(group.clone());
+                        json!({"type": "group_remove_member", "targetPubkey": id(other)})
+                    }
+                    _ => {
+                        lost.insert(group.clone());
+                        json!({"type": "group_delete"})
+                    }
+                };
+                let all = ["anna", "ben", "carl", "dora"];
+                for to in all {
+                    world.deliver(names(NAMES[who], to, &group, what.clone(), &all, at));
+                }
+                if what["type"] == "group_add_member" {
+                    // Who adds somebody invites them too.
+                    let invites = whole(&facts, at, &id(other));
+                    world.deliver(names(NAMES[who], other, &group, invites, &[other], at));
+                }
+            }
+            // For a while nobody hears anything new.
+            (26, _) => {
+                let quiet = !world.relays[0].announces_nothing;
+                for relay in 0..2 {
+                    world.relays[relay].announces_nothing = quiet;
+                    if !quiet {
+                        world.relays[relay].events.shuffle(&mut random);
+                        world.replay(relay);
+                    }
+                }
+            }
             (15, _) => world.relays[random.gen_range(0..2)].doubles ^= true,
             _ => {}
         }
@@ -544,9 +671,20 @@ fn storm(seed: u64) {
             world.relay_comes_back(relay);
         }
     }
+    for relay in 0..2 {
+        world.relays[relay].announces_nothing = false;
+        world.replay(relay);
+    }
     world.wait(1_800_000);
     for round in 0..2 {
         for group in &groups {
+            let admin = |device| face(&world, device, group).map(|(_, admin, _)| admin);
+            let admin = devices.iter().find_map(|device| admin(*device));
+            let has = |number: usize| world.chat(devices[number], group).is_some();
+            let of_admin = |number: &usize| Some(id(NAMES[number % 4])) == admin;
+            if lost.contains(group) && !(0..devices.len()).filter(of_admin).any(has) {
+                continue;
+            }
             agree(
                 &mut world,
                 &devices,
@@ -575,8 +713,20 @@ fn storm(seed: u64) {
                 }
                 let facts = facts(&mut world, *device, group);
                 let went = |who| went.contains(&(group.clone(), who));
+                // Who lost the group and was invited again has what fits in an invitation.
+                let start = facts.iter().find(|fact| fact["type"] == "group_create");
+                let is_first = start.is_some_and(|start| start["groupNameAt"] == start["at"]);
+                let is_new = lost.contains(group) && !is_first;
                 for claim in claims.iter().filter(|claim| claim.group == *group) {
-                    if went(number) || !claim.to.contains(&number) || over.contains(group) {
+                    if is_new || went(number) || !claim.to.contains(&number) || over.contains(group)
+                    {
+                        continue;
+                    }
+                    // Who was invited anew after the writer went does not know them.
+                    if !facts
+                        .iter()
+                        .any(|fact| is_about(fact, &id(NAMES[claim.writer])))
+                    {
                         continue;
                     }
                     let counts = admin_then(&facts, claim.at) == id(NAMES[claim.by]);
@@ -594,6 +744,9 @@ fn storm(seed: u64) {
                     let Some(at) = written.get(&sent.text) else {
                         continue;
                     };
+                    if !facts.iter().any(|fact| is_about(fact, &id(NAMES[sent.by]))) {
+                        continue;
+                    }
                     let (has, name) = (stored.contains(&sent.text), NAMES[number]);
                     let counts = was_in(&facts, &id(NAMES[sent.by]), *at);
                     assert!(counts || !has, "seed {seed}: {name} has {}", sent.text);
