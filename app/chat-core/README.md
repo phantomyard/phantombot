@@ -110,7 +110,9 @@ up with the same group, and a change from someone who was not admin at that mome
 - **Older messages and deletes by the admin** count if they are from who was admin at the time of sending (GRP-044, DEL-082), also when we hear of a
   hand-over later. `message.given_by` and `given_at` say who sent an older message on, and `group_chat.admins` who was admin when. `sort_out` moves
   such messages in the same way, and its limit counts them for who sent them on. If we do not know a writer yet, the others are taken in and the
-  envelope waits in `unread` too. What the writer sends directly takes the place of such a one. A delete by
+  envelope waits in `unread` too. What the writer sends directly takes the place of such a one, in either
+  table. An edit or a tick for such a one is carried out and also stays in `early`, for the writer's own copy: so an edit by the writer survives, and a false
+  text does not. Reactions and answers hang on the id and stay. The own copy counts as read if the same text, or one that its writer had changed, was there. A delete by
   somebody who was not admin then, as far as we know, waits in `early` and is carried out when that changes.
 - When we leave, are removed, or the group is deleted, the changes go and only their date stays, in `facts.gone`. What is not later
   than that second is old. An invitation that is later brings the group back.
@@ -265,10 +267,11 @@ A message that has failed is not in memory any more; only "try again" brings it 
 - A new member has to trust the admin for the earlier conversation (GRP-043, GRP-044). Who wrote a message did not sign the copy that
   the admin sends, so a dishonest admin can change it or make one up, also in the name of the new member.
 - Somebody who was admin, does not know of the hand-over, and deletes a message of somebody else for everyone: who hears of the delete first has lost the
-  message, and who hears of the hand-over first keeps it. The same goes for a group that they delete, and for us if they remove us. The content is gone then.
-- Somebody leaves and does not know the newest member yet, and the new admin hears of that before they hear that they are the admin: nobody tells the
-  newest member, who keeps the one who left in the list.
+  message, and who hears of the hand-over first keeps it. It is the same with somebody who had left and was made admin by one who did not know it. The same goes for a group that they delete, and for us if they remove us. The content is gone then.
+- Somebody leaves without knowing the newest member, and the new admin hears of that before they hear that they are the admin: the newest member keeps the one
+  who left in the list, until one of these two is invited again or removed.
 - Somebody who was admin and sends on a false older message with the id of a real one that the new admin sends on too: the real one may be missing.
+- The admin sends on an older message as it was changed, without saying so: if the writer's own first copy still comes and the edit does not, the first text is there.
 - Someone who is removed and edits an older message of their own before they hear of it: who hears of the edit first keeps the new text, and
   who hears of the removal first keeps the old one. To undo the edit, the earlier text of every edited message would have to be kept.
 - Someone who was removed and added again while they were offline: if their own app hears of the removal first, the group goes from it with

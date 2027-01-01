@@ -4,7 +4,7 @@ use phantomyard_chat_core::{Change, Command, Kind, Message, Place, Search};
 use crate::direct::delete_chat;
 use crate::world::{id, World};
 
-fn find(world: &mut World, device: usize, search: Search) -> (i64, Vec<Message>) {
+pub fn find(world: &mut World, device: usize, search: Search) -> (i64, Vec<Message>) {
     world.changes(device);
     world.command(device, Command::Search(search));
     world.settle();
@@ -15,7 +15,7 @@ fn find(world: &mut World, device: usize, search: Search) -> (i64, Vec<Message>)
     (count, messages)
 }
 
-fn words(words: &str) -> Search {
+pub fn words(words: &str) -> Search {
     Search {
         words: words.into(),
         ..Search::default()

@@ -319,7 +319,8 @@ impl Message {
     /// the time a delete of the chat is compared with: for a part of a long text
     /// that of the first part, so that all parts are saved or none. `readers` have to
     /// confirm an own message in a group. `given` is who sent on an older message, and
-    /// when; such a one counts as read.
+    /// when; such a one counts as read, and so does the writer's own copy after it, unless
+    /// it says something else.
     pub(crate) fn save(
         &self,
         position: i64,
@@ -334,7 +335,9 @@ impl Message {
                  (id, chat, sender, written_at, text, state, position, folded, reply_to, unread,
                   given_by, given_at)
              SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?6 IS NULL AND ?11 IS NULL AND
-                 ?7 > coalesce((SELECT elsewhere FROM read_position WHERE chat = ?2), 0), ?11, ?12
+                 ?7 > coalesce((SELECT elsewhere FROM read_position WHERE chat = ?2), 0)
+                 AND NOT EXISTS (SELECT 1 FROM message WHERE id = ?1 AND sender = ?3
+                     AND (text = ?5 OR edited_at IS NOT NULL)), ?11, ?12
              WHERE NOT EXISTS (SELECT 1 FROM deleted WHERE what = 'message' AND id = ?1)
                AND NOT EXISTS (SELECT 1 FROM deleted WHERE what = 'chat' AND id = ?2 AND at >= ?10)
                AND NOT EXISTS (SELECT 1 FROM early WHERE message = ?1 AND what = 'delete'
@@ -369,7 +372,7 @@ impl Message {
         let used = Statement::new(
             "DELETE FROM early
              WHERE message = ?1 AND what != 'delete'
-                 AND EXISTS (SELECT 1 FROM message WHERE id = ?1)",
+                 AND EXISTS (SELECT 1 FROM message WHERE id = ?1 AND given_by IS NULL)",
             id(),
         );
         let mut batch = vec![insert, list, tick];

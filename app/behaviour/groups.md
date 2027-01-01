@@ -212,7 +212,7 @@ The invitation, the member list, a new name and the older messages can come in a
 - Sources: P367, I376, T:phantomchat/group-history-backfill-cold-join, T:phantomchat/group-add-member-convergence
 
 ### GRP-043 A new member sees the last part of the conversation
-The admin's app sends the newest messages to that person: up to 32 KB of text and at most 400 messages, with writer, time, answers and files. Messages of people who have left are not included. They come in without an unread number, a sound or a notification.
+The admin's app sends the newest messages to that person: up to 32 KB of text and at most 400 messages, with writer, time, answers and files. Messages of people who have left are not included. They come in without an unread number, a sound or a notification. If the writer's own copy of one comes too, it takes its place: what the writer changed, the reactions and the answers stay, and what was read stays read.
 - Bug: a new member saw an empty chat. An earlier limit cut off the newest messages and not the oldest.
 - Test: add someone to a group with 1,000 messages. The latest are there, in order, and count as read. A photo opens.
 - Sources: P367, T:phantomchat/group-history-backfill, T:phantomchat/group-history-backfill-api

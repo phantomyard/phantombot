@@ -70,7 +70,7 @@ pub(crate) fn edit(id: &str, chat: &str, sender: &str, text: &str, at: i64) -> [
     [change, early("edit", chat, values)]
 }
 
-/// Keeps a tick or an edit until its message comes. `values`: message, sender,
+/// Keeps a tick or an edit until its message comes from the writer. `values`: message, sender,
 /// rank, text and folded text.
 pub(crate) fn early(what: &'static str, chat: &str, values: [Value; 5]) -> Statement {
     let last = [what.into(), chat.into()];
@@ -78,7 +78,7 @@ pub(crate) fn early(what: &'static str, chat: &str, values: [Value; 5]) -> State
     Statement::new(
         "INSERT INTO early (message, what, sender, rank, text, folded, chat)
          SELECT ?1, ?6, ?2, ?3, ?4, ?5, ?7
-         WHERE NOT EXISTS (SELECT 1 FROM message WHERE id = ?1)
+         WHERE NOT EXISTS (SELECT 1 FROM message WHERE id = ?1 AND given_by IS NULL)
            AND NOT EXISTS (SELECT 1 FROM deleted WHERE what = 'message' AND id = ?1)
            AND NOT EXISTS (SELECT 1 FROM deleted
                WHERE what = 'chat' AND id = ?7 AND ?6 = 'edit' AND at >= ?3)

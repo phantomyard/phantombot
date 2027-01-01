@@ -4,11 +4,12 @@ use std::collections::BTreeSet;
 
 use nostr::secp256k1::rand::{rngs::StdRng, seq::SliceRandom, SeedableRng};
 use nostr::Event;
-use phantomyard_chat_core::{Change, Command, Input, Page, Place};
-use phantomyard_chat_protocol::crypto::hand_over;
+use phantomyard_chat_core::{Change, Command, Input, Page, Place, State};
+use phantomyard_chat_protocol::crypto::{create_rumor, envelope, hand_over};
 use serde_json::{json, Value};
 
 use crate::groups::{control, create, face, faced, ids, members, text};
+use crate::search::{find, words};
 use crate::ticks::by_hand;
 use crate::world::{id, keys, World};
 
@@ -529,11 +530,209 @@ fn grp_044_a_false_older_message_takes_the_place_of_none() {
         let mut world = World::new();
         let dora = hears_between_restarts(&mut world, "dora", &order);
         assert_eq!(world.stored(dora, &group), ["from Carl"]);
+        // Nobody has read this text, also if hers was there before.
+        assert_eq!(world.chat(dora, &group).unwrap().unread, 1);
         // What is kept of hers goes with her.
         world.command(dora, Command::DeleteContact { id: id("anna") });
         world.settle();
         assert!(world.tables_with(dora, "planted").is_empty());
     }
+}
+
+/// The id of what is in this envelope for Dora.
+fn inner(event: &Event) -> String {
+    let rumor = phantomyard_chat_protocol::crypto::unwrap_nip17(event, &keys("dora"));
+    rumor.unwrap().id
+}
+
+/// Anna sends Dora an older message of Carl. His own copy comes too, and he has changed it.
+/// Dora reads just before his own copy comes.
+#[test]
+fn grp_043_044_what_happened_to_an_older_message_survives_the_own_copy() {
+    let group = own_id("anna");
+    let now = World::new().now();
+    let to = |who: &str, content: Value, at: u64| control(who, "dora", &group, content, now + at);
+    let own = text("carl", "dora", &group, "first text", now + 1_000);
+    let id = inner(&own);
+    let old = history("dora", &[(&id, "carl", now + 1_000, "first text")]);
+    let edit = json!({"type": "group_edit_message", "targetEventId": id, "newText": "Ärger"});
+    let reply = json!({"type": "text", "content": "answer", "replyToRumorId": id});
+    let react = json!({"type": "group_reaction", "targetEventId": id, "emoji": "👍"});
+    let events = [
+        to(
+            "anna",
+            create("Harbour", &["anna", "ben", "carl", "dora"]),
+            0,
+        ),
+        to("anna", old, 2_000),
+        own.clone(),
+        to("carl", edit, 3_000),
+        to("ben", react, 3_500),
+        by_hand(
+            "ben",
+            "dora",
+            &reply.to_string(),
+            &[&["group", &group]],
+            now + 500,
+        ),
+    ];
+    let has_own = |event: &Event| event.id == own.id;
+    let given = events[1].id;
+    for (count, reads) in [(4, false), (4, true), (6, false), (6, true)] {
+        for order in orders(&events[..count]) {
+            let mut world = World::new();
+            let dora = hears(&mut world, "dora", &[]);
+            for event in &order {
+                if reads && has_own(event) && world.chat(dora, &group).is_some() {
+                    let chat = group.clone();
+                    world.command(dora, Command::MarkRead { chat });
+                    world.settle();
+                }
+                world.deliver(event.clone());
+                world.settle();
+                world.restart(dora);
+                world.settle();
+            }
+            let all = ["answer", "Ärger"];
+            assert_eq!(world.stored(dora, &group), all[usize::from(count == 4)..]);
+            let row = world.chat(dora, &group).unwrap();
+            let last = row.last.as_ref().unwrap();
+            assert_eq!(
+                (&*last.text, last.edited_at),
+                ("Ärger", Some(now as i64 + 3_000))
+            );
+            assert_eq!(last.reactions.len(), usize::from(count == 6));
+            // What the admin sends on counts as read, and stays so.
+            let place = |id| order.iter().position(|event| event.id == id);
+            if count == 4 {
+                let unread = i64::from(place(own.id) < place(given));
+                assert_eq!(row.unread, unread);
+            }
+            let (found, _) = find(&mut world, dora, words("ärg"));
+            assert_eq!(found, 1);
+            let (found, _) = find(&mut world, dora, words("first"));
+            assert_eq!(found, 0);
+            if count == 6 {
+                let (_, answers) = find(&mut world, dora, words("answer"));
+                assert_eq!(answers[0].quote.as_ref().unwrap().text, "Ärger");
+            }
+            let left = "SELECT 1 FROM early UNION ALL SELECT 1 FROM outside";
+            assert!(world.sql(dora, left, &[]).is_empty());
+        }
+    }
+}
+
+/// Anna is not admin any more, and sends on a false text with a real id. Carl changes the
+/// real one: that is what Dora has in the end. Nobody else can change it.
+#[test]
+fn grp_044_an_edit_by_the_writer_wins_from_a_false_older_message() {
+    let group = own_id("anna");
+    let now = World::new().now();
+    let to = |who: &str, content: Value, at: u64| control(who, "dora", &group, content, now + at);
+    let own = text("carl", "dora", &group, "from Carl", now + 4_000);
+    let id = inner(&own);
+    let edit =
+        |words: &str| json!({"type": "group_edit_message", "targetEventId": id, "newText": words});
+    // Also in the name of somebody else, who changes it, or so old that no edit counts.
+    for (writer, at, editor, expected) in [
+        ("carl", now + 4_000, "carl", "changed"),
+        ("ben", now + 4_000, "carl", "changed"),
+        ("carl", now - 200_000_000, "carl", "changed"),
+        ("ben", now + 4_000, "ben", "from Carl"),
+    ] {
+        let events = [
+            to(
+                "anna",
+                create("Harbour", &["anna", "ben", "carl", "dora"]),
+                0,
+            ),
+            to("anna", handed("anna", "ben", &group, now + 2_000), 2_000),
+            to(
+                "anna",
+                history("dora", &[(&id, writer, at, "planted")]),
+                3_000,
+            ),
+            own.clone(),
+            to(editor, edit("changed"), 5_000),
+        ];
+        for order in orders(&events) {
+            let mut world = World::new();
+            let dora = hears_between_restarts(&mut world, "dora", &order);
+            assert_eq!(world.stored(dora, &group), [expected]);
+            assert!(world.tables_with(dora, "planted").is_empty());
+            world.restart(dora);
+            world.settle();
+            assert_eq!(world.stored(dora, &group), [expected]);
+        }
+    }
+}
+
+/// Dora wrote it herself, on another device, and the others have confirmed it.
+#[test]
+fn grp_009_044_an_own_older_message_has_its_ticks() {
+    let group = own_id("anna");
+    let now = World::new().now();
+    let to = |content: Value, at: u64| control("anna", "dora", &group, content, now + at);
+    let content = json!({"type": "text", "content": "mine"}).to_string();
+    let readers = ["anna", "ben"].map(id);
+    let tags = [["group", &group], ["p", &readers[0]], ["p", &readers[1]]];
+    let tags = tags.map(|tag| tag.map(str::to_owned).to_vec()).to_vec();
+    let (me, mut random) = (keys("dora"), StdRng::seed_from_u64(1));
+    let own = create_rumor(&me, &content, tags, now + 1_000).unwrap();
+    let own = envelope(&mut random, &own, &me, &me.public_key(), now + 1_000).unwrap();
+    let id = inner(&own);
+    let tags: [&[&str]; 2] = [&["e", &id], &["receipt-type", "delivery"]];
+    let events = [
+        to(create("Harbour", &["anna", "ben", "dora"]), 0),
+        to(
+            history("dora", &[(&id, "dora", now + 1_000, "mine")]),
+            2_000,
+        ),
+        own,
+        by_hand("anna", "dora", "", &tags, now + 3_000),
+        by_hand("ben", "dora", "", &tags, now + 3_000),
+    ];
+    for order in orders(&events) {
+        let mut world = World::new();
+        let dora = hears_between_restarts(&mut world, "dora", &order);
+        let last = world.chat(dora, &group).unwrap().last.clone().unwrap();
+        assert_eq!(last.state, Some(State::Delivered));
+    }
+}
+
+/// The store fails at Carl's own copy, and does it when both are kept out of sight: Carl
+/// had been removed. He comes back, and who sent his message on was not admin any more.
+#[test]
+fn grp_044_del_065_the_own_copy_takes_the_place_out_of_sight_too() {
+    let mut world = World::new();
+    let dora = world.device("dora");
+    world.settle();
+    let (group, now) = (own_id("anna"), world.now());
+    let to = |content: Value, at: u64| control("anna", "dora", &group, content, now + at);
+    let own = text("carl", "dora", &group, "from Carl", now + 3_000);
+    let id = inner(&own);
+    world.deliver(to(create("Harbour", &["anna", "ben", "carl", "dora"]), 0));
+    world.deliver(to(
+        history("dora", &[(&id, "carl", now + 3_000, "planted")]),
+        3_500,
+    ));
+    world.settle();
+    world.store_is_stuck(dora, true);
+    world.deliver(own);
+    world.settle();
+    world.step_store(dora);
+    world.settle();
+    while world.is_storing(dora) {
+        world.fail_store(dora);
+    }
+    world.store_is_stuck(dora, false);
+    world.deliver(to(removed("carl"), 1_000));
+    world.wait(600_000);
+    assert_eq!(world.tables_with(dora, "from Carl"), ["outside"]);
+    world.deliver(to(added("carl"), 2_500));
+    world.deliver(to(handed("anna", "ben", &group, now + 3_200), 3_200));
+    world.settle();
+    assert_eq!(world.stored(dora, &group), ["from Carl"]);
 }
 
 /// She sends so many, in the name of Carl, that there would be no room for the real ones

@@ -140,9 +140,12 @@ END;
 CREATE TRIGGER outside_known BEFORE INSERT ON outside
 WHEN EXISTS (SELECT 1 FROM contact WHERE id IN (new.sender, new.given_by) AND entry ->> '$.deleted')
 BEGIN SELECT RAISE(IGNORE); END;
--- What comes from the writer takes the place of what somebody else sent in their name.
+-- What comes from the writer takes the place of what somebody else sent in their name,
+-- wherever that is. Ticks and edits are still in `early` for it. It has to run before
+-- `message_outside`, and does because it stands below it.
 CREATE TRIGGER message_first_hand BEFORE INSERT ON message WHEN new.given_by IS NULL BEGIN
   DELETE FROM message WHERE id = new.id AND given_by IS NOT NULL;
+  DELETE FROM outside WHERE id = new.id AND given_by IS NOT NULL;
 END;
 
 -- The members who have to confirm an own message in a group. When all have, the
@@ -159,8 +162,9 @@ WHEN NOT EXISTS (SELECT 1 FROM message JOIN member USING (chat)
     WHERE message.id = new.message AND member.id = new.reader)
 BEGIN SELECT RAISE(IGNORE); END;
 
--- Ticks, edits and deletes of a message that is not here yet. One row for each
--- sender, because only the message itself will say whose tick or edit counts. A
+-- Ticks, edits and deletes of a message that is not here yet, or only as somebody else
+-- sent it on: then an edit is carried out, and stays for the writer's own copy. One row
+-- for each sender, because only the message itself will say whose tick or edit counts. A
 -- delete stays: it keeps the message out.
 CREATE TABLE early (
   message TEXT NOT NULL,
@@ -181,7 +185,7 @@ CREATE TRIGGER message_edited AFTER INSERT ON message BEGIN
   WHERE message.id = new.id AND early.message = new.id AND what = 'edit'
     AND early.sender = new.sender AND rank <= written_at + 172800000
     AND (edited_at IS NULL OR edited_at < rank);
-  DELETE FROM early WHERE message = new.id AND what = 'edit';
+  DELETE FROM early WHERE message = new.id AND what = 'edit' AND new.given_by IS NULL;
 END;
 
 CREATE INDEX early_delete ON early (chat) WHERE what = 'delete';
