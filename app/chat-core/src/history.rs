@@ -1,16 +1,19 @@
 //! What a new member gets to see of the conversation (GRP-043, GRP-044).
 use nostr::PublicKey;
+use phantomyard_chat_protocol::crypto::Rumor;
 use phantomyard_chat_protocol::group_control::rumor_instant;
 use phantomyard_chat_protocol::numbers::message_position;
 use serde_json::{json, Value as Json};
 
 use crate::groups::{text, AHEAD_MS};
-use crate::messages::{tag, views, Message, State};
+use crate::messages::{tag, tags, views, Message, State};
 use crate::relays::Packet;
 use crate::room::{key, Room};
 use crate::store::{Answer, Row, Statement};
 use crate::{After, Core, Outside, Write};
 
+/// Who was invited so long after a message gets it too, if it reaches us later.
+pub(crate) const LATE_MS: u64 = 24 * 3_600_000;
 const MOST: usize = 400;
 const MOST_TEXT: usize = 32 * 1024;
 /// In bytes, as it stands in the event. The envelope around it makes it up to 1.8 times
@@ -90,6 +93,48 @@ fn part(rows: &[Row], new: &PublicKey) -> (Json, Vec<String>) {
 }
 
 impl Core {
+    /// Notes which members may miss this message, or this change of one: who wrote it did not
+    /// send it to them (GRP-043, GRP-048). The admin sends it on. An app that does not say who
+    /// gets it has sent it to all. It comes right after the statement that saves it: if that did
+    /// nothing, as with our own copy, this says nothing new.
+    pub(crate) fn note_behind(
+        &mut self,
+        rumor: &Rumor,
+        chat: &str,
+        id: &str,
+        out: &Outside,
+    ) -> Option<Statement> {
+        let room = self.rooms.get(chat)?;
+        let (me, at) = (self.me(), rumor_instant(rumor));
+        let named: Vec<&str> = tags(rumor, "p").collect();
+        if named.is_empty() {
+            return None;
+        }
+        let mut rows = Vec::new();
+        for who in room.readers(at) {
+            if who != me && who != rumor.pubkey && !named.contains(&&*who) {
+                rows.push((who, true));
+            }
+        }
+        let strangers = named.iter().filter(|who| !room.state.has(who));
+        rows.extend(strangers.map(|who| (who.to_string(), false)));
+        if rows.is_empty() {
+            return None;
+        }
+        Some(Statement::new(
+            "INSERT INTO older (chat, reader, message, at)
+             SELECT ?1, value ->> 0, ?2, iif(value ->> 1, ?3, 0) FROM json_each(?4)
+             WHERE EXISTS (SELECT 1 FROM live WHERE id = ?1) AND changes() > 0
+             ON CONFLICT DO NOTHING",
+            [
+                chat.into(),
+                id.into(),
+                (self.next_time(out) as i64).into(),
+                (&*json!(rows).to_string()).into(),
+            ],
+        ))
+    }
+
     /// Something for a new member that waits, without what it will say.
     pub(crate) fn older(&self, chat: &str, to: PublicKey, ids: Vec<String>, at: u64) -> Packet {
         let event = self.group_control(chat, &[to], json!({}), at);

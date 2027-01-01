@@ -37,6 +37,8 @@ pub(crate) enum How {
     Made(String),
     /// A phantom asked for it.
     For(Request),
+    /// They are in it, but an earlier admin took them out at this time, and they may believe it.
+    Again(u64),
     /// It came in, from someone else or from another device.
     Heard { by_other: bool },
 }
@@ -275,24 +277,25 @@ impl Core {
         let mut packets = Vec::new();
         for new in members.iter().filter_map(|who| key(who)) {
             let who = new.to_hex();
-            if room.state.has(&who) {
+            let (is_in, went) = match how {
+                How::Again(at) => (true, Some(at)),
+                _ => (false, room.state.went().get(&*who).copied()),
+            };
+            if room.state.has(&who) != is_in {
                 continue;
             }
-            let went = room.state.went().get(&*who).copied();
             // In the same second as the removal it would not count.
             let after = went.map_or(0, |at| (at / 1000 + 1) * 1000);
             let at = self.next_time(out).max(after);
             self.last_written = at;
             let to = self.others(&room);
-            packets.extend(self.tell(
-                &mut room,
-                What::Add {
+            if !is_in {
+                let what = What::Add {
                     target_pubkey: who,
                     as_of: None,
-                },
-                &to,
-                at,
-            ));
+                };
+                packets.extend(self.tell(&mut room, what, &to, at));
+            }
             let content = content(&room.whole(), &self.me(), &room);
             let invitation = self.group_control(&group, &[new], content, at);
             packets.push(Packet::new(invitation, new, ""));
@@ -301,6 +304,9 @@ impl Core {
                 let now = self.next_time(out);
                 packets.push(self.older(&group, new, ids, now));
             }
+        }
+        if let How::Again(at) = how {
+            room.facts.answered.push(at);
         }
         self.save_room(room, packets, how, out);
     }
@@ -398,7 +404,7 @@ impl Core {
         how: How,
         out: &mut Outside,
     ) {
-        let (batch, went) = self.room_batch(&room, None, &packets);
+        let (batch, went) = self.room_batch(&room, None, &packets, out);
         self.changing.insert(room.entry.id.clone());
         let after = After {
             room,
@@ -410,23 +416,27 @@ impl Core {
     }
 
     pub(crate) fn room_batch(
-        &self,
+        &mut self,
         room: &Room,
         envelope: Option<&str>,
         packets: &[Packet],
+        out: &Outside,
     ) -> (Vec<Statement>, Vec<String>) {
-        let id = &*room.entry.id;
-        let before = self.rooms.get(id);
-        let before = before.map(|room| room.state.went()).unwrap_or_default();
-        let mut went = room.state.went();
-        went.retain(|who, at| before.get(who) != Some(at));
+        let (id, now) = (&*room.entry.id, self.next_time(out));
+        let none = Room::new(id);
+        let before = self.rooms.get(id).unwrap_or(&none);
+        let mut went = before.members();
+        went.retain(|who| !room.state.has(who));
+        let mut came = room.members();
+        came.retain(|who| !before.state.has(who));
         let mut batch = vec![room.save()];
         if room.is_live() {
             batch.push(Statement::new(
                 "INSERT INTO chat (id) VALUES (?1) ON CONFLICT DO NOTHING",
                 [id.into()],
             ));
-            batch.extend(sort_out(id));
+            let behind = room.state.behind(&before.state, &self.me());
+            batch.extend(sort_out(id, &came, &behind, now));
             // An end that turned out to be false keeps nothing out.
             batch.push(Statement::new(
                 "UPDATE deleted SET at = ?2 WHERE what = 'chat' AND id = ?1 AND at > ?2",
@@ -436,13 +446,10 @@ impl Core {
             let until = room.facts.gone.max(room.facts.said_gone);
             batch.extend(wipe(id, room.facts.gone, until, false));
         }
-        if !went.is_empty() {
-            batch.extend(without(id, &json!(went).to_string()));
-        }
         batch.extend(envelope.map(handled));
         batch.extend(packets.iter().map(|packet| packet.save(None)));
         batch.extend(views_in(&[], id));
-        (batch, went.into_keys().map(str::to_owned).collect())
+        (batch, went)
     }
 
     pub(crate) fn room_saved(&mut self, after: After, answer: Answer, out: &mut Outside) {
@@ -491,7 +498,7 @@ impl Core {
                 self.changes.push(Change::Added { chat: id.clone() });
             }
             How::For(request) => self.answer(&request, Ok("done"), out),
-            How::Asked | How::Heard { .. } => {}
+            How::Asked | How::Again(_) | How::Heard { .. } => {}
         }
         self.free(&id, out);
     }
@@ -504,7 +511,7 @@ impl Core {
             }
             How::Asked => self.failed(why),
             How::For(request) => self.answer(&request, Err(("error", why)), out),
-            How::Heard { .. } => {}
+            How::Again(_) | How::Heard { .. } => {}
         }
     }
 
@@ -540,7 +547,12 @@ pub(crate) use columns;
 /// puts back what was taken out and does count, as the changes of the group are now. It is
 /// as read or unread as it was. The second returns the ids that are deleted, the fourth those
 /// that went, the fifth those that are back, and the sixth what waits to be sent about these.
-fn sort_out(group: &str) -> [Statement; 8] {
+fn sort_out(
+    group: &str,
+    came: &[String],
+    behind: &[(String, u64, u64, bool)],
+    now: u64,
+) -> [Statement; 10] {
     let id = || Vec::from([group.into()]);
     let new = |sql| Statement::new(sql, id());
     [
@@ -578,9 +590,30 @@ fn sort_out(group: &str) -> [Statement; 8] {
                  WHERE read_position.chat = outside.chat), 0)
              FROM outside WHERE chat = ?1 ON CONFLICT DO NOTHING RETURNING id"
         )),
-        outgoing(Some(group)),
+        outgoing(Some((group, came))),
+        // What somebody may miss: see [`State::behind`].
+        Statement::new(
+            "INSERT INTO older (chat, reader, message, at)
+             SELECT ?1, value ->> 0, m.id, ?3 FROM json_each(?2) JOIN message AS m ON chat = ?1
+             WHERE sender != value ->> 0
+                 AND NOT EXISTS (SELECT 1 FROM unconfirmed WHERE message = m.id AND reader = value ->> 0)
+                 AND written_at >= value ->> 1 AND written_at < value ->> 2
+                 AND (value ->> 3 OR m.id IN (SELECT id FROM outside WHERE chat = ?1))
+             ON CONFLICT DO NOTHING",
+            [
+                group.into(),
+                (&*json!(behind).to_string()).into(),
+                (now as i64).into(),
+            ],
+        ),
         new("DELETE FROM outside WHERE chat = ?1
                  AND EXISTS (SELECT 1 FROM message WHERE message.id = outside.id)"),
+        // Nobody waits any more for those who went (GRP-009). What failed has to be with somebody.
+        new("UPDATE message SET state = 2 WHERE state < 2 AND chat = ?1
+                 AND EXISTS (SELECT 1 FROM unconfirmed WHERE message = id)
+                 AND NOT EXISTS (SELECT 1 FROM awaits WHERE message = id)
+                 AND (state >= 0 OR EXISTS (SELECT 1 FROM unconfirmed JOIN member
+                     ON member.chat = ?1 AND member.id = reader WHERE message = message.id AND has = 1))"),
         // The newest of each, however much somebody sends.
         Statement::new(
             "DELETE FROM outside WHERE id IN (SELECT id FROM (
@@ -590,48 +623,6 @@ fn sort_out(group: &str) -> [Statement; 8] {
             [group.into(), OUTSIDE.into()],
         ),
     ]
-}
-
-/// What waits for somebody, where the message is in this table.
-macro_rules! waits_in {
-    ($table:literal) => {
-        [
-            // Nobody waits for them any more (GRP-009). What failed has to be with somebody.
-            concat!(
-                "UPDATE ",
-                $table,
-                " SET state = 2 WHERE state < 2 AND chat = ?1
-                     AND id IN (SELECT message FROM unconfirmed
-                         WHERE reader IN (SELECT key FROM json_each(?2)))
-                     AND NOT EXISTS (SELECT 1 FROM unconfirmed WHERE message = id AND has = 0
-                         AND reader NOT IN (SELECT key FROM json_each(?2)))
-                     AND (state >= 0 OR EXISTS (SELECT 1 FROM unconfirmed WHERE message = id
-                         AND has = 1 AND reader NOT IN (SELECT key FROM json_each(?2))))"
-            ),
-            concat!(
-                "DELETE FROM unconfirmed WHERE reader IN (SELECT key FROM json_each(?2))
-                     AND message IN (SELECT id FROM ",
-                $table,
-                " WHERE chat = ?1)"
-            ),
-            concat!(
-                "DELETE FROM outgoing WHERE reader IN (SELECT key FROM json_each(?2))
-                     AND about IN (SELECT id FROM ",
-                $table,
-                " WHERE chat = ?1)"
-            ),
-        ]
-    };
-}
-
-/// What waits for those who leave, or are removed, goes, also of what is out of sight: it
-/// may come back. `went` is who and when, as JSON.
-fn without(group: &str, went: &str) -> impl Iterator<Item = Statement> {
-    let values = [group.into(), went.into()];
-    let all = [waits_in!("message"), waits_in!("outside")]
-        .into_iter()
-        .flatten();
-    all.map(move |sql| Statement::new(sql, values.clone()))
 }
 
 /// The text of a group message, as today's app writes it.

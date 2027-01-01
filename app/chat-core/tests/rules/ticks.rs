@@ -7,13 +7,20 @@ use crate::world::{id, keys, World};
 
 /// Something `from` writes by hand to `to`, dated `now`.
 pub fn by_hand(from: &str, to: &str, content: &str, tags: &[&[&str]], now: u64) -> Event {
+    let reader = id(to);
+    let named = ["p", &*reader];
+    let mut all = vec![&named[..]];
+    all.extend(tags);
+    naming_nobody(from, to, content, &all, now)
+}
+
+/// The same, with no other tags than these.
+pub fn naming_nobody(from: &str, to: &str, content: &str, tags: &[&[&str]], now: u64) -> Event {
     let to = keys(to).public_key();
     let tags = tags
         .iter()
         .map(|tag| tag.iter().map(|part| part.to_string()).collect());
-    let mut all = vec![vec!["p".to_owned(), to.to_hex()]];
-    all.extend(tags);
-    let rumor = create_rumor(&keys(from), content, all, now).unwrap();
+    let rumor = create_rumor(&keys(from), content, tags.collect(), now).unwrap();
     let mut random = <nostr::secp256k1::rand::rngs::StdRng as nostr::secp256k1::rand::SeedableRng>::seed_from_u64(now);
     envelope(&mut random, &rumor, &keys(from), &to, now).unwrap()
 }

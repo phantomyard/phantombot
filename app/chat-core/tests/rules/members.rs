@@ -10,7 +10,7 @@ use serde_json::{json, Value};
 
 use crate::groups::{control, create, face, faced, ids, members, text};
 use crate::search::{find, words};
-use crate::ticks::by_hand;
+use crate::ticks::{by_hand, naming_nobody};
 use crate::world::{id, keys, World};
 
 fn add(group: &str, who: &[&str]) -> Command {
@@ -4060,6 +4060,223 @@ fn del_080_grp_047_a_deleted_message_stays_gone_when_the_group_is_proven() {
                 let stored = world.stored(gus, &group);
                 assert_eq!(stored.len(), usize::from(is_back), "{deletes} {ends} {n}");
             }
+        }
+    }
+}
+
+/// Anna is admin, was not for a moment, and is again. Her device hears of that late, one step
+/// at a time: so Dora, whom she added, seems to be out of the group in between.
+#[test]
+fn grp_043_046_who_was_out_for_a_moment_misses_nothing() {
+    let all = [
+        ("offline", false),
+        ("offline", true),
+        ("online", false),
+        ("online", true),
+    ];
+    for (relay, restarts) in all {
+        let context = format!("{relay} {restarts}");
+        let (group, mut world) = (own_id("ben"), World::new());
+        let now = world.now();
+        world.sleep(40_000);
+        let anna = world.device("anna");
+        world.knows(anna, "dora", None);
+        let to_ben = handed("ben", "anna", &group, now + 4_000);
+        let back = handed_on(&to_ben, "anna", "ben", &group, now + 6_000);
+        let again = handed_on(&back, "ben", "anna", &group, now + 8_000);
+        let to =
+            |by: &str, what: &Value, at: u64| control(by, "anna", &group, what.clone(), now + at);
+        world.deliver(to("ben", &create("Harbour", &["anna", "ben", "carl"]), 0));
+        world.deliver(text("carl", "anna", &group, "before", now + 1_000));
+        world.deliver(to("ben", &to_ben, 4_000));
+        world.settle();
+        world.relays[0].refuses = true;
+        world.command(anna, add(&group, &["dora"]));
+        world.write(anna, &group, "for all of them");
+        world.settle();
+        let late = world.now();
+        let step = |world: &mut World| {
+            world.settle();
+            if restarts {
+                world.restart(anna);
+                world.settle();
+            }
+        };
+        step(&mut world);
+        world.deliver(to("anna", &back, 6_000));
+        step(&mut world);
+        assert!(!face(&world, anna, &group).unwrap().2.contains(&id("dora")));
+        // Carl knows her, and Ben does not.
+        for (by, to, at) in [("carl", "anna ben dora", 1), ("ben", "anna carl", 2)] {
+            let to: Vec<&str> = to.split(' ').collect();
+            world.deliver(writes(by, "anna", &group, by, &to, late + at));
+        }
+        step(&mut world);
+        let connects = |world: &mut World| {
+            world.relay_goes_away(0);
+            world.relays[0].refuses = false;
+            world.relay_comes_back(0);
+            world.wait(1_500_000);
+        };
+        if relay == "online" {
+            connects(&mut world);
+            for kind in ["text", "group_history_backfill"] {
+                assert_eq!(controls_to(&world, "dora", kind), 0, "{context}");
+            }
+        }
+        world.deliver(to("ben", &again, 8_000));
+        step(&mut world);
+        connects(&mut world);
+        // What Carl wrote to her himself she would have anyway.
+        let dora = world.device("dora");
+        world.wait(20_000);
+        let expected = ["before", "ben", "for all of them"];
+        assert_eq!(world.stored(dora, &group), expected, "{context}");
+        let sent = sent_to(&world, "dora");
+        world.restart(anna);
+        world.wait(1_500_000);
+        assert_eq!(sent_to(&world, "dora"), sent, "{context}");
+    }
+}
+
+/// A text that says who gets it.
+fn writes(by: &str, to: &str, group: &str, words: &str, others: &[&str], at: u64) -> Event {
+    let content = json!({"type": "text", "content": words, "id": at.to_string()});
+    let others = ids(others);
+    let mut tags = vec![vec!["group", group]];
+    tags.extend(others.iter().map(|who| vec!["p", &**who]));
+    let tags: Vec<&[&str]> = tags.iter().map(|tag| &**tag).collect();
+    naming_nobody(by, to, &content.to_string(), &tags, at)
+}
+
+/// How much of this kind this reader was sent.
+fn controls_to(world: &World, reader: &str, kind: &str) -> usize {
+    let events = world.relays.iter().flat_map(|relay| &relay.events);
+    let opened = events.filter_map(|event| unwrap_nip17(event, &keys(reader)).ok());
+    let content = opened.filter_map(|rumor| serde_json::from_str::<Value>(&rumor.content).ok());
+    content.filter(|content| content["type"] == kind).count()
+}
+
+/// Anna handed over, and another device of hers that does not know it ends the group or takes
+/// out Ben. Who heard that first has lost it. So Gus invites them again, each time once.
+#[test]
+fn grp_046_who_lost_the_group_to_an_earlier_admin_is_invited_again() {
+    let (group, now) = (own_id("anna"), World::new().now());
+    let to = |what: Value, at: u64| control("anna", "gus", &group, what, now + at);
+    let everyone = ["anna", "ben", "carl", "gus"];
+    for (what, lost) in [
+        (json!({"type": "group_delete"}), &["ben", "carl"][..]),
+        (removed("ben"), &["ben"]),
+    ] {
+        let hand_over = handed("anna", "gus", &group, now + 2_000);
+        let start = [
+            to(create("Harbour", &everyone), 0),
+            names(
+                "anna",
+                "gus",
+                &group,
+                hand_over,
+                &["ben", "carl"],
+                now + 2_000,
+            ),
+        ];
+        for restarts in [false, true] {
+            let mut world = World::new();
+            world.sleep(60_000);
+            let gus = hears(&mut world, "gus", &start);
+            let mut says = |world: &mut World, at: u64| {
+                world.deliver(to(what.clone(), at));
+                world.settle();
+                if restarts {
+                    world.restart(gus);
+                }
+                world.wait(2_000);
+            };
+            says(&mut world, 5_000);
+            says(&mut world, 5_000);
+            for who in ["ben", "carl"] {
+                let invited = usize::from(lost.contains(&who));
+                assert_eq!(controls_to(&world, who, "group_create"), invited, "{who}");
+            }
+            // It ends, however often she does it.
+            for n in 1..15 {
+                says(&mut world, 5_000 + n * 1_000);
+            }
+            assert_eq!(controls_to(&world, "ben", "group_create"), 10);
+            // They had it all the time as everybody else sees it.
+            assert_eq!(
+                face(&world, gus, &group),
+                faced("Harbour", "gus", &everyone)
+            );
+            assert_eq!(controls_to(&world, "ben", "group_add_member"), 0);
+        }
+        // Who heard the hand-over last has it back, with the name and the members.
+        let mut world = World::new();
+        world.sleep(60_000);
+        let (gus, ben) = (hears(&mut world, "gus", &start), world.device("ben"));
+        world.knows(ben, "gus", None);
+        let to_ben = |what: &Value, at: u64| control("anna", "ben", &group, what.clone(), now + at);
+        world.deliver(to_ben(&create("Harbour", &everyone), 0));
+        world.deliver(to_ben(&what, 5_000));
+        world.wait(2_000);
+        assert!(face(&world, ben, &group).is_none());
+        world.deliver(to(what.clone(), 5_000));
+        world.wait(5_000);
+        for device in [gus, ben] {
+            let expected = faced("Harbour", "gus", &everyone);
+            assert_eq!(face(&world, device, &group), expected);
+        }
+    }
+}
+
+/// Carl writes, changes and deletes something before he hears that Dora is there. The admin
+/// sends all of it on to her, and nothing that she has already.
+#[test]
+fn grp_043_del_082_what_somebody_does_who_does_not_know_a_new_member_reaches_them() {
+    for restarts in [false, true] {
+        for late in some_orders(&["added", "wrote", "changed", "deleted"]) {
+            let mut world = World::new();
+            let (anna, dora) = (world.device("anna"), world.device("dora"));
+            world.settle();
+            let group = world.group(anna, "Harbour", &["ben", "carl"]);
+            world.wait(5_000);
+            world.sleep(60_000);
+            let at = world.now() - 30_000;
+            let carls =
+                |words: &str, at: u64| writes("carl", "anna", &group, words, &["anna", "ben"], at);
+            let event = carls("first", at);
+            let gone = carls("gone", at + 1_000);
+            let id_of = |event| unwrap_nip17(event, &keys("anna")).unwrap().id;
+            let to_both =
+                |what: Value, n: u64| names("carl", "anna", &group, what, &["ben"], at + n);
+            let edit = json!({"type": "group_edit_message", "targetEventId": id_of(&event),
+                "newText": "second"});
+            let edit = to_both(edit, 2_000);
+            let delete = json!({"type": "group_delete_message", "eventIds": [id_of(&gone)]});
+            let delete = to_both(delete, 3_000);
+            for step in late {
+                match step {
+                    "added" => world.command(anna, add(&group, &["dora"])),
+                    "wrote" => {
+                        world.deliver(event.clone());
+                        world.deliver(gone.clone());
+                    }
+                    "changed" => world.deliver(edit.clone()),
+                    _ => world.deliver(delete.clone()),
+                }
+                world.wait(3_000);
+                if restarts {
+                    world.restart(anna);
+                    world.wait(3_000);
+                }
+            }
+            world.wait(10_000);
+            assert_eq!(world.stored(anna, &group), ["second"]);
+            assert_eq!(world.stored(dora, &group), ["second"]);
+            let sent = sent_to(&world, "dora");
+            world.restart(anna);
+            world.wait(60_000);
+            assert_eq!(sent_to(&world, "dora"), sent);
         }
     }
 }

@@ -244,7 +244,7 @@ impl Core {
                 self.take_in_text(envelope, &rumor, chat, text, out);
             }
             (_, Envelope::Delete { message_ids }) => {
-                self.take_in_delete(envelope, message_ids, (&chat, &rumor.pubkey, 1), out);
+                self.take_in_delete(envelope, message_ids, (&chat, &rumor.pubkey, 1), &[], out);
             }
             _ => match reactions::read(&rumor.content) {
                 Some((id, emoji, on)) => {
@@ -280,7 +280,11 @@ impl Core {
             let named = |tag: &Vec<String>| tag.len() > 1 && tag[0] == "p" && tag[1] == *who;
             rumor.tags.iter().any(named)
         });
-        let batch = message.save(position(rumor), message.written_at, &readers, None);
+        let mut batch = message.save(position(rumor), message.written_at, &readers, None);
+        batch.splice(
+            1..1,
+            self.note_behind(rumor, &message.chat, &message.id, out),
+        );
         let packets = receipt.into_iter().collect();
         self.done(envelope, Some(batch), &message.id, packets, out);
     }
@@ -317,8 +321,7 @@ impl Core {
             "UPDATE message SET state = iif(chat = ?2, ?3, 2)
              WHERE id = ?1 AND state < iif(chat = ?2, ?3, 2) AND (chat = ?2 OR
                  EXISTS (SELECT 1 FROM unconfirmed WHERE message = ?1 AND reader = ?2)
-                 AND NOT EXISTS (SELECT 1 FROM unconfirmed
-                     WHERE message = ?1 AND reader != ?2 AND has = 0))
+                 AND NOT EXISTS (SELECT 1 FROM awaits WHERE message = ?1 AND reader != ?2))
              RETURNING 1",
             [message.into(), from.clone(), rank.clone()],
         );

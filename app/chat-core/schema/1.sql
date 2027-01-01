@@ -89,14 +89,18 @@ CREATE VIEW known (id) AS SELECT id FROM live UNION ALL SELECT id FROM member;
 CREATE TRIGGER profile_known BEFORE INSERT ON profile
 WHEN NOT EXISTS (SELECT 1 FROM known WHERE id = new.id) BEGIN SELECT RAISE(IGNORE); END;
 -- Every change of a contact or a group is written as a whole new row.
+-- News may come later that says they never went, so what waits for a member who went stays.
+-- Only the views leave it out: `awaits`, `older_ready`, and what reads `outgoing`.
 CREATE TRIGGER contact_written AFTER INSERT ON contact BEGIN
   DELETE FROM profile WHERE id = new.id AND NOT EXISTS (SELECT 1 FROM known WHERE id = new.id);
   DELETE FROM outside WHERE new.id IN (sender, given_by) AND new.entry ->> '$.deleted';
 END;
 CREATE TRIGGER group_written AFTER INSERT ON group_chat BEGIN
   DELETE FROM profile WHERE id NOT IN (SELECT id FROM known);
+END;
+CREATE TRIGGER group_gone AFTER INSERT ON group_chat WHEN new.entry ->> '$.deleted' BEGIN
   DELETE FROM early WHERE what = 'tick' AND sender NOT IN (SELECT id FROM known);
-  DELETE FROM older WHERE chat = new.id AND reader NOT IN (SELECT id FROM member WHERE chat = new.id);
+  DELETE FROM older WHERE chat = new.id;
 END;
 
 -- When somebody was not in a group: from `since` until just before `until`.
@@ -157,7 +161,9 @@ CREATE TRIGGER message_given BEFORE INSERT ON message WHEN new.given_by IS NOT N
     OR EXISTS (SELECT 1 FROM outside WHERE id = new.id AND chat != new.chat))
 BEGIN
   -- We may turn out to have been out between the two times at which it was sent on.
-  UPDATE message SET given_at = new.given_at WHERE id = new.id AND chat = new.chat
+  -- And it may have been edited by somebody who did not know us.
+  UPDATE message SET given_at = new.given_at, text = iif(edited_at IS NULL, new.text, text),
+    folded = iif(edited_at IS NULL, new.folded, folded) WHERE id = new.id AND chat = new.chat
     AND given_by = new.given_by AND given_at < new.given_at AND EXISTS (SELECT 1 FROM reign
       WHERE chat = new.chat AND who = new.given_by AND new.given_at >= since AND new.given_at < until);
   SELECT RAISE(IGNORE);
@@ -176,6 +182,10 @@ CREATE TRIGGER unconfirmed_member BEFORE INSERT ON unconfirmed
 WHEN NOT EXISTS (SELECT 1 FROM message JOIN member USING (chat)
     WHERE message.id = new.message AND member.id = new.reader)
 BEGIN SELECT RAISE(IGNORE); END;
+-- Who still has to confirm it, of those who are members now.
+CREATE VIEW awaits (message, reader) AS
+  SELECT message.id, reader FROM unconfirmed JOIN message ON message.id = unconfirmed.message
+  JOIN member ON member.chat = message.chat AND member.id = reader WHERE has = 0;
 
 -- Ticks, edits and deletes of a message that is not here yet, or only as somebody else
 -- sent it on: then an edit is carried out, and stays for the writer's own copy. One row
@@ -296,15 +306,23 @@ CREATE TABLE older (
   chat TEXT NOT NULL,
   reader TEXT NOT NULL,
   message TEXT NOT NULL,
-  at INTEGER NOT NULL, -- when they were added: the date of what is sent
+  -- When they were added, or we saw that they miss it: the date of what is sent. 0 if its
+  -- writer sent it to them, and we do not know them yet.
+  at INTEGER NOT NULL,
   PRIMARY KEY (chat, reader, message)
 ) STRICT, WITHOUT ROWID;
 CREATE INDEX older_message ON older (message);
--- Those that can go now. An own message that failed goes when it is sent: nobody has it.
+-- Those that can go now: to who has not been out since, and if we were admin at that time. Every
+-- member notes what somebody misses, because they may turn out to be admin. An own message
+-- that failed goes when it is sent: nobody has it.
 CREATE VIEW older_ready (chat, reader, at, id, sender, text, written_at, reply_to) AS
   SELECT older.chat, reader, at, m.id, sender, text, written_at, reply_to
   FROM older JOIN message AS m ON m.id = older.message AND m.chat = older.chat
-  WHERE state IS NULL OR state >= 0;
+  JOIN member ON member.chat = older.chat AND member.id = reader
+  WHERE (state IS NULL OR state >= 0) AND at > 0
+    AND NOT EXISTS (SELECT 1 FROM away WHERE away.chat = older.chat AND who = reader AND until > at)
+    AND EXISTS (SELECT 1 FROM reign WHERE reign.chat = older.chat AND at >= since AND at < until
+      AND who = (SELECT pubkey FROM account));
 
 -- Envelopes that need no second look.
 CREATE TABLE handled (event TEXT PRIMARY KEY) STRICT, WITHOUT ROWID;

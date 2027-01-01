@@ -325,8 +325,9 @@ enum Then {
     /// These envelopes could not be read before. Those of one chat, or all.
     Open(Option<String>),
     Profile,
-    /// The ids of messages that are gone.
-    Deleted,
+    /// The ids of messages that are gone. Who deleted them did not know these members of this
+    /// group.
+    Deleted(String, Vec<nostr::PublicKey>),
     Room(Box<groups::After>),
 }
 
@@ -659,7 +660,10 @@ impl Core {
                     }
                     Then::Open(chat) => self.open_again(chat, &rows[0], out),
                     Then::Profile => self.profile_saved(&rows[0]),
-                    Then::Deleted => self.messages_gone(&rows[0]),
+                    Then::Deleted(chat, missed) => {
+                        self.messages_gone(&rows[0]);
+                        self.pass_delete(&chat, &missed, &rows[0], out);
+                    }
                     _ => {}
                 }
                 if let Some(next) = next {

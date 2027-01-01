@@ -111,14 +111,19 @@ up with the same group, and a change from someone who was not admin at that mome
     When the message comes back, the same batch hands it to `Relays` again, for who did not get it yet. So it goes out by itself and not by "try again": the store has
     all that is needed, and the person never saw that it was stopped. Only what had failed before comes back as failed. When the message goes for good, a trigger takes the rows.
     A delete for everyone is about no message in there, and always goes out: others may have what it deletes.
+  - **What waits for somebody who went stays too**, for 30 days after a start: they may turn out to have been there (`outgoing`, `older`, `unconfirmed`, and early ticks until the next start). It is
+    only not sent and not counted. `awaits` and `older_ready` have it without them, and when they come back the batch hands over what waits, as above.
   - Ticks go when a message goes, and an edit stays in the text. A reaction stays where it is, and shows if it was made by a member.
 - **Older messages for a new member** (GRP-043) wait without their text: `older` says who still has to get which message. `Core::read_older` reads the text when an
   attempt is due, and sends it in the step in which the store answers. So what was edited goes out as it is then, and what was deleted or is out of sight does not go out.
-  What comes back does, also when the others are out. Triggers take the rows when the message goes for good or the new member does. `Relays` has one
+  What comes back does, also when the others are out. Triggers take the rows when the message or the group goes for good. `Relays` has one
   packet for each new member and group; a relay that has one envelope makes room for the next. It never sends an old copy again: after a sign-in it reads again.
   The view `older_ready` has those that can go now: not what is out of sight, and not an own message that failed, which goes when somebody has it. `views`, at the end of every
   batch that changes a message, looks there, so whatever makes one ready also sends it. If no relay takes them, they do not fail: while the app is visible there is, after ten attempts,
   one each hour and one when a relay connects. What is too large for any envelope is taken out of `older`. So is, at a start, what is neither in `message` nor in `outside` any more.
+- **What a member missed** because its writer, or the admin, did not know then that they are a member goes the same way, by `older`. The tags of a message say who got it: `Core::note_behind`
+  notes the others when it comes in, and `State::behind` those who turn out to have been members, or back, when something was written. That includes what comes up to 24 hours late for who was just added.
+  Every member notes it, because they may turn out to be admin, and only who was admin at that time sends it. A delete for everyone is passed on by the admin in the same step (`Core::pass_delete`).
 - **Older messages and deletes by the admin** count if they are from who was admin at the time of sending (GRP-044, DEL-082), also when we hear of a
   hand-over later. `message.given_by` and `given_at` say who sent an older message on, and `group_chat.admins` who was admin when. `sort_out` moves
   such messages in the same way, and its limit counts them for who sent them on. If we do not know a writer yet, the others are taken in and the
@@ -153,6 +158,8 @@ up with the same group, and a change from someone who was not admin at that mome
     among them, everyone who has it tells the others who were members then: nobody knows who of them will be there. Each does that once. So a leaving that the admin does not hear of costs one envelope from each
     member who was told. Otherwise only the admin does it. A member who is back keeps their place, because it says when they left, and not that they are out now.
   - `Core::pass_missed`: a name, an addition or a removal is not signed. `Facts::missed` has who may not have heard of it. Its writer tells them, and if they are not in the group any more, the admin of now does.
+  - `Core::invite_again`: an earlier admin who did not know it has removed somebody or deleted the group. It counts for nothing, but who heard it before the hand-over has lost the group. So the
+    admin invites those again, once for each such change, and for ten of them at most: otherwise somebody who was admin could make others write for ever.
   - **A date of its own for what is passed on.** The admin of now cannot sign for the time before, so `pass_on` sends the news with a later date, and `asOf` says when it was changed.
     Every app compares by `asOf`. So it undoes nothing that was changed in between, also if that comes later. Today's app does not know `asOf` and goes by the later date.
   - **From when messages count** is `asOf` too, for a leaving and for an addition, whoever passes it on. A leaving ends the stay of that time and no later one (`State::left_before`): that begins
@@ -303,12 +310,9 @@ A message that has failed is not in memory any more; only "try again" brings it 
 ## Known limits
 
 - After a restart, a message that a relay took is not sent again when the other device never confirmed it (MSG-022).
-- A message that was written before its writer knew of a new member does not reach that member, unless it is in the part of the
-  conversation that the admin's app sends (GRP-043). That part is chosen when the member is added: what reaches the admin later, or was out of sight then, is not in it.
-- What a new member has got of the earlier conversation stays there when it goes out of sight for the admin later, until the new member hears the same news. If its writer
-  deletes it for everyone without knowing of the new member, it stays there too.
-- If late news changes who was admin, the group can have another admin for a moment. Whom the admin added is out of it then, and what was still waiting of the earlier conversation does not
-  reach that person any more.
+- What a new member has got of the earlier conversation stays there when it goes out of sight for the admin later, until the new member hears the same news.
+- If late news changes who was admin, the group can have another admin for a moment. Whom the admin added is out of it then, and comes back with the rest of the news.
+- A message from more than 24 hours before a member was added, which reaches the admin only after that, does not go to them.
 - Somebody who was admin can still send a name, an addition or a removal with a date from that time. It looks the same as real news that is late. The admin of now can put it right.
   If they left with today's app, without a signature, that also goes for a hand-over and for a removal of the next admin.
 - Somebody who leaves with today's app, and is made admin by one who has not heard of it: who hears of the leaving only from that one still has them as admin. The hand-over is signed, and the leaving is not.

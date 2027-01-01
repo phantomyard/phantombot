@@ -145,9 +145,9 @@ fn msg_070_every_query_uses_an_index() {
             let step = step.text(3).unwrap();
             let all = ["message", "m", "q", "handled", "early", "reaction"]
                 .map(|table| format!("SCAN {table}"));
-            // This index holds only what is being sent.
-            let reads_all =
-                all.iter().any(|scan| step.starts_with(scan)) && !step.ends_with("message_sending");
+            // One holds only what is being sent. The other is read once, at a start.
+            let may = ["message_sending", "early_chat"].map(|index| step.ends_with(index));
+            let reads_all = all.iter().any(|scan| step.starts_with(scan)) && !may.contains(&true);
             assert!(!reads_all, "{step} in {sql}");
             steps.push(step.to_owned());
         }

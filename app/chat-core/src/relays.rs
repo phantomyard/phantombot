@@ -223,16 +223,24 @@ impl Packet {
 }
 
 /// All that waits, except what has failed: that waits for "try again". And except what is
-/// about a message that is out of sight. With `back`, only what is about the messages of
-/// this group that are in `message` again, and not yet out of `outside`.
-pub(crate) fn outgoing(back: Option<&str>) -> Statement {
+/// about a message that is out of sight, or is for who is not in the group. With `back`, only
+/// what is about the messages of this group that are in `message` again, and not yet out of
+/// `outside`, or is for these people, who are in it again.
+pub(crate) fn outgoing(back: Option<(&str, &[String])>) -> Statement {
     Statement::new(
         "SELECT reader, event, about FROM outgoing WHERE NOT EXISTS (
              SELECT 1 FROM message WHERE message.id = outgoing.id AND state = -1)
-             AND (about = '' OR EXISTS (SELECT 1 FROM message WHERE message.id = about))
-             AND (?1 IS NULL OR about IN (SELECT id FROM outside WHERE chat = ?1))
+             AND (about = '' OR EXISTS (SELECT 1 FROM message AS m WHERE m.id = about
+                 AND (length(m.chat) = 64
+                     OR EXISTS (SELECT 1 FROM member WHERE chat = m.chat AND id = reader))))
+             AND (?1 IS NULL OR about IN (SELECT id FROM outside WHERE chat = ?1)
+                 OR reader IN (SELECT value FROM json_each(?2))
+                     AND about IN (SELECT id FROM message WHERE chat = ?1))
          ORDER BY number",
-        [back.map_or(Value::Null, Value::from)],
+        [
+            back.map_or(Value::Null, |(group, _)| group.into()),
+            back.map_or(Value::Null, |(_, who)| (&*json!(who).to_string()).into()),
+        ],
     )
 }
 

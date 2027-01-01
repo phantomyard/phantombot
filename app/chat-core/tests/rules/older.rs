@@ -205,7 +205,7 @@ impl Harbour {
 
     /// Nothing waits, in the store or in an app that has just started.
     fn is_done(&mut self) {
-        let waits = "SELECT message FROM older UNION ALL SELECT id FROM outgoing";
+        let waits = "SELECT id FROM older_ready UNION ALL SELECT id FROM outgoing";
         assert_eq!(self.count(waits), 0);
         let line = self.world.log.len();
         self.restart_if(true);
@@ -428,7 +428,6 @@ fn grp_043_del_080_it_says_what_is_there_when_it_goes_out() {
             let mut sent = it.sent_since(line, "dora");
             sent.dedup();
             assert_eq!(sent, expected, "{name} {restarts}");
-            assert_eq!(it.rows(), [""; 0], "{name} {restarts}");
             it.is_done();
         }
     }
@@ -777,7 +776,7 @@ fn grp_043_045_what_is_too_large_and_who_is_added_again() {
             }
             let (group, member) = (it.groups[0].clone(), id("dora"));
             it.command(Command::RemoveMember { group, member });
-            assert_eq!(it.rows(), [""; 0]);
+            assert_eq!(it.count("SELECT 1 FROM older_ready"), 0);
             it.adds(0, &["dora"]);
             assert_eq!(it.rows().len(), 4);
             it.restart_if(restarts);

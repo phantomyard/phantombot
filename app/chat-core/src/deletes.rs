@@ -1,5 +1,6 @@
 //! How things go away for good. A record of the delete is written in the same step as
 //! the data goes, and first: so nothing is wiped without one (DEL-004).
+use nostr::PublicKey;
 use phantomyard_chat_protocol::envelope::{parse_envelope, Envelope, MAX_DELETE_IDS};
 use serde_json::json;
 
@@ -90,8 +91,9 @@ pub(crate) fn wipe(chat: &str, at: u64, until: u64, only_if_there: bool) -> Vec<
 }
 
 /// What was written outside a group is kept for 30 days after the next start (DEL-065).
-/// And no new member waits for a message that is nowhere any more.
-pub(crate) fn forget_outside(now: u64) -> [Statement; 3] {
+/// The same goes for what waits for somebody who went, or for who is admin. And no new member
+/// waits for a message that is nowhere any more.
+pub(crate) fn forget_outside(now: u64) -> [Statement; 6] {
     let month_ago = now.saturating_sub(30 * 24 * 3_600_000) as i64;
     [
         Statement::new(
@@ -100,6 +102,21 @@ pub(crate) fn forget_outside(now: u64) -> [Statement; 3] {
         ),
         Statement::new(
             "DELETE FROM outside WHERE kept_since < ?1",
+            [month_ago.into()],
+        ),
+        Statement::new(
+            "DELETE FROM early WHERE what = 'tick' AND sender NOT IN (SELECT id FROM known)",
+            [],
+        ),
+        Statement::new(
+            "DELETE FROM outgoing WHERE EXISTS (SELECT 1 FROM message AS m
+                 WHERE id = about AND length(chat) != 64 AND written_at < ?1 AND NOT EXISTS (
+                     SELECT 1 FROM member WHERE chat = m.chat AND id = reader))",
+            [month_ago.into()],
+        ),
+        Statement::new(
+            "DELETE FROM older WHERE at < ?1 AND NOT EXISTS (SELECT 1 FROM older_ready AS o
+                 WHERE o.chat = older.chat AND o.reader = older.reader AND o.id = message)",
             [month_ago.into()],
         ),
         Statement::new(
@@ -256,6 +273,7 @@ impl Core {
         envelope: String,
         ids: Vec<String>,
         (chat, who, rank): (&str, &str, i64),
+        named: &[&str],
         out: &mut Outside,
     ) {
         let now = self.next_time(out);
@@ -263,7 +281,40 @@ impl Core {
         batch.push(handled(&envelope));
         batch.extend(views_in(&ids, chat));
         let mut write = Write::new(envelope, batch);
-        write.then = Then::Deleted;
+        let mut missed = Vec::new();
+        let room = self
+            .rooms
+            .get(chat)
+            .filter(|room| room.admin() == self.me());
+        if let Some(room) = room.filter(|_| !named.is_empty()) {
+            missed = self.others(room);
+            missed.retain(|one| one.to_hex() != who && !named.contains(&&*one.to_hex()));
+        }
+        write.then = Then::Deleted(chat.into(), missed);
+        self.keep(write, out);
+    }
+
+    /// As the admin, who may delete any message, deletes these for members of whom the one who
+    /// did it did not know.
+    pub(crate) fn pass_delete(
+        &mut self,
+        chat: &str,
+        missed: &[PublicKey],
+        rows: &[Row],
+        out: &mut Outside,
+    ) {
+        let ids: Vec<&str> = rows.iter().filter_map(|row| row.text(0).ok()).collect();
+        if ids.is_empty() || missed.is_empty() {
+            return;
+        }
+        let now = self.next_time(out);
+        let content = json!({"type": "group_delete_message", "eventIds": ids});
+        let rumor = self.group_control(chat, missed, content, now);
+        let packets = self.packets(rumor, missed, "");
+        let saves = packets.iter().map(|packet| packet.save(None));
+        let batch = saves.chain(views_in(&[], chat)).collect();
+        let mut write = Write::new(format!("deleted {} {now}", ids[0]), batch);
+        write.packets = packets;
         self.keep(write, out);
     }
 

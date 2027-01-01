@@ -311,7 +311,7 @@ fn grp_009_del_065_who_has_left_gets_nothing_that_comes_back() {
         it.world.wait(LONG);
         assert_eq!(it.readers(&message), ["anna", "dora"]);
         assert_eq!(it.state(&message), State::Delivered as i64);
-        assert_eq!(it.count("SELECT 1 FROM unconfirmed WHERE has = 0"), 0);
+        assert_eq!(it.count("SELECT 1 FROM awaits"), 0);
     }
 }
 

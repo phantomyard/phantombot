@@ -7,7 +7,7 @@ use phantomyard_chat_protocol::group_control::rumor_instant;
 use serde_json::Value as Json;
 
 use crate::groups::{After, How, AHEAD_MS};
-use crate::messages::{tag, views_in};
+use crate::messages::{tag, tags, views_in};
 use crate::receiving::handled;
 use crate::records::{Entry, Group};
 use crate::relays::Packet;
@@ -39,13 +39,6 @@ fn left(who: &str, proof: Option<Json>) -> What {
         said_at: None,
         proof,
     }
-}
-
-/// The values of all tags with this name.
-fn tags<'a>(rumor: &'a Rumor, name: &'a str) -> impl Iterator<Item = &'a str> {
-    let all = rumor.tags.iter();
-    let all = all.filter(move |tag| tag.len() > 1 && tag[0] == name);
-    all.map(|tag| &*tag[1])
 }
 
 impl Core {
@@ -95,7 +88,9 @@ impl Core {
         match (kind, parse_envelope(&rumor.content)) {
             ("group_edit_message", _) if is_control => {
                 let batch = sending::edit(&target, &group, by, &text("newText"), at as i64);
-                self.done(envelope, Some(batch.to_vec()), &target, Vec::new(), out);
+                let mut batch = batch.to_vec();
+                batch.splice(1..1, self.note_behind(rumor, &group, &target, out));
+                self.done(envelope, Some(batch), &target, Vec::new(), out);
             }
             ("group_reaction", _) if is_control => {
                 let (emoji, on) = (text("emoji"), said["removed"] != true);
@@ -108,7 +103,8 @@ impl Core {
             ("group_delete_message", _) if is_control => {
                 let ids = said["eventIds"].as_array().into_iter().flatten();
                 let ids = ids.filter_map(|id| Some(id.as_str()?.to_owned())).collect();
-                self.take_in_delete(envelope, ids, (&group, by, at as i64), out);
+                let named: Vec<&str> = tags(rumor, "p").collect();
+                self.take_in_delete(envelope, ids, (&group, by, at as i64), &named, out);
             }
             ("group_history_backfill", _) if is_control => {
                 // Not whether they are now: they may have handed over right after it (GRP-046).
@@ -239,8 +235,12 @@ impl Core {
             matches!(&fact.what, What::Start { member_pubkeys: all, is_said, .. }
                 if known && all.contains(&me) && all.contains(&by) && !(*is_said && old_word))
         };
-        if !counts || last > out.clock.now_ms() + AHEAD_MS {
+        if last > out.clock.now_ms() + AHEAD_MS {
             return self.wait_for(event, rumor, out);
+        }
+        if !counts {
+            self.wait_for(event, rumor, out);
+            return self.invite_again(&room, &fact, out);
         }
         let by_other = by != me;
         let before = room.clone();
@@ -273,7 +273,7 @@ impl Core {
             packets.extend(self.pass_missed(&mut room, out));
             packets.extend(self.pass_signed(&mut room, out));
         }
-        let (batch, went) = self.room_batch(&room, Some(&envelope), &packets);
+        let (batch, went) = self.room_batch(&room, Some(&envelope), &packets, out);
         self.changing.insert(group);
         let mut write = Write::new(envelope, batch);
         write.then = Then::Room(Box::new(After {
@@ -283,6 +283,28 @@ impl Core {
             how: How::Heard { by_other },
         }));
         self.keep(write, out);
+    }
+
+    /// An earlier admin who does not know it yet, or does not want to, deleted the group or
+    /// removed somebody. Whoever heard that before the hand-over has lost the group. So the
+    /// admin invites them again (GRP-046), once for each such change and ten times at most:
+    /// anybody who was admin could go on with it.
+    fn invite_again(&mut self, room: &Room, fact: &Fact, out: &mut Outside) {
+        let me = self.me();
+        let mut lost = match &fact.what {
+            What::End => room.members(),
+            What::Remove { target_pubkey, .. } => vec![target_pubkey.clone()],
+            _ => return,
+        };
+        lost.retain(|who| {
+            let is_in = room.state.has(who) && room.state.came_after(who, fact.at).is_none();
+            is_in && *who != me && *who != fact.by
+        });
+        let answered = &room.facts.answered;
+        let is_ours = room.is_live() && room.admin() == me && room.state.was_admin(&fact.by);
+        if is_ours && !lost.is_empty() && answered.len() < 10 && !answered.contains(&fact.at) {
+            self.add_members(&room.entry.id, lost, How::Again(fact.at), out);
+        }
     }
 
     /// What came in, dated `since`, may say that we were admin already, or that somebody was

@@ -3,7 +3,7 @@ use nostr::Event;
 use phantomyard_chat_core::{Change, Command, State};
 use serde_json::{json, Value};
 
-use crate::ticks::by_hand;
+use crate::ticks::{by_hand, naming_nobody};
 use crate::world::{id, World};
 
 /// What a member sees of a group: its name, its admin and who is in it.
@@ -30,10 +30,10 @@ pub fn control(from: &str, to: &str, group: &str, mut content: Value, at: u64) -
     by_hand(from, to, &content.to_string(), &tags, at)
 }
 
-/// A text in a group, as any app can write it.
+/// A text in a group, as any app can write it. It does not say who gets it.
 pub fn text(from: &str, to: &str, group: &str, text: &str, at: u64) -> Event {
     let content = json!({"type": "text", "content": text, "id": at.to_string()});
-    by_hand(from, to, &content.to_string(), &[&["group", group]], at)
+    naming_nobody(from, to, &content.to_string(), &[&["group", group]], at)
 }
 
 pub fn create(name: &str, members: &[&str]) -> Value {

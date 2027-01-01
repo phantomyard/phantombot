@@ -851,6 +851,9 @@ fn del_020_060_who_is_in_no_group_with_us_any_more_has_no_name_here() {
             world.settle();
             let there = world.sql(anna, "SELECT 1 FROM profile", &[]).len();
             assert_eq!(there, left, "{end} {fails}");
+            // They may turn out to have been there, so their ticks stay until a start.
+            world.restart(anna);
+            world.settle();
             let ticks = world.sql(anna, "SELECT 1 FROM early", &[]).len();
             assert_eq!(ticks, left, "{end} {fails}");
         }
@@ -952,7 +955,7 @@ fn grp_009_a_repeated_write_does_not_wait_for_who_was_removed() {
     for device in [anna, other] {
         let state = world.sql(device, "SELECT state FROM message", &[]);
         assert_eq!(state[0].integer(0), Ok(State::Delivered as i64));
-        let waits = "SELECT 1 FROM unconfirmed WHERE reader = ?1";
+        let waits = "SELECT 1 FROM awaits WHERE reader = ?1";
         assert!(world.sql(device, waits, &[&id("ben")]).is_empty());
     }
 }

@@ -9,6 +9,7 @@ use serde::{de::Error, Deserialize, Deserializer, Serialize};
 use serde_json::{json, Value as Json};
 
 use crate::groups::usable_name;
+use crate::history::LATE_MS;
 use crate::people::json;
 use crate::proofs;
 use crate::records::{Entry, Group};
@@ -157,6 +158,9 @@ pub(crate) struct Facts {
     pub(crate) said_gone: u64,
     /// By date.
     pub(crate) list: Vec<Fact>,
+    /// The dates of changes by earlier admins that counted for nothing, and after which we
+    /// invited whoever they took out once more.
+    pub(crate) answered: Vec<u64>,
     /// Members who may not know what was changed at this time.
     pub(crate) missed: BTreeMap<u64, Vec<String>>,
 }
@@ -305,6 +309,11 @@ impl State {
         self.admin = who;
     }
 
+    /// Whether they ever were admin.
+    pub(crate) fn was_admin(&self, who: &str) -> bool {
+        self.admins.iter().any(|(_, admin)| admin == who)
+    }
+
     /// Whether they were admin at this time. Before the first we know of counts as then.
     pub(crate) fn had_admin(&self, who: &str, at: u64) -> bool {
         let last = self.admins.iter().rev().find(|(time, _)| *time <= at);
@@ -382,6 +391,42 @@ impl State {
                 }
             }
             all.extend(since.map(|since| (&**who, since, ALWAYS)));
+        }
+        all
+    }
+
+    /// Since when they have been in it without a break, as far as we know.
+    fn since(&self, who: &str) -> Option<u64> {
+        let times = self.members.get(who).filter(|_| self.has(who))?;
+        let last = times.iter().rposition(|(_, here)| !here);
+        Some(times[last.map_or(0, |last| last + 1)].0)
+    }
+
+    /// Whether they should have what was written at this time and was not sent to them: they
+    /// were a member, or we as the admin invited them soon after it.
+    fn misses(&self, who: &str, at: u64, is_admin: bool) -> bool {
+        let since = self.since(who).unwrap_or(ALWAYS);
+        at >= since || is_admin && at.saturating_add(LATE_MS) >= since
+    }
+
+    /// Who may miss messages, now that this is the state: of which time, and whether those are
+    /// all of that time, because we did not know then that they were a member, or only those
+    /// that count again.
+    pub(crate) fn behind(&self, before: &Self, me: &str) -> Vec<(String, u64, u64, bool)> {
+        let mut all = Vec::new();
+        for who in self.members().filter(|who| who != me) {
+            let since = self.since(&who).unwrap_or_default();
+            all.push((who.clone(), since.saturating_sub(LATE_MS), ALWAYS, false));
+            let times = self.members[&who].iter().map(|(time, _)| *time);
+            let before_times = before.members.get(&who).into_iter().flatten();
+            let times: BTreeSet<u64> = times.chain(before_times.map(|(time, _)| *time)).collect();
+            let ends = times.iter().skip(1).copied().chain([ALWAYS]);
+            for (from, until) in times.iter().copied().zip(ends) {
+                let knew = before.knows(&who) && before.had(&who, from);
+                if self.had(&who, from) && !knew {
+                    all.push((who.clone(), from, until, true));
+                }
+            }
         }
         all
     }
@@ -535,18 +580,20 @@ impl Facts {
     /// The state after this many.
     fn first(&self, count: usize) -> State {
         let mut state = State::default();
-        for n in (0..count).filter(|n| !self.is_denied(*n)) {
-            state.add(&self.list[n], &self.me);
+        for (n, fact) in self.list[..count].iter().enumerate() {
+            if !self.is_denied(fact, n + 1) {
+                state.add(fact, &self.me);
+            }
         }
         state
     }
 
-    /// Whether something signed later says otherwise. Who hands over was in the group, and so
+    /// Whether something signed later, from place `since` in the list, says otherwise. Who hands over was in the group, and so
     /// was the one they name. Who leaves as its admin says that it goes on, and that the next
     /// one is in it. So nothing counts that somebody dates before that and that ends it
     /// (GRP-041, GRP-046).
-    fn is_denied(&self, n: usize) -> bool {
-        let Fact { by, what, .. } = &self.list[n];
+    fn is_denied(&self, fact: &Fact, since: usize) -> bool {
+        let Fact { by, what, .. } = fact;
         let out = match what {
             What::End => None,
             What::Leave { .. } => Some(by),
@@ -562,7 +609,7 @@ impl Facts {
             } => target_pubkey,
             _ => by,
         };
-        for later in &self.list[n + 1..] {
+        for later in &self.list[since..] {
             let is_same = later.by == *by;
             let (denies, comes) = match (&later.what, out) {
                 (What::Admin { .. } | What::Leave { .. }, None) => (is_same, false),
@@ -601,6 +648,9 @@ impl Facts {
         let at = fact
             .at
             .max(start.checked_sub(1).map_or(0, |n| self.list[n].at));
+        if self.is_denied(fact, place) {
+            return false;
+        }
         match &fact.what {
             What::Leave { .. } => state.had(&fact.by, at),
             What::Remove { target_pubkey, .. } if *target_pubkey == fact.by => {
@@ -831,6 +881,27 @@ impl Room {
     /// Nobody, once it is gone.
     pub(crate) fn members(&self) -> Vec<String> {
         self.state.members().collect()
+    }
+
+    /// Whoever should have what was written at this time. With who was added, and that does
+    /// not count now: it may count again.
+    pub(crate) fn readers(&self, at: u64) -> Vec<String> {
+        let is_admin = self.admin() == self.facts.me;
+        let mut all = self.members();
+        all.retain(|who| self.state.misses(who, at, is_admin));
+        let went = self.state.went();
+        all.extend(self.facts.list.iter().filter_map(|fact| match &fact.what {
+            What::Add {
+                target_pubkey: who, ..
+            } if !self.state.has(who)
+                && went.get(&**who).is_none_or(|went| *went < fact.at)
+                && at.saturating_add(LATE_MS) >= fact.at =>
+            {
+                Some(who.clone())
+            }
+            _ => None,
+        }));
+        all
     }
 
     /// Whether the group still is as this change made it.

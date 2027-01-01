@@ -401,7 +401,7 @@ fn awaited(id: &str, readers: &str) -> [Statement; 2] {
         Statement::new(
             "UPDATE message SET state = 2 WHERE id = ?1 AND state < 2
                  AND EXISTS (SELECT 1 FROM unconfirmed WHERE message = ?1)
-                 AND NOT EXISTS (SELECT 1 FROM unconfirmed WHERE message = ?1 AND has = 0)",
+                 AND NOT EXISTS (SELECT 1 FROM awaits WHERE message = ?1)",
             [id.into()],
         ),
     ]
@@ -416,6 +416,13 @@ pub(crate) fn position(rumor: &Rumor) -> i64 {
     let ms = tag(rumor, "ms").filter(|_| tag(rumor, "group").is_none());
     let ms = ms.and_then(|ms| ms.parse().ok());
     message_position(rumor.created_at, ms, &rumor.id)
+}
+
+/// The values of all tags with this name.
+pub(crate) fn tags<'a>(rumor: &'a Rumor, name: &'a str) -> impl Iterator<Item = &'a str> {
+    let all = rumor.tags.iter();
+    let all = all.filter(move |tag| tag.len() > 1 && tag[0] == name);
+    all.map(|tag| &*tag[1])
 }
 
 /// The value of the first tag with this name.
