@@ -6,9 +6,10 @@ use std::collections::BTreeMap;
 use nostr::{Event, JsonUtil, PublicKey};
 use phantomyard_chat_protocol::crypto::HAND_OVER;
 use phantomyard_chat_protocol::numbers::group_number;
-use serde::{Deserialize, Serialize};
+use serde::{de::Error, Deserialize, Deserializer, Serialize};
 use serde_json::{json, Value as Json};
 
+use crate::groups::usable_name;
 use crate::people::json;
 use crate::records::{Entry, Group};
 use crate::store::{Row, Statement};
@@ -33,12 +34,14 @@ pub(crate) enum What {
     /// The whole group, for a new one and for a new member.
     #[serde(rename = "group_create")]
     Start {
+        #[serde(deserialize_with = "a_name")]
         group_name: String,
         /// When it got that name; 0 is at this moment.
         #[serde(default)]
         group_name_at: u64,
         #[serde(default)]
         auto: bool,
+        #[serde(deserialize_with = "keys")]
         member_pubkeys: Vec<String>,
         /// `session` for a task.
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -52,25 +55,51 @@ pub(crate) enum What {
         admin_proofs: Vec<Json>,
     },
     #[serde(rename = "group_add_member")]
-    Add { target_pubkey: String },
+    Add {
+        #[serde(deserialize_with = "a_key")]
+        target_pubkey: String,
+    },
     #[serde(rename = "group_remove_member")]
-    Remove { target_pubkey: String },
+    Remove {
+        #[serde(deserialize_with = "a_key")]
+        target_pubkey: String,
+    },
     #[serde(rename = "group_leave")]
     Leave,
     #[serde(rename = "group_info_update")]
     Name {
+        #[serde(deserialize_with = "a_name")]
         group_name: String,
         #[serde(default)]
         auto: bool,
     },
     #[serde(rename = "group_admin_transfer")]
     Admin {
+        #[serde(deserialize_with = "a_key")]
         admin_pubkey: String,
         #[serde(default)]
         proof: Option<Json>,
     },
     #[serde(rename = "group_delete")]
     End,
+}
+
+/// A change with a key or a name that cannot be one is no change.
+fn a_key<'a, D: Deserializer<'a>>(from: D) -> Result<String, D::Error> {
+    let who = key(&String::deserialize(from)?).map(|key| key.to_hex());
+    who.ok_or_else(|| D::Error::custom("no key"))
+}
+
+fn keys<'a, D: Deserializer<'a>>(from: D) -> Result<Vec<String>, D::Error> {
+    let all = Vec::<String>::deserialize(from)?;
+    let all: Option<_> = all.iter().map(|who| Some(key(who)?.to_hex())).collect();
+    all.ok_or_else(|| D::Error::custom("no key"))
+}
+
+fn a_name<'a, D: Deserializer<'a>>(from: D) -> Result<String, D::Error> {
+    let name = usable_name(&String::deserialize(from)?);
+    let name = Some(name).filter(|name| !name.is_empty());
+    name.ok_or_else(|| D::Error::custom("no name"))
 }
 
 /// What `group_chat.facts` holds.
@@ -113,6 +142,11 @@ pub(crate) fn stored() -> Statement {
 /// An id that does not contain the key of who made it (GRP-084).
 pub(crate) fn is_old(id: &str) -> bool {
     id.len() == 32
+}
+
+/// The mark of a task.
+fn is_session(kind: &Option<String>) -> bool {
+    kind.as_deref() == Some("session")
 }
 
 /// Whether it is a group's id at all, and not that of a person.
@@ -182,6 +216,7 @@ impl State {
                 group_name_at,
                 auto,
                 member_pubkeys,
+                group_kind,
                 admin_proofs,
                 ..
             } => {
@@ -194,11 +229,15 @@ impl State {
                 member_pubkeys
                     .iter()
                     .for_each(|who| self.come(who, fact.at));
-                self.call(group_name, *auto, *group_name_at);
+                let auto = *auto || is_session(group_kind) && group_name == UNNAMED;
+                let named_at = Some(*group_name_at).filter(|at| *at > 0);
+                self.call(group_name, auto, named_at.unwrap_or(fact.at));
             }
             What::Leave => self.go(&fact.by, fact.at),
             // Without an admin it is from the second in which we were invited.
-            What::Remove { target_pubkey } if is_admin || self.admin.is_empty() => {
+            What::Remove { target_pubkey }
+                if is_admin || *target_pubkey == fact.by || self.admin.is_empty() =>
+            {
                 self.go(target_pubkey, fact.at);
             }
             _ if !is_admin => {}
@@ -234,6 +273,7 @@ impl Facts {
         let state = self.until(fact.at.max(first.map_or(0, |fact| fact.at)));
         match &fact.what {
             What::Leave => state.has(&fact.by),
+            What::Remove { target_pubkey } if *target_pubkey == fact.by => state.has(&fact.by),
             _ => state.admin == fact.by,
         }
     }
@@ -336,7 +376,7 @@ impl Room {
                 ..
             } => Some((
                 fact.at,
-                group_kind.is_some(),
+                is_session(group_kind),
                 supersedes_group_id.as_deref(),
             )),
             _ => None,

@@ -6,66 +6,13 @@ use phantomyard_chat_protocol::envelope::{parse_envelope, Envelope};
 use phantomyard_chat_protocol::group_control::rumor_instant;
 use serde_json::Value as Json;
 
-use crate::groups::{usable_name, After, How, AHEAD_MS};
+use crate::groups::{After, How, AHEAD_MS};
 use crate::messages::{tag, views_in};
 use crate::receiving::handled;
 use crate::records::{Entry, Group};
 use crate::relays::Packet;
-use crate::room::{admin_after, is_group, is_old, key, Fact, Room, What, UNNAMED};
+use crate::room::{admin_after, is_group, is_old, Fact, Room, What};
 use crate::{history, reactions, sending, Core, Outside, Then, Write};
-
-/// Makes a change usable that somebody else wrote. `None` if it is damaged.
-fn checked(what: What, by: &str, at: u64) -> Option<What> {
-    let who = |who: String| Some(key(&who)?.to_hex());
-    let named = |name: String| Some(usable_name(&name)).filter(|name| !name.is_empty());
-    Some(match what {
-        What::Start {
-            group_name,
-            group_name_at,
-            auto,
-            member_pubkeys,
-            group_kind,
-            supersedes_group_id,
-            admin_proofs,
-        } => {
-            let members: Option<Vec<String>> = member_pubkeys.into_iter().map(who).collect();
-            let group_kind = group_kind.filter(|kind| kind == "session");
-            let group_name = named(group_name)?;
-            What::Start {
-                group_name_at: if group_name_at == 0 {
-                    at
-                } else {
-                    group_name_at
-                },
-                auto: auto || group_kind.is_some() && group_name == UNNAMED,
-                group_name,
-                member_pubkeys: members.filter(|all| all.iter().any(|who| who == by))?,
-                group_kind,
-                supersedes_group_id,
-                admin_proofs,
-            }
-        }
-        What::Add { target_pubkey } => What::Add {
-            target_pubkey: who(target_pubkey)?,
-        },
-        What::Remove { target_pubkey } => match who(target_pubkey)? {
-            itself if itself == by => What::Leave,
-            target_pubkey => What::Remove { target_pubkey },
-        },
-        What::Name { group_name, auto } => What::Name {
-            group_name: named(group_name)?,
-            auto,
-        },
-        What::Admin {
-            admin_pubkey,
-            proof,
-        } => What::Admin {
-            admin_pubkey: who(admin_pubkey)?,
-            proof,
-        },
-        What::Leave | What::End => what,
-    })
-}
 
 impl Core {
     /// Takes in what someone wrote in a group, or about one.
@@ -88,14 +35,12 @@ impl Core {
         }
         let change = serde_json::from_value(said.clone()).ok();
         if let Some(what) = change.filter(|_| is_control) {
-            return match checked(what, by, at) {
-                // Nobody can prove that they may change one with an old-style id.
-                Some(what) if !is_old(&group) => {
-                    let by = by.to_owned();
-                    self.take_in_fact(event, rumor, (group, Fact { at, by, what }), out);
-                }
-                _ => self.ignore(envelope, out),
-            };
+            // Nobody can prove that they may change one with an old-style id.
+            if is_old(&group) {
+                return self.ignore(envelope, out);
+            }
+            let by = by.to_owned();
+            return self.take_in_fact(event, rumor, (group, Fact { at, by, what }), out);
         }
         if self.people.is_blocked(by) {
             return self.ignore(envelope, out);
@@ -178,7 +123,9 @@ impl Core {
                 return self.ignore(envelope, out);
             }
             let invited = |members: &Vec<String>, proofs: &Vec<Json>| {
-                members.contains(&me) && admin_after(&group, proofs).as_ref() == Some(&by)
+                members.contains(&me)
+                    && members.contains(&by)
+                    && admin_after(&group, proofs).as_ref() == Some(&by)
             };
             matches!(&fact.what, What::Start { member_pubkeys, admin_proofs, .. }
                 if known && invited(member_pubkeys, admin_proofs))
