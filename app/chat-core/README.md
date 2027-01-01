@@ -143,6 +143,9 @@ up with the same group, and a change from someone who was not admin at that mome
   - Only news that was not here yet does this, so nothing is told again after a restart or at a later change.
   - **A date of its own for what is passed on.** The admin of now cannot sign for the time before, so `pass_on` sends the news with a later date, and `asOf` says when it was changed.
     Every app compares by `asOf`. So it undoes nothing that was changed in between, also if that comes later. Today's app does not know `asOf` and goes by the later date.
+  - **From when messages count** is `asOf` too, for a leaving and for an addition, whoever passes it on. A leaving ends the stay of that time and no later one (`State::left_before`): that begins
+    when somebody is added again. A list in an invitation is no such addition, because its writer may not have known of the leaving. An `asOf` from before 2020, or from before the group
+    was made, is damaged: then the date of the news counts. The admin also passes on a leaving that they hear of after they removed that person.
 - **An old-style id** (GRP-084) has no key in it, so nobody can prove to be admin. Such a group can be read and deleted on the own
   devices, and every change to it is ignored. If its record is deleted while a live group of the same admin names it in
   `supersededGroupIds`, it was replaced and stays.
@@ -295,6 +298,10 @@ A message that has failed is not in memory any more; only "try again" brings it 
   still waiting of the earlier conversation does not reach that person any more.
 - Somebody who leaves without knowing the newest admin, when those who were admin before have left too, or never hear of it: the newest admin and whom they invite still have them as a
   member until they remove them. It is the same if the newest admin had just removed them and added them again.
+- Somebody who left and was added again before the admin heard of the leaving: who was not told of it by themselves may still see what they wrote in between. The admin does not pass it on, because
+  for who knows of the addition only by the list in their invitation, that person would be out.
+- A device that knows a group only from the record of the account: that has who is in it now, and no dates. So nothing is shown of who left before, and all of who came back.
+- Who was invited later cannot know when the group was made, or when the others came. If a wrong `asOf` of a leaving is from before that, everything that person wrote goes out of sight there. This app never sends one.
 - Somebody who was admin, and leaves the group before they hear of a new member: what they changed without knowing that member may be missing there.
 - A message that is too large for any envelope is given up for the new member. If it is edited to a short one just then, before the store has noted that, it does not go either.
 - A task gets its name from its first text (GRP-022). That is the name of the group then: it is sent, and stays, also if the message is deleted.

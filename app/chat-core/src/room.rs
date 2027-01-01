@@ -1,7 +1,7 @@
 //! What a group is. Every member keeps the changes that counted and works out from
 //! them, in the order of their dates, what the group is now. So it does not matter in
 //! which order they arrive (GRP-040, GRP-042, GRP-045, GRP-048).
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use nostr::{Event, JsonUtil, PublicKey};
 use phantomyard_chat_protocol::crypto::HAND_OVER;
@@ -16,6 +16,9 @@ use crate::store::{Row, Statement};
 
 /// As far as a number in the store goes.
 const ALWAYS: u64 = i64::MAX as u64;
+/// No group is older: 2020, in milliseconds. A leaving from before it is a damaged date, such
+/// as 0 or one in seconds.
+const EARLIEST: u64 = 1_577_836_800_000;
 /// The name of a task that has none. Shown as "New task" (GRP-022).
 pub(crate) const UNNAMED: &str = "New session";
 
@@ -145,6 +148,8 @@ pub(crate) struct State {
     admins: Vec<(u64, String)>,
     /// When each came and went, in order.
     members: BTreeMap<String, Vec<(u64, bool)>>,
+    /// Who was added, and when: a list of all members may have them without that.
+    added: BTreeSet<(String, u64)>,
     /// As of when each was last added or went, other than in a list of all members.
     moved: BTreeMap<String, (u64, bool)>,
     pub(crate) proofs: Vec<Json>,
@@ -179,13 +184,23 @@ pub(crate) fn is_group(id: &str) -> bool {
 }
 
 impl State {
-    /// Whether they came.
-    fn come(&mut self, who: &str, at: u64, as_of: u64) -> bool {
+    /// Whether they came. `is_sure` is not for a list by somebody who may not know that they left.
+    fn come(&mut self, who: &str, as_of: u64, is_sure: bool) -> bool {
+        let out = self.moved.get(who).filter(|(_, here)| !here);
         // In the same second, going wins (DEL-065).
-        let gone =
-            matches!(self.moved.get(who), Some((gone, false)) if gone / 1000 >= as_of / 1000);
+        let gone = out.is_some_and(|(gone, _)| gone / 1000 >= as_of / 1000);
         if !gone {
-            self.note(who, at, true);
+            if out.is_some() {
+                self.note(who, as_of, true);
+            } else {
+                // They are here. This may be about an earlier stay, which ended.
+                let times = self.members.entry(who.into()).or_default();
+                let place = times.partition_point(|(time, _)| *time <= as_of);
+                times.insert(place, (as_of, true));
+            }
+            if is_sure {
+                self.added.insert((who.into(), as_of));
+            }
         }
         !gone
     }
@@ -197,16 +212,50 @@ impl State {
         times.push((at, here));
     }
 
-    /// `left` may be later than the change that says so: then what they wrote until then
-    /// counts. For all else they are out as of the change.
+    /// They left before the change that says so. That ends the stay of that time, and
+    /// nothing of a later one: that begins when they are added again.
+    fn left_before(&mut self, who: &str, left: u64) {
+        let Some(times) = self.members.get_mut(who) else {
+            return;
+        };
+        let split = times.partition_point(|(time, _)| *time <= left);
+        let mut later = times.split_off(split);
+        let is_added = |time: u64| self.added.contains(&(who.to_owned(), time));
+        if times.is_empty() {
+            // All we know is later. In a list they were there before it too.
+            if !later
+                .first()
+                .is_some_and(|(time, here)| *here && !is_added(*time))
+            {
+                *times = later;
+                return;
+            }
+            times.push((left, true));
+        }
+        times.push((left, false));
+        later.retain(|(time, here)| !here || time / 1000 > left / 1000 && is_added(*time));
+        times.append(&mut later);
+    }
+
+    /// `left` is when they really left, before or after the change that says so: what they
+    /// wrote until then counts. For all else they are out as of the change.
     fn go(&mut self, who: &str, (at, left): (u64, u64), as_of: u64) {
+        let came = self.moved.get(who).filter(|(_, here)| *here);
+        let again = came
+            .map(|(came, _)| came / 1000)
+            .filter(|came| *came > as_of / 1000);
+        if left < at && again.is_none_or(|came| came > left / 1000) {
+            self.left_before(who, left);
+        }
         // Was added again since.
-        if matches!(self.moved.get(who), Some((came, true)) if came / 1000 > as_of / 1000) {
+        if again.is_some() {
             return;
         }
         let before = self.moved.get(who).map_or(0, |(time, _)| *time);
         self.moved.insert(who.into(), (as_of.max(before), false));
-        self.note(who, left, false);
+        if left >= at || !self.went().contains_key(who) {
+            self.note(who, left.max(at), false);
+        }
         // Every app chooses the same new admin (GRP-047).
         if self.admin == who {
             let next = self.members().next();
@@ -336,8 +385,10 @@ impl State {
                 } else if !is_admin {
                     return;
                 }
+                // The one that made the group has the date of its first name.
+                let is_first = *group_name_at == fact.at;
                 for who in member_pubkeys {
-                    self.come(who, fact.at, fact.at);
+                    self.come(who, fact.at, is_first);
                 }
                 let auto = *auto || is_session(group_kind) && group_name == UNNAMED;
                 let named_at = Some(*group_name_at).filter(|at| *at > 0);
@@ -350,7 +401,7 @@ impl State {
                 as_of,
                 said_at,
             } if is_admin || *target_pubkey == fact.by || self.admin.is_empty() => {
-                let left = as_of.unwrap_or(0).max(fact.at);
+                let left = as_of.filter(|left| *left >= EARLIEST).unwrap_or(fact.at);
                 let since = since(as_of).min(said_at.unwrap_or(ALWAYS));
                 self.go(target_pubkey, (fact.at, left), since);
             }
@@ -359,7 +410,7 @@ impl State {
                 target_pubkey,
                 as_of,
             } => {
-                if self.come(target_pubkey, fact.at, since(as_of)) {
+                if self.come(target_pubkey, since(as_of), true) {
                     let moved = (since(as_of), true);
                     self.moved.insert(target_pubkey.clone(), moved);
                 }

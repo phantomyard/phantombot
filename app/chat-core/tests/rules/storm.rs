@@ -80,33 +80,46 @@ fn facts(world: &mut World, device: usize, group: &str) -> Vec<Value> {
 /// Whether `who` was in the group at this time, or at the first we know of them. Worked
 /// out here once more, so that the storm does not ask the code that it tests.
 fn was_in(facts: &[Value], who: &str, at: i64) -> bool {
-    let (mut is_in, mut left) = (None, 0);
+    // When each coming was, and whether it is only a list. Who made that may not know that
+    // they had left. And as of when each going was said, and when it was.
+    let (mut comings, mut goings) = (Vec::new(), Vec::new());
     for fact in facts {
         let time = fact["at"].as_i64().unwrap();
-        if time > at && is_in.is_some() {
-            break;
-        }
-        let kind = fact["type"].as_str().unwrap();
+        let real = fact["asOf"].as_i64().unwrap_or(time);
         let named = fact["targetPubkey"] == *who;
-        let invited = || {
-            fact["memberPubkeys"]
-                .as_array()
-                .unwrap()
-                .contains(&who.into())
-        };
-        if kind == "group_leave" && fact["by"] == *who || kind == "group_remove_member" && named {
-            left = time;
-            // They may have left after the time of who tells it.
-            if fact["asOf"].as_i64().unwrap_or(0) <= at {
-                is_in = Some(false);
+        match fact["type"].as_str().unwrap() {
+            "group_leave" if fact["by"] == *who => goings.push((time, time)),
+            "group_remove_member" if named => {
+                goings.push((fact["saidAt"].as_i64().unwrap_or(time), real));
             }
-        } else if (kind == "group_add_member" && named || kind == "group_create" && invited())
-            && time / 1000 > left / 1000
-        {
-            is_in = Some(true);
+            "group_add_member" if named => comings.push((real.min(time), false)),
+            "group_create" => {
+                let all = fact["memberPubkeys"].as_array().unwrap();
+                if all.contains(&who.into()) {
+                    comings.push((time, fact["groupNameAt"] != time));
+                }
+            }
+            _ => {}
         }
     }
-    is_in == Some(true)
+    // In the same second, going wins.
+    let seconds = |time: i64| time / 1000;
+    let is_before = |(said, left): &(i64, i64), came: i64, is_list: bool| {
+        let added =
+            |(one, list): &(i64, bool)| !list && seconds(*one) > seconds(*left) && *one <= came;
+        is_list && *left < came && *said >= came && !comings.iter().any(added)
+    };
+    let ends = |going: &&(i64, i64), came: i64, is_list: bool| {
+        let (said, left) = **going;
+        seconds(left) >= seconds(came) && seconds(said) >= seconds(came)
+            || is_before(going, came, is_list)
+    };
+    let first = comings.iter().map(|(came, _)| *came).min();
+    comings.iter().any(|(came, is_list)| {
+        let mut ending = goings.iter().filter(|going| ends(going, *came, *is_list));
+        // Before the first that we know of them counts as then.
+        (*came <= at || Some(*came) == first) && !ending.any(|(_, left)| *left <= at)
+    })
 }
 
 fn members(world: &World, device: usize, group: &str) -> Vec<usize> {
@@ -156,6 +169,8 @@ fn storm(seed: u64) {
     let mut claims: Vec<Claim> = Vec::new();
     // What a relay took from somebody who left a moment later.
     let mut early: Vec<String> = Vec::new();
+    // What they wrote after it, and when they had left.
+    let mut late: BTreeMap<String, u64> = BTreeMap::new();
     for n in 0..70 {
         let who = random.gen_range(0..4);
         let device = devices[who];
@@ -233,13 +248,22 @@ fn storm(seed: u64) {
                 let gave = facts.iter().rfind(|fact| fact["adminPubkey"] == *admin);
                 let gave = gave.map(|fact| fact["by"].as_str().unwrap().to_owned());
                 let gave = gave.filter(|gave| all.contains(gave) && *gave != id(NAMES[who]));
+                // Somebody whom that device of theirs does not know: the admin of now, if who was
+                // it before can tell them, or another one.
+                let other = all
+                    .iter()
+                    .find(|one| **one != admin && **one != id(NAMES[who]));
+                let unknown = match n % 4 {
+                    1 => gave.map(|_| admin.clone()),
+                    3 => other.cloned(),
+                    _ => None,
+                };
                 let away = world.relays.iter().any(|relay| relay.away);
-                if gave.is_none() || away || n % 2 == 0 {
+                let Some(unknown) = unknown.filter(|_| !away) else {
                     world.command(device, Command::LeaveGroup { group });
                     continue;
-                }
-                // A device of theirs does not know who is admin now, and leaves between
-                // two texts from the other.
+                };
+                // It leaves between two texts from the other.
                 for relay in &mut world.relays {
                     relay.announces_nothing = true;
                 }
@@ -273,10 +297,12 @@ fn storm(seed: u64) {
                     };
                     if went_out && part == "early" {
                         early.push(sent_one.text.clone());
+                    } else if part == "late" {
+                        late.insert(sent_one.text.clone(), left);
                     }
                     sent.push(sent_one);
                 }
-                let told: Vec<String> = all.into_iter().filter(|who| *who != admin).collect();
+                let told: Vec<String> = all.into_iter().filter(|who| *who != unknown).collect();
                 let mut tags = vec![vec!["control", "true"], vec!["group", &group]];
                 tags.extend(told.iter().map(|who| vec!["p", &**who]));
                 let tags: Vec<&[&str]> = tags.iter().map(|tag| &**tag).collect();
@@ -530,6 +556,15 @@ fn storm(seed: u64) {
                     let (has, name) = (stored.contains(&sent.text), NAMES[number]);
                     let counts = was_in(&facts, &id(NAMES[sent.by]), *at);
                     assert!(counts || !has, "seed {seed}: {name} has {}", sent.text);
+                    if let Some(left) = late.get(&sent.text) {
+                        let who = id(NAMES[sent.by]);
+                        let tells = |fact: &Value| {
+                            fact["by"] == *who && fact["at"] == *left
+                                || fact["targetPubkey"] == *who && fact["asOf"] == *left
+                        };
+                        let knows = facts.iter().any(tells);
+                        assert!(!knows || !has, "seed {seed}: {name} has {}", sent.text);
+                    }
                     // Who hears that they were removed loses what no relay has yet.
                     let went_out = !went(sent.by)
                         || early.contains(&sent.text)

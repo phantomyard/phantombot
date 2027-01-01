@@ -129,15 +129,18 @@ impl Core {
         if let What::Remove {
             target_pubkey,
             as_of,
-            ..
+            said_at,
         } = &mut fact.what
         {
             // Nobody can tell a leaving before it. The date of the envelope says when they
-            // told it, whenever it gets here. And when we are out, that is at once.
+            // told it, whenever it gets here.
             let sent = event.created_at.as_secs().saturating_mul(1000);
             let most = sent.saturating_add(999 + AHEAD_MS);
-            if as_of.is_some_and(|left| left > last && (left > most || *target_pubkey == me)) {
-                *as_of = None;
+            as_of.take_if(|left| *left > last && *left > most);
+            // When we are out, that is as of the news. An invitation after `asOf` still wins.
+            if *target_pubkey == me {
+                let left = as_of.take().filter(|left| *left <= last);
+                *said_at = left.into_iter().chain(*said_at).min();
             }
             last = last.max(as_of.unwrap_or(0));
         }
@@ -171,7 +174,20 @@ impl Core {
         let mut packets = Vec::new();
         if room.is_live() && before.is_live() {
             packets = self.catch_up(&before, &room, fact.at);
-            if room.face() != before.face() {
+            // Who was out already may have left before that.
+            let left = match &fact.what {
+                What::Leave { .. } => Some((&fact.by, fact.at)),
+                What::Remove {
+                    target_pubkey,
+                    as_of,
+                    ..
+                } => Some((target_pubkey, as_of.unwrap_or(fact.at))),
+                _ => None,
+            };
+            let earlier = left.is_some_and(|(who, left)| {
+                before.state.had(who, left) && !room.state.had(who, left)
+            });
+            if earlier || room.face() != before.face() {
                 packets.extend(self.pass_on(&mut room, rumor, fact, out));
             }
         }

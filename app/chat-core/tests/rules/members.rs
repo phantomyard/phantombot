@@ -1920,27 +1920,356 @@ fn dora_hears(news: &[(&str, Value, u64)], left: u64, writes: &[u64], counting: 
         true => &["anna", "ben", "carl", "dora"],
         false => &["anna", "carl", "dora"],
     };
+    in_every_order("dora", &events, ("dora", members), counting, counting.len());
+}
+
+/// Gives these to a new device of `who`, in every order. Then the group has this admin and
+/// these members, and of Ben's texts, each named by its time, only the `counting` ones are
+/// there, so many of them unread.
+fn in_every_order(
+    who: &str,
+    events: &[Event],
+    (admin, members): (&str, &[&str]),
+    counting: &[u64],
+    unread: usize,
+) {
+    let group = own_id("anna");
     let counting: Vec<String> = counting.iter().map(u64::to_string).collect();
-    for (n, order) in orders(&events).iter().enumerate() {
+    let check = |(n, order): (usize, &Vec<Event>)| {
         let mut world = World::new();
-        world.sleep(20_000);
-        let dora = match n % 2 {
-            0 => hears(&mut world, "dora", order),
-            _ => hears_between_restarts(&mut world, "dora", order),
+        world.sleep(40_000);
+        let device = match n % 2 {
+            0 => hears(&mut world, who, order),
+            _ => hears_between_restarts(&mut world, who, order),
         };
         for _ in 0..2 {
-            let expected = faced("Harbour", "dora", members);
-            assert_eq!(face(&world, dora, &group), expected);
-            assert_eq!(world.stored(dora, &group), counting);
-            let unread = world.chat(dora, &group).unwrap().unread;
-            assert_eq!(unread, counting.len() as i64);
-            world.restart(dora);
+            let expected = faced("Harbour", admin, members);
+            assert_eq!(face(&world, device, &group), expected);
+            assert_eq!(world.stored(device, &group), counting);
+            let row = world.chat(device, &group).unwrap();
+            assert_eq!(row.unread, unread as i64);
+            let last = row.last.as_ref().map(|last| last.text.clone());
+            assert_eq!(last.as_ref(), counting.last());
+            world.restart(device);
             world.settle();
         }
         let to_ben = sent_to(&world, "ben");
-        world.write(dora, &group, "Hello");
+        world.write(device, &group, "Hello");
         world.settle();
-        assert_eq!(sent_to(&world, "ben") > to_ben, stays);
+        assert_eq!(sent_to(&world, "ben") > to_ben, members.contains(&"ben"));
+    };
+    let orders = orders(events);
+    std::thread::scope(|scope| {
+        for first in 0..4 {
+            let some = orders.iter().enumerate().skip(first).step_by(4);
+            scope.spawn(move || some.for_each(check));
+        }
+    });
+}
+
+/// What Gus hears of Anna's group: changes, each with who wrote it and when, and Ben's texts.
+fn to_gus(news: &[(&str, Value, u64)], writes: &[u64]) -> Vec<Event> {
+    let (group, now) = (own_id("anna"), World::new().now());
+    let news = news.iter().map(|(by, what, at)| {
+        let what = what.clone();
+        control(by, "gus", &group, what, now + at)
+    });
+    let writes = writes
+        .iter()
+        .map(|at| text("ben", "gus", &group, &at.to_string(), now + at));
+    news.chain(writes).collect()
+}
+
+/// A change that really was at `as_of`.
+fn as_of(mut what: Value, as_of: u64) -> Value {
+    what["asOf"] = (World::new().now() + as_of).into();
+    what
+}
+
+const WITH_BEN: [&str; 4] = ["anna", "ben", "dora", "gus"];
+const WITHOUT: [&str; 3] = ["anna", "dora", "gus"];
+
+/// Gus hears only from Anna, or only from Dora whom Anna told, that Ben left. Ben himself may
+/// tell him too.
+#[test]
+fn del_065_grp_045_what_was_written_after_a_leaving_goes_also_for_who_is_told_later() {
+    let whole = ("anna", create("Harbour", &WITH_BEN), 1_000);
+    let hands_over = handed("anna", "dora", &own_id("anna"), World::new().now() + 4_000);
+    let hands_over = ("anna", hands_over, 4_000);
+    let mut twice = as_of(removed("ben"), 6_000);
+    twice["saidAt"] = (World::new().now() + 3_999).into();
+    let writes = [3_000, 5_000, 7_000, 13_000];
+    let told = ("anna", as_of(removed("ben"), 6_000), 12_000);
+    let counting = [3_000, 5_000];
+    let events = to_gus(&[whole.clone(), told.clone()], &writes);
+    in_every_order("gus", &events, ("anna", &WITHOUT), &counting, 2);
+    let leave = ("ben", json!({"type": "group_leave"}), 6_000);
+    let events = to_gus(&[whole.clone(), told, leave], &writes);
+    in_every_order("gus", &events, ("anna", &WITHOUT), &counting, 2);
+    let events = to_gus(&[whole, hands_over, ("dora", twice, 12_000)], &writes);
+    in_every_order("gus", &events, ("dora", &WITHOUT), &counting, 2);
+}
+
+/// Ben left, was added, and perhaps removed and added once more. Then older news comes, with
+/// a later date.
+#[test]
+fn del_065_grp_045_older_news_changes_nothing_about_a_later_stay() {
+    let whole = ("anna", create("Harbour", &WITH_BEN), 1_000);
+    let leave = ("ben", json!({"type": "group_leave"}), 5_000);
+    let adds = |at| ("anna", added("ben"), at);
+    let removes = ("anna", removed("ben"), 20_000);
+    let left = ("anna", as_of(removed("ben"), 5_000), 30_000);
+    let writes = [3_000, 6_000, 12_000, 21_000];
+    let counting = [3_000, 12_000];
+    for news in [
+        vec![
+            whole.clone(),
+            leave.clone(),
+            adds(10_000),
+            removes.clone(),
+            left.clone(),
+        ],
+        vec![whole.clone(), adds(10_000), removes.clone(), left.clone()],
+    ] {
+        let events = to_gus(&news, &writes);
+        in_every_order("gus", &events, ("anna", &WITHOUT), &counting, 2);
+    }
+    let events = to_gus(&[whole.clone(), adds(10_000), left], &writes[..3]);
+    in_every_order("gus", &events, ("anna", &WITH_BEN), &counting, 2);
+    // An addition counts from when it was, too.
+    let late = ("anna", as_of(added("ben"), 10_000), 30_000);
+    let events = to_gus(&[whole.clone(), leave.clone(), late.clone()], &writes[..3]);
+    in_every_order("gus", &events, ("anna", &WITH_BEN), &counting, 2);
+    let news = [whole, leave, removes, adds(25_000), late];
+    let events = to_gus(&news, &[3_000, 12_000, 21_000, 26_000]);
+    let counting = [3_000, 12_000, 26_000];
+    in_every_order("gus", &events, ("anna", &WITH_BEN), &counting, 3);
+}
+
+/// Anna invites Gus and does not know that Ben has left. He gets the earlier conversation.
+#[test]
+fn del_065_grp_043_who_is_invited_after_a_leaving_keeps_what_was_before_it() {
+    let (group, now) = (own_id("anna"), World::new().now());
+    let given: Vec<String> = [3_000, 6_000].map(|at| format!("{at:064x}")).to_vec();
+    let items = [
+        (&*given[0], "ben", now + 3_000, "3000"),
+        (&*given[1], "ben", now + 6_000, "6000"),
+    ];
+    let gives = history("gus", &items);
+    let gives = control("anna", "gus", &group, gives, now + 10_001);
+    let whole = ("anna", create("Harbour", &WITH_BEN), 10_000);
+    let left = ("anna", as_of(removed("ben"), 5_000), 12_000);
+    let mut events = to_gus(&[whole.clone(), left.clone()], &[11_000]);
+    events.push(gives.clone());
+    in_every_order("gus", &events, ("anna", &WITHOUT), &[3_000], 0);
+    // Ben is added once more.
+    let back = ("anna", added("ben"), 14_000);
+    let mut events = to_gus(&[whole, left, back], &[11_000, 15_000]);
+    events.push(gives);
+    in_every_order("gus", &events, ("anna", &WITH_BEN), &[3_000, 15_000], 1);
+}
+
+/// A date that cannot be one hides nothing that was there.
+#[test]
+fn del_065_grp_049_a_damaged_date_of_a_leaving_hides_nothing_older() {
+    let whole = |at| ("anna", create("Harbour", &WITH_BEN), at);
+    let writes = [3_000, 6_000, 13_000];
+    let seconds = World::new().now() / 1000;
+    for (damaged, is_out) in [
+        (json!(0), true),
+        (json!(seconds), true),
+        (json!(-5), false),
+        (json!("yesterday"), false),
+    ] {
+        let mut left = removed("ben");
+        left["asOf"] = damaged;
+        let events = to_gus(&[whole(1_000), ("anna", left, 12_000)], &writes);
+        match is_out {
+            true => in_every_order("gus", &events, ("anna", &WITHOUT), &writes[..2], 2),
+            // It cannot be read at all, as any damaged change (GRP-003).
+            false => in_every_order("gus", &events, ("anna", &WITH_BEN), &writes, 3),
+        }
+    }
+    // Before the group was made, and before Ben was added to it.
+    let now = World::new().now();
+    let mut made = create("Harbour", &WITH_BEN);
+    made["groupNameAt"] = (now + 2_000).into();
+    let left = ("anna", as_of(removed("ben"), 1_000), 12_000);
+    let events = to_gus(&[("anna", made, 2_000), left.clone()], &writes);
+    in_every_order("gus", &events, ("anna", &WITHOUT), &writes[..2], 2);
+    let made = ("anna", create("Harbour", &WITHOUT), 500);
+    let events = to_gus(&[made, ("anna", added("ben"), 2_000), left], &writes);
+    in_every_order("gus", &events, ("anna", &WITH_BEN), &writes, 3);
+}
+
+/// Carl was admin and added Ben. Anna was admin after him and says that Ben left before that.
+#[test]
+fn grp_041_045_a_later_admin_ends_no_later_stay() {
+    let now = World::new().now();
+    let all = ["anna", "ben", "carl", "dora", "gus"];
+    let group = own_id("anna");
+    let news = [
+        ("anna", create("Harbour", &all), 1_000),
+        ("anna", handed("anna", "carl", &group, now + 2_000), 2_000),
+        ("carl", added("ben"), 4_000),
+        ("carl", handed("carl", "anna", &group, now + 5_000), 5_000),
+        ("anna", as_of(removed("ben"), 3_000), 6_000),
+    ];
+    let events = to_gus(&news, &[2_500, 3_500, 7_000]);
+    in_every_order("gus", &events, ("anna", &all), &[2_500, 7_000], 2);
+}
+
+/// News about Gus himself takes the group from him as of its own date, as before.
+#[test]
+fn del_060_grp_045_the_own_group_goes_as_of_the_date_of_the_news() {
+    let whole = |at| ("anna", create("Harbour", &WITH_BEN), at);
+    let out = ("anna", as_of(removed("gus"), 5_000), 12_000);
+    // A list is no adding, whichever comes first.
+    for order in orders(&to_gus(&[whole(1_000), whole(8_000), out.clone()], &[])) {
+        let mut world = World::new();
+        world.sleep(40_000);
+        let gus = hears(&mut world, "gus", &order);
+        assert!(world.chat(gus, &own_id("anna")).is_none());
+        // Nothing of it stays. What waits is an envelope that cannot be read.
+        assert!(world.tables_with(gus, "Harbour").is_empty());
+    }
+    let news = [whole(1_000), ("anna", added("gus"), 8_000), out];
+    let mut world = World::new();
+    world.sleep(40_000);
+    let gus = hears(&mut world, "gus", &to_gus(&news, &[]));
+    assert!(world.chat(gus, &own_id("anna")).is_some());
+}
+
+/// Anna removes Ben, and hears only then that he had left before. He did not tell Gus.
+#[test]
+fn del_065_grp_046_who_was_removed_after_they_had_left_was_out_from_then() {
+    let mut world = World::new();
+    let [anna, carl, gus] = ["anna", "carl", "gus"].map(|who| world.device(who));
+    world.settle();
+    let group = world.group(anna, "Harbour", &["ben", "carl", "gus"]);
+    world.wait(3_000);
+    let left = world.now();
+    for who in ["anna", "carl", "gus"] {
+        for (words, at) in [("Before", left - 1_000), ("After", left + 1_000)] {
+            world.deliver(text("ben", who, &group, words, at));
+        }
+    }
+    world.wait(5_000);
+    world.command(anna, remove(&group, "ben"));
+    world.wait(5_000);
+    assert_eq!(world.stored(gus, &group), ["Before", "After"]);
+    let before = ["gus", "carl"].map(|who| sent_to(&world, who));
+    for who in ["anna", "carl"] {
+        let leave = json!({"type": "group_leave"});
+        world.deliver(names("ben", who, &group, leave, &["anna", "carl"], left));
+    }
+    world.wait(5_000);
+    for _ in 0..2 {
+        // The one that Carl got is from Ben.
+        let after = ["gus", "carl"].map(|who| sent_to(&world, who));
+        assert_eq!(after, [before[0] + 1, before[1] + 1]);
+        for device in [anna, carl, gus] {
+            assert_eq!(world.stored(device, &group), ["Before"]);
+            world.sql(device, "DELETE FROM handled", &[]);
+            world.restart(device);
+        }
+        world.replay(0);
+        world.wait(5_000);
+    }
+}
+
+/// What hangs on a message that goes, goes with it, and comes back with it once.
+#[test]
+fn del_065_what_hangs_on_a_message_from_after_a_leaving_goes_too() {
+    for restarts in [false, true] {
+        let mut world = World::new();
+        world.sleep(40_000);
+        let group = own_id("anna");
+        let whole = ("anna", create("Harbour", &WITH_BEN), 1_000);
+        let gus = hears(&mut world, "gus", &to_gus(&[whole], &[3_000, 12_000]));
+        let after = world.sql(gus, "SELECT id FROM message WHERE text = '12000'", &[]);
+        let after = after[0].text(0).unwrap().to_owned();
+        let react = json!({"type": "group_reaction", "targetEventId": after, "emoji": "👍"});
+        world.deliver(to_gus(&[("dora", react, 12_500)], &[]).remove(0));
+        let answer = Command::Send {
+            chat: group.clone(),
+            text: "An answer".into(),
+            reply_to: Some(after.clone()),
+        };
+        world.command(gus, answer);
+        world.settle();
+        world.command(
+            gus,
+            Command::MarkRead {
+                chat: group.clone(),
+            },
+        );
+        world.deliver(text(
+            "ben",
+            "gus",
+            &group,
+            "13000",
+            World::new().now() + 13_000,
+        ));
+        world.settle();
+        assert_eq!(world.chat(gus, &group).unwrap().unread, 1);
+        world.changes(gus);
+        let left = ("anna", as_of(removed("ben"), 5_000), 15_000);
+        world.deliver(to_gus(&[left], &[]).remove(0));
+        world.settle();
+        let gone = |change: &Change| matches!(change, Change::Deleted { ids } if ids.len() == 2 && ids.contains(&after));
+        assert!(world.changes(gus).iter().any(gone));
+        let row = world.chat(gus, &group).unwrap();
+        assert!(row.unread == 0 && row.last.as_ref().unwrap().text == "An answer");
+        assert_eq!(find(&mut world, gus, words("12000")).0, 0);
+        assert_eq!(find(&mut world, gus, words("3000")).0, 1);
+        if restarts {
+            world.restart(gus);
+            world.settle();
+        }
+        // He had been added again before he wrote them.
+        world.deliver(to_gus(&[("anna", added("ben"), 10_000)], &[]).remove(0));
+        world.settle();
+        for _ in 0..2 {
+            let mut stored = world.stored(gus, &group);
+            stored.sort();
+            assert_eq!(stored, ["12000", "13000", "3000", "An answer"]);
+            assert_eq!(world.chat(gus, &group).unwrap().unread, 1);
+            let (count, found) = find(&mut world, gus, words("12000"));
+            assert!(count == 1 && found[0].reactions.len() == 1);
+            world.restart(gus);
+            world.settle();
+        }
+    }
+}
+
+/// Gus is the admin and adds Emil, but no relay takes the earlier conversation. Then Anna,
+/// who was admin, tells when Ben left.
+#[test]
+fn del_065_grp_043_what_waits_for_a_new_member_goes_out_as_it_counts_then() {
+    let mut world = World::new();
+    let emil = world.device("emil");
+    world.knows(emil, "gus", None);
+    world.sleep(40_000);
+    let (group, now) = (own_id("anna"), World::new().now());
+    let news = [
+        ("anna", create("Harbour", &WITH_BEN), 1_000),
+        ("anna", handed("anna", "gus", &group, now + 8_000), 8_000),
+    ];
+    let gus = hears(&mut world, "gus", &to_gus(&news, &[3_000, 6_000]));
+    world.relays[0].refuses_for = Some("emil".into());
+    world.command(gus, add(&group, &["emil"]));
+    world.settle();
+    let left = ("anna", as_of(removed("ben"), 5_000), 7_000);
+    world.deliver(to_gus(&[left], &[]).remove(0));
+    world.settle();
+    world.relays[0].refuses_for = None;
+    world.wait(600_000);
+    assert_eq!(world.stored(gus, &group), ["3000"]);
+    assert_eq!(world.stored(emil, &group), ["3000"]);
+    let expected = faced("Harbour", "gus", &["anna", "dora", "emil", "gus"]);
+    for device in [gus, emil] {
+        assert_eq!(face(&world, device, &group), expected);
     }
 }
 
