@@ -609,7 +609,7 @@ fn sort_out(group: &str, came: &[String], behind: &[Behind], now: u64) -> [State
             columns!(),
             ", unread AND position > coalesce((SELECT elsewhere FROM read_position
                  WHERE read_position.chat = outside.chat), 0)
-             FROM outside WHERE chat = ?1 ORDER BY given_at ON CONFLICT DO NOTHING RETURNING id"
+             FROM outside WHERE chat = ?1 ON CONFLICT DO NOTHING RETURNING id"
         )),
         outgoing(Some((group, came))),
         // What we noted while another one was admin is for us to tell now. That one may never

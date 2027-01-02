@@ -119,16 +119,14 @@ impl Packet {
         })
     }
 
-    /// The closed envelope with the last date that is not after this, in milliseconds. None if that
-    /// is over: see [`crate::deletes::forget_outside`].
+    /// The closed envelope with the last date that is not after this, in milliseconds.
     fn closed(&self, now: u64) -> Option<Event> {
         let now = now / 1000;
         let last = self.sealed.iter().rfind(|(at, ..)| *at <= now);
         let (at, id, sig) = last.or(self.sealed.first())?;
         let mut event = json!(self.event);
         (event["created_at"], event["id"], event["sig"]) = (json!(at), json!(id), json!(sig));
-        let is_old = at + DAY < now;
-        serde_json::from_value(event).ok().filter(|_| !is_old)
+        serde_json::from_value(event).ok()
     }
 
     pub(crate) fn is_older(&self) -> bool {

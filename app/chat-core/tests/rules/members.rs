@@ -5858,7 +5858,8 @@ fn grp_043_044_what_is_given_again_out_of_sight_follows_the_same_rule() {
 
 /// Ben, the first admin, hands over to Anna and leaves, and she hears of the hand-over last. Until then
 /// Carl seems to be the next admin, also to himself, and sends her the same text as Ben, and later.
-/// When it turns out that he never was admin, what Ben sent still counts.
+/// When it turns out that he never was admin, what Ben sent still counts, also if something else in the
+/// group has changed in between.
 #[test]
 fn grp_043_044_what_the_admin_sent_on_counts_also_if_another_one_sent_it_after_that() {
     let (group, now) = (own_id("ben"), World::new().now());
@@ -5873,7 +5874,9 @@ fn grp_043_044_what_the_admin_sent_on_counts_also_if_another_one_sent_it_after_t
         by("carl", gives(), 9_000),
         by("ben", gave, 5_000),
     ];
-    for order in orders(&events) {
+    for mut order in orders(&events) {
+        let last = order.iter().position(|one| *one == events[4]).unwrap();
+        order.insert(last, by("carl", named("Quay"), 10_000));
         let mut world = World::new();
         world.sleep(60_000);
         let anna = hears(&mut world, "anna", &order);
@@ -5881,4 +5884,47 @@ fn grp_043_044_what_the_admin_sent_on_counts_also_if_another_one_sent_it_after_t
         assert_eq!(admin, id("anna"));
         assert_eq!(world.stored(anna, &group), ["Hello"]);
     }
+}
+
+/// Anna sent Ben an older text, and so did Dora, the next admin. Ben reacts to it while no relay takes
+/// that, and then it goes out of sight. He deletes Dora, and her copy goes, but not the other one. So
+/// when the text is back, the reaction still goes out.
+#[test]
+fn grp_043_044_del_065_what_waits_about_a_text_stays_with_the_other_copy() {
+    let (group, now) = (own_id("anna"), World::new().now());
+    let by = |who: &str, what: Value, at: u64| control(who, "ben", &group, what, now + at);
+    let number = "7".repeat(64);
+    let gives = || history("ben", &[(&number, "carl", now + 4_000, "Hello")]);
+    let mut world = World::new();
+    world.sleep(60_000);
+    let start = [
+        by(
+            "anna",
+            create("Harbour", &["anna", "ben", "carl", "dora"]),
+            0,
+        ),
+        by("anna", gives(), 6_000),
+        by("anna", handed("anna", "dora", &group, now + 7_000), 7_000),
+        by("dora", gives(), 8_000),
+    ];
+    let ben = hears(&mut world, "ben", &start);
+    world.relays[0].refuses = true;
+    let react = Command::React {
+        id: number.clone(),
+        emoji: "👍".into(),
+        on: true,
+    };
+    world.command(ben, react);
+    world.settle();
+    world.deliver(by("anna", removed("carl"), 1_000));
+    world.settle();
+    assert!(world.stored(ben, &group).is_empty());
+    world.command(ben, Command::DeleteContact { id: id("dora") });
+    world.settle();
+    world.deliver(by("anna", added("carl"), 3_000));
+    world.settle();
+    assert_eq!(world.stored(ben, &group), ["Hello"]);
+    world.relays[0].refuses = false;
+    world.wait(1_500_000);
+    assert_eq!(controls_to(&world, "anna", "group_reaction"), 1);
 }

@@ -156,7 +156,6 @@ BEGIN
     reply_to, edited_at, state, unread, given_by, given_at)
   VALUES (new.id, new.chat, new.sender, new.written_at, new.position, new.text, new.folded,
     new.file, new.reply_to, new.edited_at, new.state, new.unread, new.given_by, new.given_at);
-  DELETE FROM outside WHERE id = new.id AND new.given_by IS NULL AND given_by IS NOT NULL;
   SELECT RAISE(IGNORE);
 END;
 -- The same admin sends it on again: what they say last.
