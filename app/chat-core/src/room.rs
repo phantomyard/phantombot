@@ -49,6 +49,10 @@ pub(crate) enum What {
         auto: bool,
         #[serde(deserialize_with = "keys")]
         member_pubkeys: Vec<String>,
+        /// When each was added last, as far as its sender knows. Who left after that is out, also
+        /// if its sender did not know it.
+        #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+        added_at: BTreeMap<String, u64>,
         /// `session` for a task.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         group_kind: Option<String>,
@@ -157,6 +161,8 @@ pub(crate) struct Facts {
     pub(crate) removed: bool,
     /// We deleted it for everyone.
     pub(crate) ended: bool,
+    /// How we left it ourselves: who was added and is not among those we told has to hear it.
+    pub(crate) left: Option<Fact>,
     /// The same of a group that we knew only by the word of who invited us. It keeps such an
     /// invitation out and no other: the real group may have the same id.
     pub(crate) said_gone: u64,
@@ -183,6 +189,8 @@ pub(crate) struct State {
     members: BTreeMap<String, Vec<(u64, bool)>>,
     /// Who was added, and when: a list of all members may have them without that.
     added: BTreeSet<(String, u64)>,
+    /// When each was added last, if we know: see `added_at` in [`What::Start`].
+    added_at: BTreeMap<String, u64>,
     /// As of when each was last added or went, other than in a list of all members.
     moved: BTreeMap<String, (u64, bool)>,
     /// Signed hand-overs and leavings, each by the admin whom the one before names.
@@ -251,8 +259,21 @@ impl State {
         !gone
     }
 
+    fn added_last(&mut self, who: &str, at: u64) {
+        let last = self.added_at.entry(who.into()).or_default();
+        *last = at.max(*last);
+    }
+
+    /// Whether they are out if they left then: we know when they were added last, and it was
+    /// before that.
+    pub(crate) fn ends(&self, who: &str, left: u64) -> bool {
+        let added = self.added_at.get(who);
+        added.is_some_and(|added| added / 1000 <= left / 1000)
+    }
+
     /// They were added then.
     fn join(&mut self, who: &str, at: u64) {
+        self.added_last(who, at);
         if self.come(who, at, true) {
             // An older addition does not take back a later one.
             let before = self.moved.get(who).map_or(0, |(time, _)| *time);
@@ -501,6 +522,7 @@ impl State {
                 group_name_at,
                 auto,
                 member_pubkeys,
+                added_at,
                 group_kind,
                 admin_proofs,
                 is_said,
@@ -548,7 +570,21 @@ impl State {
                 // The one that made the group has the date of its first name.
                 let is_first = *group_name_at == fact.at;
                 for who in member_pubkeys {
-                    if who == me {
+                    let added = added_at.get(who).copied();
+                    match added.or(is_first.then_some(fact.at)) {
+                        Some(added) => self.added_last(who, added.min(fact.at)),
+                        // They may have been added again since what we know.
+                        None => drop(self.added_at.remove(who)),
+                    }
+                    let out = self.moved.get(who).filter(|(_, here)| !here);
+                    let left = out.map(|(left, _)| *left);
+                    if let Some(left) = left.filter(|left| who != me && self.ends(who, *left)) {
+                        // What they wrote before it still counts.
+                        let times = self.members.entry(who.clone()).or_default();
+                        if times.iter().all(|(_, here)| !here) {
+                            times.insert(0, (left, true));
+                        }
+                    } else if who == me {
                         // We were not only in a list: they invited us.
                         self.join(me, fact.at);
                     } else {
@@ -1061,6 +1097,10 @@ impl Room {
             group_name_at: self.state.named_at,
             auto: self.state.auto,
             member_pubkeys: self.members(),
+            added_at: {
+                let all = self.state.added_at.clone().into_iter();
+                all.filter(|(who, _)| self.state.has(who)).collect()
+            },
             group_kind: self.is_task().then(|| "session".into()),
             supersedes_group_id: None,
             admin_proofs: self.state.proofs.clone(),
@@ -1090,6 +1130,7 @@ impl Room {
                 group_name_at: named.unwrap_or(0) * 1000,
                 auto: is_task && more("autoName").is_none_or(|name| *name == *data.name),
                 member_pubkeys: data.members.clone(),
+                added_at: BTreeMap::new(),
                 group_kind: is_task.then(|| "session".into()),
                 supersedes_group_id: None,
                 admin_proofs: proofs.cloned().unwrap_or_default(),
@@ -1129,6 +1170,11 @@ impl Room {
             let is_said = self.state.is_said;
             self.facts.removed = !is_own && self.state.over.is_none();
             self.facts.ended = is_own && self.state.over.is_some();
+            let mut facts = self.facts.list.iter();
+            let left = facts.find(|fact| {
+                fact.at == gone && fact.by == me && matches!(fact.what, What::Leave { .. })
+            });
+            self.facts.left = left.cloned();
             self.facts.list.retain(|fact| {
                 let ended = matches!(fact.what, What::End | What::Remove { .. });
                 fact.at / 1000 > news / 1000 || is_said && ended && fact.at == news

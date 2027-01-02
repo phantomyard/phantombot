@@ -2646,10 +2646,10 @@ fn grp_046_050_the_new_admin_hears_who_left_without_knowing_them() {
         for device in [anna, carl, dora] {
             assert_eq!(face(&world, device, &group), expected);
         }
-        // Ben did not tell the admin. So whoever knows it does, once, and nobody else is told. Carl
-        // has a copy of what he sends.
+        // Ben did not tell the admin. So whoever knows it does, once, and nobody else is told: Anna,
+        // Carl, who has a copy of what he sends, and Ben, who hears of her only now.
         let after = ["dora", "carl"].map(|who| sent_to(&world, who));
-        assert_eq!(after, [before[0] + 2, before[1] + 1]);
+        assert_eq!(after, [before[0] + 3, before[1] + 1]);
         let to_ben = sent_to(&world, "ben");
         world.write(dora, &group, "Hello");
         world.settle();
@@ -4390,6 +4390,60 @@ pub fn controls_to(world: &World, reader: &str, kind: &str) -> usize {
     let opened = events.filter_map(|event| unwrap_nip17(event, &keys(reader)).ok());
     let content = opened.filter_map(|rumor| serde_json::from_str::<Value>(&rumor.content).ok());
     content.filter(|content| content["type"] == kind).count()
+}
+
+/// Anna adds Carl and leaves. Ben leaves too, and hears only after that of Carl. So Carl is alone
+/// there, and Ben tells him. If Ben left before Carl was added, it counts if Anna's list says that
+/// she added Ben before that, and not if she added him again since or if her app does not say it, or
+/// not any more in a later list.
+#[test]
+fn grp_046_who_left_tells_whom_they_did_not_know() {
+    let all = [
+        (2_000, None, false, true),
+        (8_000, Some(0), false, true),
+        (8_000, Some(7_000), false, false),
+        (8_000, None, false, false),
+        (8_000, Some(0), true, false),
+    ];
+    for (at, added_at, again, is_alone) in all {
+        for restarts in [false, true] {
+            let case = format!("{at} {added_at:?} {again} {restarts}");
+            let (mut world, now) = (World::new(), World::new().now());
+            let (ben, carl) = (world.device("ben"), world.device("carl"));
+            world.settle();
+            let group = own_id("anna");
+            let say = |to: &str, what: Value, at: u64| control("anna", to, &group, what, now + at);
+            world.deliver(say("ben", create("Harbour", &["anna", "ben"]), 0));
+            let mut whole = create("Harbour", &["anna", "ben", "carl"]);
+            if let Some(added_at) = added_at {
+                whole["addedAt"] = json!({ id("ben"): now + added_at });
+            }
+            world.deliver(say("carl", whole, at));
+            if again {
+                let whole = create("Harbour", &["anna", "ben", "carl"]);
+                world.deliver(say("carl", whole, 8_500));
+            }
+            world.wait(5_000);
+            let chat = group.clone();
+            world.command(ben, Command::LeaveGroup { group: chat });
+            world.wait(5_000);
+            world.deliver(say(
+                "carl",
+                left("anna", "carl", &group, now + 9_000),
+                9_000,
+            ));
+            if restarts {
+                world.restart(ben);
+                world.settle();
+            }
+            world.deliver(say("ben", added("carl"), at));
+            world.wait(60_000);
+            let (_, _, members) = face(&world, carl, &group).unwrap();
+            assert_eq!(!members.contains(&id("ben")), is_alone, "{case}");
+            assert!(!members.contains(&id("anna")), "{case}");
+            assert_eq!(face(&world, ben, &group), None, "{case}");
+        }
+    }
 }
 
 /// Anna handed over, and another device of hers that does not know it ends the group or takes

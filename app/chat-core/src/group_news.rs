@@ -223,26 +223,21 @@ impl Core {
         if room.was_taken(&fact.what) {
             room.facts.gone = room.facts.gone.min(fact.at.saturating_sub(1_000));
         }
+        if let What::Add { target_pubkey, .. } = &fact.what {
+            if known && !room.is_live() {
+                self.tell_end(&mut room, target_pubkey, fact.at, out);
+            }
+        }
         if room.is_over(fact.at) {
-            return match &fact.what {
-                // We deleted it and did not know them, so nobody told them.
-                What::Add { target_pubkey, .. } if room.facts.ended && known => {
-                    let to: Vec<_> = self.reader(target_pubkey).into_iter().collect();
-                    let packets = self.say(&room, &What::End, (&to, &to), room.facts.gone);
-                    let saves = packets.iter().map(|packet| packet.save(None));
-                    let batch = [handled(&envelope)].into_iter().chain(saves);
-                    let batch = batch.chain(views_in(&[], &group)).collect();
-                    let mut write = Write::new(envelope, batch);
-                    write.packets = packets;
-                    self.keep(write, out);
-                }
-                _ => self.ignore(envelope, out),
-            };
+            return self.ignore(envelope, out);
         }
         // Somebody else may say who knows of it too.
         let heard = room.facts.hears(&mut fact);
         let counts = if room.is_live() {
-            let is_older = fact.at / 1000 < start;
+            // Who invited us may not have known that they left.
+            let has_left =
+                matches!(fact.what, What::Leave { .. }) && room.state.ends(&fact.by, fact.at);
+            let is_older = fact.at / 1000 < start && !has_left;
             // A better proof counts also if it is older. Then the rest from that time may too.
             let is_better = room.state.gives_way(&fact.what);
             also.take_if(|also| room.facts.list.contains(also));
@@ -318,6 +313,34 @@ impl Core {
             went,
             how: How::Heard { by_other },
         }));
+        self.keep(write, out);
+    }
+
+    /// We deleted this group or left it, and now hear that somebody is in it whom we did not know.
+    /// So nobody told them, and perhaps nobody else is there who knows.
+    fn tell_end(&mut self, room: &mut Room, who: &str, at: u64, out: &mut Outside) {
+        let is_over = room.is_over(at);
+        let what = match room.facts.left.as_mut().map(|fact| &mut fact.what) {
+            _ if room.facts.ended && is_over => What::End,
+            Some(What::Leave {
+                proof: Some(proof),
+                told,
+            }) if !told.iter().any(|one| one == who) => {
+                told.push(who.into());
+                What::Signed {
+                    proof: proof.clone(),
+                }
+            }
+            _ => return,
+        };
+        let to: Vec<_> = self.reader(who).into_iter().collect();
+        let packets = self.say(room, &what, (&to, &to), room.facts.gone);
+        let saves = packets.iter().map(|packet| packet.save(None));
+        let batch = [room.save()].into_iter().chain(saves);
+        let batch = batch.chain(views_in(&[], &room.entry.id)).collect();
+        let mut write = Write::new(format!("end {} {who}", room.entry.id), batch);
+        write.packets = packets;
+        self.rooms.insert(room.entry.id.clone(), room.clone());
         self.keep(write, out);
     }
 

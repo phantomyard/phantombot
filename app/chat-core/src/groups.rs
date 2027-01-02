@@ -177,6 +177,7 @@ impl Core {
             group_name_at: now,
             auto: task,
             member_pubkeys: all,
+            added_at: Default::default(),
             group_kind: task.then(|| "session".into()),
             supersedes_group_id: None,
             admin_proofs: Vec::new(),

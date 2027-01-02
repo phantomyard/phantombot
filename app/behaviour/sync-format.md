@@ -113,6 +113,8 @@ Today's app does not know these fields. It keeps `adminProofs` and `adminIsSaid`
 
 **Who got a change of a group.** Today's app writes a change, an edit, a delete or a reaction in a group once for each reader: each is a message of its own, and its only `p` label is that reader. So it does not say who else got it. This app writes it once, with a `p` label for everybody who gets it, and adds the label `["named", "all"]`, which says so. Today's app ignores that label. Without it, a change counts as sent to all members whom its writer knew, and only a leaving is passed on. A text needs no label: both apps name all readers in it.
 
+**When each member was added.** An invitation (`group_create`) from this app has a new field `addedAt`: `{"<public key>": <milliseconds>}`, when each member was added last, as far as its sender knows. Who it is not known of is not in it. Its sender may not know that somebody has left. If a leaving comes that is from before the invitation, it counts if it is not from before that date. Without the date it does not count, because they may have been added again. Today's app ignores the field.
+
 **An older message that was edited.** In the older messages for a new member (`group_history_backfill`) the `payload` of each has the text as it is now. New: `editedAt` in there, in **milliseconds**, if it was edited. Today's app ignores it.
 
 ## 2c. Read state
