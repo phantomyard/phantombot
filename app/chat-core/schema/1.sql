@@ -214,11 +214,7 @@ CREATE TRIGGER message_given_last BEFORE INSERT ON message WHEN EXISTS (SELECT 1
   AND EXISTS (SELECT 1 FROM reign WHERE chat = new.chat
     AND who = new.given_by AND new.given_at >= since AND new.given_at < until)
 BEGIN
-  -- If the row of the one in `message` is still there, `sort_out` is just taking it back, and looks
-  -- for that row: then the row of the new one stays too.
-  DELETE FROM outside WHERE id = new.id AND given_by = new.given_by AND given_at = new.given_at
-    AND NOT EXISTS (SELECT 1 FROM message AS m JOIN outside AS o USING (id, given_by, given_at)
-      WHERE id = new.id);
+  -- If the new one is there, `sort_out` is just taking it back, looks for its row, and deletes it then.
   INSERT INTO outside (id, chat, sender, written_at, position, text, folded, file,
     reply_to, edited_at, state, unread, given_by, given_at)
   SELECT id, chat, sender, written_at, position, text, folded, file,

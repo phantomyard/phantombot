@@ -6054,6 +6054,111 @@ fn grp_043_044_the_words_do_not_depend_on_which_comes_first() {
                 world.settle();
             }
             assert_eq!(world.stored(ben, &group), [expected]);
+            let own = "SELECT given_by IS NULL FROM message WHERE id = ?1";
+            let is_own = world.sql(ben, own, &[&number])[0].integer(0);
+            assert_eq!(is_own, Ok(i64::from(expected == "Own")));
         }
     }
+}
+
+/// Anna sends Ben an older text of Carl, once or twice, and hands over to him. Ben thinks that Carl was
+/// out when he wrote it, and invites Gus. Then he hears that Carl was in: Gus gets it.
+#[test]
+fn grp_043_what_is_back_goes_on_however_often_it_was_given() {
+    let (group, now) = (own_id("anna"), World::new().now());
+    let by = |what: Value, at: u64| control("anna", "ben", &group, what, now + at);
+    let number = "7".repeat(64);
+    let gives = || history("ben", &[(&number, "carl", now + 4_000, "Hello")]);
+    for times in [1, 2] {
+        let mut world = World::new();
+        world.sleep(60_000);
+        let mut start = vec![
+            by(create("Harbour", &["anna", "ben", "carl", "dora"]), 0),
+            by(removed("carl"), 1_000),
+            by(gives(), 5_000),
+            by(gives(), 6_000),
+            by(handed("anna", "ben", &group, now + 7_000), 7_000),
+        ];
+        if times == 1 {
+            start.remove(3);
+        }
+        let ben = hears(&mut world, "ben", &start);
+        world.knows(ben, "gus", None);
+        let members = vec![id("gus")];
+        world.command(
+            ben,
+            Command::AddMembers {
+                group: group.clone(),
+                members,
+            },
+        );
+        world.wait(5_000);
+        assert_eq!(controls_to(&world, "gus", "group_history_backfill"), 0);
+        world.deliver(by(added("carl"), 3_000));
+        world.wait(5_000);
+        assert_eq!(world.stored(ben, &group), ["Hello"]);
+        assert_eq!(
+            controls_to(&world, "gus", "group_history_backfill"),
+            1,
+            "{times}"
+        );
+    }
+}
+
+/// Ben has an older text of Carl in `outside`, because he thinks that Carl was out. Anna sends it again
+/// with the same date and an edit: that is there when Carl turns out to have been in. A few of what
+/// she sends are kept, however often she does it. And what she says was edited, after she had handed
+/// over, changes nothing of what the next admin sent.
+#[test]
+fn grp_043_044_what_is_kept_out_of_sight_of_one_text() {
+    let (group, now) = (own_id("anna"), World::new().now());
+    let by = |who: &str, what: Value, at: u64| control(who, "ben", &group, what, now + at);
+    let number = "7".repeat(64);
+    let gives = |words: &str, edited: Option<u64>| {
+        let mut all = history("ben", &[(&number, "carl", now + 3_500, words)]);
+        let edited = edited.map(|at| now + at);
+        let words = json!({"type": "text", "content": words, "timestamp": now + 3_500,
+            "editedAt": edited});
+        all["historyItems"][0]["payload"] = words.to_string().into();
+        all
+    };
+    let everyone = ["anna", "ben", "carl", "dora"];
+    let out = [
+        by("anna", create("Harbour", &everyone), 0),
+        by("anna", removed("carl"), 1_000),
+    ];
+    let rows = "SELECT count(*) FROM outside WHERE id = ?1";
+
+    let mut world = World::new();
+    world.sleep(60_000);
+    let ben = hears(&mut world, "ben", &out);
+    world.deliver(by("anna", gives("First", None), 5_000));
+    world.deliver(by("anna", gives("Edited", Some(4_000)), 5_000));
+    world.settle();
+    assert_eq!(world.sql(ben, rows, &[&number])[0].integer(0), Ok(1));
+    world.deliver(by("anna", added("carl"), 3_000));
+    world.settle();
+    assert_eq!(world.stored(ben, &group), ["Edited"]);
+
+    let mut world = World::new();
+    world.sleep(60_000);
+    let ben = hears(&mut world, "ben", &out);
+    for n in 0..12 {
+        world.deliver(by("anna", gives("First", None), 5_000 + n * 1_000));
+        world.settle();
+    }
+    assert_eq!(world.sql(ben, rows, &[&number])[0].integer(0), Ok(10));
+
+    let mut world = World::new();
+    world.sleep(60_000);
+    let hand = handed("anna", "dora", &group, now + 7_000);
+    let events = [
+        out[0].clone(),
+        by("anna", gives("False", Some(7_900)), 8_000),
+        by("anna", hand, 7_000),
+        by("dora", gives("First", None), 9_000),
+        by("dora", named("Quay"), 10_000),
+    ];
+    let ben = hears(&mut world, "ben", &events);
+    assert_eq!(world.stored(ben, &group), ["First"]);
 }
