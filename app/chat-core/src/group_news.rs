@@ -359,10 +359,16 @@ impl Core {
             What::Remove { target_pubkey, .. } => vec![target_pubkey.clone()],
             _ => return,
         };
-        lost.retain(|who| room.state.has(who) && !room.state.was_added_after(who, fact.at));
         let answered = &room.facts.answered;
+        lost.retain(|who| {
+            let mut all = answered.iter().filter(|(at, ..)| *at == fact.at);
+            // Later news may say that there was one more.
+            let is_answered = all.any(|(.., all)| all.contains(who));
+            let is_in = room.state.has(who) && !room.state.was_added_after(who, fact.at);
+            is_in && !is_answered
+        });
         let is_ours = room.is_live() && room.admin() == me && room.state.was_admin(&fact.by);
-        if is_ours && !lost.is_empty() && answered.len() < 10 && !answered.contains_key(&fact.at) {
+        if is_ours && !lost.is_empty() && answered.len() < 10 {
             self.add_members(&room.entry.id, lost, How::Again(fact.at), out);
         }
     }

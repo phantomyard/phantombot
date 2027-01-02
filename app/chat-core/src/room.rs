@@ -170,7 +170,7 @@ pub(crate) struct Facts {
     pub(crate) list: Vec<Fact>,
     /// The dates of changes by earlier admins that counted for nothing, and after which we
     /// invited whoever they took out once more: when, and whom.
-    pub(crate) answered: BTreeMap<u64, (u64, Vec<String>)>,
+    pub(crate) answered: Vec<(u64, u64, Vec<String>)>,
     /// Members who may not know of a change, by its key.
     pub(crate) missed: BTreeMap<String, Vec<String>>,
 }
@@ -672,9 +672,9 @@ impl Facts {
     /// When we last gave them what a new member gets: when they came, or later, if they lost
     /// the group by a change that counted for nothing.
     fn invited(&self, who: &str, since: u64) -> u64 {
-        let all = self.answered.values();
-        let theirs = all.filter(|(_, all)| all.iter().any(|one| one == who));
-        theirs.map(|(at, _)| *at).fold(since, u64::max)
+        let all = self.answered.iter();
+        let theirs = all.filter(|(.., all)| all.iter().any(|one| one == who));
+        theirs.map(|(_, at, _)| *at).fold(since, u64::max)
     }
 
     pub(crate) fn until(&self, at: u64) -> State {
@@ -1057,8 +1057,8 @@ impl Room {
     /// The date with which we last invited them again, after a change that counted for nothing.
     pub(crate) fn invited_again(&self, who: &str) -> Option<u64> {
         let all = self.facts.answered.iter();
-        let theirs = all.filter(|(_, (_, all))| all.iter().any(|one| one == who));
-        theirs.map(|(at, _)| self.again_at(*at)).max()
+        let theirs = all.filter(|(.., all)| all.iter().any(|one| one == who));
+        theirs.map(|(at, ..)| self.again_at(*at)).max()
     }
 
     /// Our other devices hear everything themselves, unless they lost the group and we invited them

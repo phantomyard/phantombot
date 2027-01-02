@@ -6306,6 +6306,7 @@ fn grp_043_044_msg_100_old_words_stay_nowhere() {
     let again = by("anna", gives("First", None), 6_000);
     let next = by("dora", gives("First", None), 8_000);
     let given = by("anna", gives("New", Some(5_500)), 6_500);
+    let after = by("dora", gives("New", Some(7_500)), 8_000);
     let back = by("anna", added("carl"), 3_000);
     let middle = edit("carl", "First, edited", 4_500);
     for (is_out, events) in [
@@ -6313,6 +6314,7 @@ fn grp_043_044_msg_100_old_words_stay_nowhere() {
         (false, vec![&one, &again, &new]),
         (false, vec![&one, &hand, &next, &new]),
         (false, vec![&one, &given]),
+        (false, vec![&one, &again, &hand, &after]),
         (false, vec![&one, &middle, &given]),
         (true, vec![&one, &new, &back]),
         (true, vec![&one, &again, &new, &back]),
@@ -6330,9 +6332,11 @@ fn grp_043_044_msg_100_old_words_stay_nowhere() {
                 start.push(by("anna", added("carl"), 15_000));
             }
             let ben = hears(&mut world, "ben", &start);
-            let mut is_edited = false;
+            let mut heard = Vec::new();
             for event in order {
-                is_edited |= [&new, &given].contains(&&event);
+                heard.push(event.clone());
+                let has = |one: &Event| heard.contains(one);
+                let is_edited = has(&new) || has(&given) || has(&after) && has(&hand);
                 world.deliver(event);
                 world.settle();
                 if is_edited {
@@ -6441,5 +6445,52 @@ fn grp_044_del_082_a_later_delete_takes_nothing_from_one_that_counts() {
                 assert_eq!(left, expected, "{first}, order {n}");
             }
         }
+    }
+}
+
+/// Anna adds Dora, deletes the group, and hands over to Ben from a device that knows of neither. So that
+/// delete counts for nothing, and Ben invites again who had lost the group by it. He hears only after
+/// that, or before it, that Dora was there too: then she is invited as well, and nobody twice.
+#[test]
+fn grp_046_who_was_there_by_late_news_is_invited_again_too() {
+    let (group, now) = (own_id("anna"), World::new().now());
+    let first = ["anna", "ben", "carl"];
+    let with_dora = ["anna", "ben", "carl", "dora"];
+    let to = |to: &str, what: Value, at: u64| control("anna", to, &group, what, now + at);
+    let end = json!({"type": "group_delete"});
+    let events = [
+        to("ben", end.clone(), 3_000),
+        to("ben", handed("anna", "ben", &group, now + 4_000), 4_000),
+        to("ben", added("dora"), 2_000),
+    ];
+    let place = |order: &[Event], n: usize| order.iter().position(|one| *one == events[n]);
+    // If Ben hears of the delete before the hand-over, he has lost the group himself (../../README.md).
+    let mut all = orders(&events);
+    all.retain(|order| place(order, 1) < place(order, 0));
+    for (n, order) in all.into_iter().enumerate() {
+        let mut world = World::new();
+        world.sleep(60_000);
+        let start = [to("ben", create("Harbour", &first), 0)];
+        let ben = hears(&mut world, "ben", &start);
+        let start = [
+            to("dora", create("Harbour", &with_dora), 2_000),
+            to("dora", end.clone(), 3_000),
+        ];
+        let dora = hears(&mut world, "dora", &start);
+        assert!(world.chat(dora, &group).is_none());
+        for event in order {
+            world.deliver(event);
+            world.settle();
+            if n % 2 == 0 {
+                world.restart(ben);
+            }
+        }
+        world.wait(600_000);
+        let there = faced("Harbour", "ben", &with_dora);
+        for device in [ben, dora] {
+            assert_eq!(face(&world, device, &group), there, "order {n}");
+        }
+        assert_eq!(controls_to(&world, "dora", "group_create"), 2, "order {n}");
+        assert_eq!(controls_to(&world, "carl", "group_create"), 1, "order {n}");
     }
 }

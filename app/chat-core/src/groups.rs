@@ -309,7 +309,7 @@ impl Core {
         }
         if let How::Again(at) = how {
             let now = self.next_time(out);
-            room.facts.answered.insert(at, (now, members));
+            room.facts.answered.push((at, now, members));
         }
         self.save_room(room, packets, how, out);
     }
