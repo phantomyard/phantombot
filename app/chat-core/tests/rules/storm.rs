@@ -17,9 +17,9 @@ use crate::world::{id, keys, World};
 const NAMES: [&str; 4] = ["anna", "ben", "carl", "dora"];
 const SEEDS: u64 = 120;
 /// They found a fault once. (Those below `SEEDS` too: 7, 28, 52, 55, 75, 82 and 111.)
-const FOUND: [u64; 19] = [
-    194, 199, 342, 395, 445, 495, 524, 603, 675, 833, 1151, 1169, 1243, 1397, 1420, 1551, 1572,
-    1741, 1967,
+const FOUND: [u64; 22] = [
+    194, 199, 342, 395, 445, 495, 524, 561, 603, 675, 833, 936, 1151, 1169, 1243, 1397, 1420, 1551,
+    1572, 1741, 1967, 2214,
 ];
 
 struct Sent {

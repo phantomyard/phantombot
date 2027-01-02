@@ -161,37 +161,37 @@ impl Core {
         id: &str,
         out: &Outside,
     ) -> Option<Statement> {
+        let (me, at, now) = (self.me(), rumor_instant(rumor), self.next_time(out));
         let room = self.rooms.get(chat)?;
-        let (me, at) = (self.me(), rumor_instant(rumor));
         let named = named(rumor)?;
         let mut rows = Vec::new();
         for (who, since, invited) in room.readers(at, self.began) {
             // Who was out after it, or lost the group, does not have it any more.
             let has = named.contains(&who) && at >= invited;
             if who != me && !has && (who != rumor.pubkey || at < invited) {
-                rows.push((who, true, since, invited));
+                let date = if room.can_only(&who, invited) {
+                    invited
+                } else {
+                    now
+                };
+                rows.push((who, date, since, invited));
             }
         }
         let strangers = named.into_iter().filter(|who| !room.state.has(who));
-        rows.extend(strangers.map(|who| (who, false, 0, 0)));
+        rows.extend(strangers.map(|who| (who, 0, 0, 0)));
         if rows.is_empty() {
             return None;
         }
         Some(Statement::new(
             concat!(
                 "INSERT INTO older (chat, reader, message, at)
-                 SELECT ?1, value ->> 0, ?2, iif(value ->> 1, ?3, 0) FROM json_each(?4)
+                 SELECT ?1, value ->> 0, ?2, value ->> 1 FROM json_each(?3)
                  WHERE EXISTS (SELECT 1 FROM live WHERE id = ?1) AND changes() > 0
                      AND NOT EXISTS (SELECT 1 FROM message AS m WHERE id = ?2 AND ",
                 too_old!("m", "value ->> 2", "value ->> 3"),
                 ") ON CONFLICT DO NOTHING"
             ),
-            [
-                chat.into(),
-                id.into(),
-                (self.next_time(out) as i64).into(),
-                (&*json!(rows).to_string()).into(),
-            ],
+            [chat.into(), id.into(), (&*json!(rows).to_string()).into()],
         ))
     }
 
@@ -203,15 +203,16 @@ impl Core {
         (by, at): (&str, u64),
         out: &Outside,
     ) -> Option<Statement> {
-        let rows = self.rooms.get(chat)?.came_later(self.began);
+        let now = self.next_time(out);
+        let rows = self.rooms.get(chat)?.came_later(self.began, now);
         if rows.is_empty() {
             return None;
         }
         Some(Statement::new(
             concat!(
                 "INSERT INTO older (chat, reader, message, at)
-                 SELECT ?1, value ->> 0, m.id, ?3 FROM json_each(?2) JOIN message AS m
-                     ON m.chat = ?1 AND given_by = ?4 AND given_at = ?5
+                 SELECT ?1, value ->> 0, m.id, value ->> 4 FROM json_each(?2) JOIN message AS m
+                     ON m.chat = ?1 AND given_by = ?3 AND given_at = ?4
                  WHERE written_at >= value ->> 1 AND written_at < value ->> 3 AND NOT (",
                 too_old!("m", "value ->> 2", "value ->> 3"),
                 ") ON CONFLICT DO NOTHING"
@@ -219,7 +220,6 @@ impl Core {
             [
                 chat.into(),
                 (&*json!(rows).to_string()).into(),
-                (self.next_time(out) as i64).into(),
                 by.into(),
                 (at as i64).into(),
             ],

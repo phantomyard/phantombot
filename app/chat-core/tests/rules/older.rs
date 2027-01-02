@@ -7,7 +7,7 @@ use phantomyard_chat_protocol::crypto::unwrap_nip17;
 use serde_json::{json, Value};
 
 use crate::groups::{control, create, text};
-use crate::members::{added, controls_to, handed, history, own_id, removed, writes};
+use crate::members::{added, controls_to, handed, history, orders, own_id, removed, writes};
 use crate::ticks::by_hand;
 use crate::world::{id, keys, World};
 
@@ -899,6 +899,89 @@ fn grp_043_045_what_reaches_the_admin_after_somebody_is_back_goes_to_them() {
         let count = |words: &str| got.iter().filter(|text| *text == words).count();
         let counts = ["late", "sent on", "new"].map(count);
         assert_eq!(counts, [1, 1, 0], "{restarts}");
+    }
+}
+
+/// Ben adds Emil, takes Dora out and adds her again. Then he hands over to Anna, who may have had
+/// Carl's text from before that all the time. Ben may get it only now, and may not send it on
+/// any more. So Anna does, in every order (storm seeds 561, 734, 936, 2214).
+#[test]
+fn grp_043_046_a_new_admin_gives_what_the_one_before_may_not_have() {
+    let (group, now) = (own_id("ben"), World::new().now() - 20_000);
+    let news = |content: Value, at: u64| control("ben", "anna", &group, content, now + at);
+    let everyone = ["anna", "ben", "carl", "dora"];
+    let said = |words: &str, all: &[&str], at| writes("carl", "anna", &group, words, all, now + at);
+    let events = [
+        news(create("Harbour", &everyone), 0),
+        said("before", &everyone, 1_000),
+        news(removed("dora"), 3_000),
+        news(added("dora"), 6_000),
+        news(added("emil"), 8_000),
+        said("since", &[&everyone[..], &["emil"]].concat(), 10_000),
+        news(handed("ben", "anna", &group, now + 12_000), 12_000),
+    ];
+    let shuffled = orders(&events).into_iter().take(40);
+    for (n, order) in [events.to_vec()].into_iter().chain(shuffled).enumerate() {
+        let mut world = World::new();
+        let anna = world.device("anna");
+        world.settle();
+        for event in order {
+            world.deliver(event);
+            world.settle();
+            if n % 2 == 1 {
+                world.restart(anna);
+                world.settle();
+            }
+        }
+        world.wait(LONG);
+        for who in ["dora", "emil"] {
+            let mut got = texts(world.relays[0].events.iter(), who);
+            // Who seemed to be out for a moment may get what they have.
+            got.retain(|text| text != "since");
+            assert_eq!(got, ["before"], "{who} {n}");
+        }
+    }
+}
+
+/// Anna adds Dora, perhaps again after taking her out, and makes her the admin. Carl's text from
+/// before that gets to Anna only now. Nobody else may give it to Dora, so Anna does, as of when
+/// she was admin (storm seed 936).
+#[test]
+fn grp_043_046_who_made_somebody_admin_gives_them_what_comes_late() {
+    for (again, restarts) in [(false, false), (false, true), (true, false), (true, true)] {
+        let mut world = World::new();
+        let dora = world.device("dora");
+        let mut it = harbour_in(world, 1);
+        let (group, member) = (it.groups[0].clone(), id("dora"));
+        let mut others = vec!["anna", "ben"];
+        let mut at = it.world.now();
+        it.world.wait(5_000);
+        if again {
+            others.push("dora");
+            it.adds(0, &["dora"]);
+            it.world.wait(5_000);
+            at = it.world.now();
+            it.world.wait(5_000);
+            let (group, member) = (group.clone(), member.clone());
+            it.command(Command::RemoveMember { group, member });
+            it.world.wait(5_000);
+        }
+        it.adds(0, &["dora"]);
+        it.world.wait(LONG);
+        let chat = group.clone();
+        it.command(Command::MakeAdmin {
+            group: chat,
+            member,
+        });
+        it.world.wait(5_000);
+        it.restart_if(restarts);
+        it.hears(writes("carl", "anna", &group, "late", &others, at));
+        it.world.wait(LONG);
+        let got = it.got("dora");
+        let got = got.iter().filter(|text| *text == "late").count();
+        assert_eq!(got, 1, "{again} {restarts}");
+        let has = "SELECT 1 FROM message WHERE text = 'late'";
+        assert_eq!(it.world.sql(dora, has, &[]).len(), 1, "{again} {restarts}");
     }
 }
 

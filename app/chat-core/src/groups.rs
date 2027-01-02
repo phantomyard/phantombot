@@ -602,11 +602,15 @@ fn sort_out(group: &str, came: &[String], behind: &[Behind], now: u64) -> [State
         Statement::new(
             concat!("INSERT INTO older (chat, reader, message, at)
              SELECT ?1, value ->> 0, m.id, ?3 FROM json_each(?2) JOIN message AS m ON chat = ?1
-             WHERE sender != value ->> 0
+             WHERE (sender != value ->> 0 OR written_at < value ->> 5)
                  AND NOT EXISTS (SELECT 1 FROM unconfirmed WHERE message = m.id AND reader = value ->> 0)
                  AND written_at >= value ->> 1 AND written_at < value ->> 2
-                 AND (value ->> 3 OR m.id IN (SELECT id FROM outside WHERE chat = ?1)
-                     AND NOT (", too_old!("m", "value ->> 4", "value ->> 5"), ")) ON CONFLICT DO NOTHING"),
+                 AND (value ->> 3 OR m.id IN (SELECT id FROM outside WHERE chat = ?1))
+                 AND NOT (", too_old!("m", "value ->> 4", "value ->> 5"), ")
+                 -- What its writer sent to them they have, if they were not invited after it.
+                 AND (written_at < value ->> 5 OR NOT EXISTS (SELECT 1 FROM older WHERE chat = ?1
+                     AND reader = value ->> 0 AND message = m.id))
+             ON CONFLICT DO UPDATE SET at = excluded.at WHERE at = 0"),
             [
                 group.into(),
                 (&*json!(behind).to_string()).into(),
