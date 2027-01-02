@@ -19,9 +19,10 @@ const SEEDS: u64 = 120;
 /// From this seed on, somebody also leaves while the admin takes another one out and back in.
 const AND_BACK: u64 = 10_000;
 /// They found a fault once. (Those below `SEEDS` too: 7, 28, 52, 55, 75, 82 and 111.)
-const FOUND: [u64; 28] = [
-    194, 199, 342, 395, 445, 495, 524, 561, 603, 675, 833, 936, 1151, 1169, 1243, 1397, 1420, 1551,
-    1572, 1741, 1967, 2214, 2907, 10237, 10353, 10536, 10740, 11172,
+const FOUND: [u64; 34] = [
+    194, 199, 342, 395, 445, 495, 524, 561, 603, 675, 833, 936, 975, 1045, 1145, 1151, 1169, 1243,
+    1397, 1420, 1551, 1572, 1741, 1967, 2214, 2907, 10058, 10237, 10353, 10526, 10533, 10536,
+    10740, 11172,
 ];
 
 /// Who was admin, by group, and who of them had which text.

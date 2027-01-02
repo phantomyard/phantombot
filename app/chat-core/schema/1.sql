@@ -179,11 +179,10 @@ BEGIN
   -- says so.
   UPDATE message SET given_by = new.given_by, given_at = new.given_at, text = iif(is_newer, new.text, text),
     folded = iif(is_newer, new.folded, folded), edited_at = iif(is_newer, new.edited_at, edited_at)
-  FROM (SELECT coalesce(new.edited_at, 0) >= coalesce(edited_at, 0) AS is_newer
-    FROM message WHERE id = new.id)
+  FROM (SELECT coalesce(new.edited_at, 0) >= coalesce(edited_at, 0) + (given_by != new.given_by)
+    AS is_newer FROM message WHERE id = new.id)
   WHERE id = new.id AND chat = new.chat AND given_at < new.given_at
-    AND given_by IS NOT NULL
-    AND (given_by = new.given_by OR new.edited_at > coalesce(edited_at, 0)) AND EXISTS (SELECT 1 FROM reign
+    AND given_by IS NOT NULL AND EXISTS (SELECT 1 FROM reign
       WHERE chat = new.chat AND who = new.given_by AND new.given_at >= since AND new.given_at < until);
   -- The writer's own copy stays as it is. It only has to outlast a removal that we hear later.
   UPDATE message SET given_at = max(coalesce(given_at, 0), new.given_at)

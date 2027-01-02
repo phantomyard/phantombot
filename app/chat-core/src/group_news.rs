@@ -228,25 +228,25 @@ impl Core {
                 self.tell_end(&mut room, target_pubkey, fact.at, out);
             }
         }
-        // Who invited us may not have known that somebody had gone, also if we were out then.
-        let goes = fact.goes().filter(|(who, _)| *who != me);
-        let has_gone = match room.is_live() {
-            true => {
-                goes.is_some_and(|(who, at)| room.state.ends(who, at)) && room.facts.allows(&fact)
-            }
-            // It waits for that invitation.
-            false => goes.is_some(),
+        // Who invited us may not have known that somebody had gone, or a new name, also if we were
+        // out then.
+        let is_news = match &fact.what {
+            What::Name { .. } => true,
+            _ => fact.goes().is_some_and(|(who, _)| *who != me),
         };
+        // If we are out, it waits for that invitation.
+        let is_news =
+            is_news && (!room.is_live() || room.state.lacks(&fact) && room.facts.allows(&fact));
         // One from before we were invited ends nothing, but see [`Self::invite_again`]. We may not
         // know yet that we are the admin, or are out at this moment.
         let is_end = matches!(fact.what, What::End);
-        if room.is_over(fact.at) && !has_gone && !is_end {
+        if room.is_over(fact.at) && !is_news && !is_end {
             return self.ignore(envelope, out);
         }
         // Somebody else may say who knows of it too.
         let heard = room.facts.hears(&mut fact);
         let counts = if room.is_live() {
-            let is_older = fact.at / 1000 < start && !has_gone;
+            let is_older = fact.at / 1000 < start && !is_news;
             // A better proof counts also if it is older. Then the rest from that time may too.
             let is_better = room.state.gives_way(&fact.what);
             also.take_if(|also| room.facts.list.contains(also));

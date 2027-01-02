@@ -266,9 +266,17 @@ impl State {
 
     /// Whether they are out if they left then: we know when they were added last, and it was
     /// before that.
-    pub(crate) fn ends(&self, who: &str, left: u64) -> bool {
+    fn ends(&self, who: &str, left: u64) -> bool {
         let added = self.added_at.get(who);
         added.is_some_and(|added| added / 1000 <= left / 1000)
+    }
+
+    /// Whether this is from before we were invited, and who invited us did not know it.
+    pub(crate) fn lacks(&self, fact: &Fact) -> bool {
+        match &fact.what {
+            What::Name { .. } => fact.at > self.named_at,
+            _ => fact.goes().is_some_and(|(who, left)| self.ends(who, left)),
+        }
     }
 
     /// They were added then.
@@ -316,9 +324,6 @@ impl State {
     /// `left` is when they really left, before or after the change that says so: what they
     /// wrote until then counts. For all else they are out as of the change.
     fn go(&mut self, who: &str, (at, left): (u64, u64), as_of: u64) {
-        // Who goes was there, also if we know nothing of it. What they wrote then counts.
-        let was_in = || vec![(left, true)];
-        self.members.entry(who.into()).or_insert_with(was_in);
         let came = self.moved.get(who).filter(|(_, here)| *here);
         let again = came
             .map(|(came, _)| came / 1000)
@@ -400,7 +405,9 @@ impl State {
     pub(crate) fn had(&self, who: &str, at: u64) -> bool {
         let times = self.members.get(who).map_or(&[][..], |times| times);
         let last = times.iter().rev().find(|(time, _)| *time <= at);
-        last.or(times.first()).is_some_and(|(_, here)| *here)
+        // Who is back was there before they went, also if we know only that.
+        let last = last.or(times.first().filter(|_| !self.has(who)));
+        last.map_or(!times.is_empty(), |(_, here)| *here)
     }
 
     /// When they were last invited, if that was after this time.
@@ -428,7 +435,8 @@ impl State {
     fn absent(&self) -> Vec<(&str, u64, u64)> {
         let mut all = Vec::new();
         for (who, times) in &self.members {
-            let mut since = times.first().filter(|(_, here)| !here).map(|_| 0);
+            let first = times.first().filter(|(_, here)| !here);
+            let mut since = first.filter(|_| !self.has(who)).map(|_| 0);
             for (at, here) in times {
                 if !here {
                     since = since.or(Some(*at));
@@ -573,7 +581,8 @@ impl State {
                     }
                     let is_proven = !is_said && !admin_proofs.is_empty();
                     self.crown(fact.by.clone(), if is_proven { since } else { fact.at });
-                    self.auto = true;
+                    // A name from before it is here only if it is newer than the one in it.
+                    self.auto |= self.named_at == 0;
                     self.proofs = admin_proofs.clone();
                 } else if !is_admin {
                     return;
@@ -600,7 +609,13 @@ impl State {
                     if who == me {
                         // We were not only in a list: they invited us.
                         self.join(me, fact.at);
-                    } else if !left.is_some_and(|left| self.ends(who, left)) {
+                    } else if let Some(left) = left.filter(|left| self.ends(who, *left)) {
+                        // What they wrote before it still counts.
+                        let times = self.members.entry(who.clone()).or_default();
+                        if times.iter().all(|(_, here)| !here) {
+                            times.insert(0, (left, true));
+                        }
+                    } else {
                         self.come(who, fact.at, is_first);
                     }
                 }
@@ -625,6 +640,13 @@ impl State {
                 let since = since(as_of).min(said_at.unwrap_or(ALWAYS));
                 self.go(target_pubkey, (fact.at, left), since);
             }
+            What::Name {
+                group_name,
+                auto,
+                as_of,
+            } if is_admin || self.admin.is_empty() => {
+                self.call(group_name, *auto, since(as_of));
+            }
             _ if !is_admin => {}
             What::Add {
                 target_pubkey,
@@ -632,11 +654,6 @@ impl State {
             } => {
                 self.join(target_pubkey, since(as_of));
             }
-            What::Name {
-                group_name,
-                auto,
-                as_of,
-            } => self.call(group_name, *auto, since(as_of)),
             What::Admin {
                 admin_pubkey,
                 proof: Some(proof),
@@ -717,6 +734,7 @@ impl Facts {
                 (
                     What::Start {
                         member_pubkeys,
+                        added_at,
                         admin_proofs,
                         ..
                     },
@@ -731,7 +749,9 @@ impl Facts {
                     let is_first = !self.list[..since].iter().any(Fact::is_start);
                     let admin = proofs::admin_at(admin_proofs, &later.by, fact.at);
                     let denies = is_first && by != out && admin != Some(by);
-                    (is_signed || denies, member_pubkeys.contains(out))
+                    // A list can name them without knowing that they went.
+                    let added = added_at.get(out).is_none_or(|added| *added > fact.at);
+                    (is_signed || denies, added && member_pubkeys.contains(out))
                 }
                 _ => (false, false),
             };
@@ -776,7 +796,7 @@ impl Facts {
                     && !proofs::is_taken(&now.proofs, proof)
                     && chain.contains(proof)
             }
-            what => state.admin == fact.by || state.gives_way(what),
+            what => state.had_admin(&fact.by, fact.at) || state.gives_way(what),
         }
     }
 

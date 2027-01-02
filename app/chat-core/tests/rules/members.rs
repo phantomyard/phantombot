@@ -4833,10 +4833,11 @@ fn grp_046_an_own_invitation_that_comes_back_puts_nobody_out() {
 
 /// Carl was taken out, once or twice, and then Ben. Later both are back. What Carl wrote while he was
 /// in the group is there when the admin sends it on: who was taken out was in it before, and how he
-/// went the first time says nothing any more. It was seed 11172 of the storm.
+/// went the first time says nothing any more. It was seed 11172 of the storm. If only Ben is back, he
+/// gets nothing from Carl (GRP-043), as in the seeds 10526 and 10533.
 #[test]
 fn grp_045_046_who_was_taken_out_was_in_the_group_before() {
-    for twice in [false, true] {
+    for (twice, is_back) in [(false, true), (true, true), (false, false)] {
         let (group, now) = (own_id("anna"), World::new().now());
         let to = |what: Value, at: u64| control("anna", "ben", &group, what, now + at);
         let mut world = World::new();
@@ -4850,12 +4851,20 @@ fn grp_045_046_who_was_taken_out_was_in_the_group_before() {
             to(removed("carl"), 5_000),
             to(removed("ben"), 6_000),
             to(create("Harbour", &["anna", "ben"]), 7_000),
-            to(added("carl"), 8_000),
-            to(history("ben", &[(&back.0, "carl", back.1, "Back")]), 9_000),
         ]);
+        events.extend(is_back.then(|| to(added("carl"), 8_000)));
+        events.extend([to(
+            history("ben", &[(&back.0, "carl", back.1, "Back")]),
+            9_000,
+        )]);
         let ben = hears(&mut world, "ben", &events);
-        assert_eq!(world.stored(ben, &group), ["Back"], "{twice}");
-        let expected = faced("Harbour", "anna", &["anna", "ben", "carl"]);
+        let (texts, count) = if is_back {
+            (&["Back"][..], 3)
+        } else {
+            (&[][..], 2)
+        };
+        assert_eq!(world.stored(ben, &group), texts, "{twice}");
+        let expected = faced("Harbour", "anna", &["anna", "ben", "carl"][..count]);
         assert_eq!(face(&world, ben, &group), expected, "{twice}");
     }
 }
@@ -4890,6 +4899,114 @@ fn grp_046_who_invited_somebody_tells_them_an_older_name() {
         assert_eq!(face(&world, anna, &group), faced("Late", "ben", &everyone));
         let told = |who: &str| controls_to(&world, who, "group_info_update");
         assert_eq!([told("ben"), told("carl")], [1, 0], "{has_list}");
+    }
+}
+
+/// Dora takes out Carl, as another device of hers still does after it. She adds Ben again, and that
+/// list has Carl with the date of his first time. Then she makes Carl admin: so he was there. It was
+/// seed 975 of the storm.
+#[test]
+fn grp_046_a_list_does_not_hide_that_somebody_was_made_admin() {
+    let (group, now) = (own_id("anna"), World::new().now());
+    let to = |what: Value, at: u64| control("anna", "ben", &group, what, now + at);
+    let everyone = ["anna", "ben", "carl"];
+    let mut again = create("Harbour", &everyone);
+    again["groupNameAt"] = now.into();
+    again["addedAt"] = json!({ id("anna"): now, id("ben"): now + 4_000, id("carl"): now });
+    let events = [
+        to(removed("carl"), 2_000),
+        to(again, 4_000),
+        to(handed("anna", "carl", &group, now + 6_000), 6_000),
+    ];
+    for order in orders(&events) {
+        let mut world = World::new();
+        world.sleep(60_000);
+        let start = [
+            to(create("Harbour", &everyone), 0),
+            to(removed("ben"), 3_000),
+        ];
+        let ben = hears(&mut world, "ben", &[&start[..], &order].concat());
+        let expected = faced("Harbour", "carl", &everyone);
+        assert_eq!(face(&world, ben, &group), expected);
+    }
+}
+
+/// Carl gave the group a name while he was admin, and Ben hears of it last: Anna, who invited him
+/// after that, did not know it. It counts if the list has an older name and shows that Carl was the
+/// admin then. It was seed 1145 of the storm.
+#[test]
+fn grp_046_a_name_from_before_our_invitation_counts_if_it_is_newer() {
+    for (at, named_at, by, counts) in [
+        (2_000, 0, "carl", true),
+        (2_000, 3_000, "carl", false),
+        (5_000, 0, "carl", false),
+        (2_000, 0, "anna", false),
+        (5_000, 0, "anna", true),
+    ] {
+        for is_out in [false, true] {
+            let (group, now) = (own_id("carl"), World::new().now());
+            let to = |by: &str, what: Value, at: u64| control(by, "ben", &group, what, now + at);
+            let everyone = ["anna", "ben", "carl"];
+            let mut whole = create("Harbour", &everyone);
+            whole["groupNameAt"] = (now + named_at).into();
+            whole["adminProofs"] = json!([handed("carl", "anna", &group, now + 4_000)["proof"]]);
+            let invited = to("anna", whole, 7_000);
+            let late = to(by, named("Late"), at);
+            let mut events = vec![invited, late];
+            if is_out {
+                // He was in it before, and hears that while he is out.
+                events.reverse();
+                let first = to("carl", create("Harbour", &everyone), 0);
+                events.splice(0..0, [first, to("anna", removed("ben"), 6_000)]);
+                events.insert(
+                    1,
+                    to("carl", handed("carl", "anna", &group, now + 4_000), 4_000),
+                );
+            }
+            let mut world = World::new();
+            world.sleep(60_000);
+            let ben = hears(&mut world, "ben", &events);
+            let name = if counts { "Late" } else { "Harbour" };
+            let case = format!("{at} {named_at} {by} {is_out}");
+            assert_eq!(
+                face(&world, ben, &group),
+                faced(name, "anna", &everyone),
+                "{case}"
+            );
+        }
+    }
+}
+
+/// Anna sent on a text, handed over to Carl, and he took Ben out and added him again. Ben hears of
+/// that last, after Carl has given him the text once more. So it is from after that, and stays. Its
+/// words are still those from Anna: nobody says that it was edited. It was seed 1045 of the storm.
+#[test]
+fn grp_043_044_what_the_next_admin_gives_again_outlasts_an_older_removal() {
+    let (group, now) = (own_id("anna"), World::new().now());
+    let to = |by: &str, what: Value, at: u64| control(by, "ben", &group, what, now + at);
+    let everyone = ["anna", "ben", "carl"];
+    let gives = |words: &str| history("ben", &[(&"7".repeat(64), "carl", now + 1_000, words)]);
+    let over = handed("anna", "carl", &group, now + 3_000);
+    let mut again = create("Harbour", &everyone);
+    again["adminProofs"] = json!([over["proof"]]);
+    let last = [
+        to("carl", removed("ben"), 5_000),
+        to("carl", again, 7_000),
+        to("carl", gives("Changed"), 8_000),
+    ];
+    for order in orders(&last) {
+        let mut world = World::new();
+        world.sleep(60_000);
+        let start = [
+            to("anna", create("Harbour", &everyone), 0),
+            to("anna", gives("Hello"), 2_000),
+            to("anna", over.clone(), 3_000),
+        ];
+        let ben = hears(&mut world, "ben", &[&start[..], &order].concat());
+        // If the removal comes first, he is out and has nothing to compare it with.
+        let has_lost = order[0] == last[0];
+        let expected = if has_lost { "Changed" } else { "Hello" };
+        assert_eq!(world.stored(ben, &group), [expected]);
     }
 }
 
