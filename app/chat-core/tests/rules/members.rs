@@ -6278,3 +6278,129 @@ fn grp_046_del_060_our_own_device_tells_a_name_that_the_other_one_lost() {
         assert_eq!((sent, again), (2, 2), "{admin_last}");
     }
 }
+
+/// The old words of an edited message are gone at once, from every table. Ben has an older text of Carl,
+/// given once or twice, by one admin or by two, in sight or not. Carl edits it, or the admin gives it edited.
+/// It is the same in every order and after a restart.
+#[test]
+fn grp_043_044_msg_100_old_words_stay_nowhere() {
+    let (group, now) = (own_id("anna"), World::new().now());
+    let by = |who: &str, what: Value, at: u64| control(who, "ben", &group, what, now + at);
+    let own = text("carl", "ben", &group, "First", now + 3_500);
+    let number = unwrap_nip17(&own, &keys("ben")).unwrap().id;
+    let gives = |words: &str, edited: Option<u64>| {
+        let mut all = history("ben", &[(&number, "carl", now + 3_500, words)]);
+        let edited = edited.map(|at| now + at);
+        let words = json!({"type": "text", "content": words, "timestamp": now + 3_500,
+            "editedAt": edited});
+        all["historyItems"][0]["payload"] = words.to_string().into();
+        all
+    };
+    let edit = |who: &str, words: &str, at: u64| {
+        let what = json!({"type": "group_edit_message", "targetEventId": number, "newText": words});
+        by(who, what, at)
+    };
+    let new = edit("carl", "New", 20_000);
+    let hand = by("anna", handed("anna", "dora", &group, now + 7_000), 7_000);
+    let one = by("anna", gives("First", None), 5_000);
+    let again = by("anna", gives("First", None), 6_000);
+    let next = by("dora", gives("First", None), 8_000);
+    let given = by("anna", gives("New", Some(5_500)), 6_500);
+    let back = by("anna", added("carl"), 3_000);
+    let middle = edit("carl", "First, edited", 4_500);
+    for (is_out, events) in [
+        (false, vec![&one, &new]),
+        (false, vec![&one, &again, &new]),
+        (false, vec![&one, &hand, &next, &new]),
+        (false, vec![&one, &given]),
+        (false, vec![&one, &middle, &given]),
+        (true, vec![&one, &new, &back]),
+        (true, vec![&one, &again, &new, &back]),
+        (true, vec![&own, &new, &back]),
+        (true, vec![&one, &given, &back]),
+    ] {
+        let events: Vec<Event> = events.into_iter().cloned().collect();
+        for (n, order) in orders(&events).into_iter().enumerate() {
+            let mut world = World::new();
+            world.sleep(60_000);
+            let everyone = ["anna", "ben", "carl", "dora"];
+            let mut start = vec![by("anna", create("Harbour", &everyone), 0)];
+            if is_out {
+                start.push(by("anna", removed("carl"), 1_000));
+                start.push(by("anna", added("carl"), 15_000));
+            }
+            let ben = hears(&mut world, "ben", &start);
+            let mut is_edited = false;
+            for event in order {
+                is_edited |= [&new, &given].contains(&&event);
+                world.deliver(event);
+                world.settle();
+                if is_edited {
+                    assert_eq!(world.tables_with(ben, "First"), [""; 0], "{is_out}, {n}");
+                }
+                if n % 2 == 1 {
+                    world.restart(ben);
+                }
+            }
+            assert_eq!(world.stored(ben, &group), ["New"], "{is_out}, {n}");
+        }
+    }
+    // What the writer sent takes no words of the admin. And no copy takes them from who was not admin.
+    let false_one = by("anna", gives("False", Some(7_900)), 8_000);
+    let out = by("anna", removed("carl"), 1_000);
+    let later = by("anna", added("carl"), 15_000);
+    for (events, expected) in [
+        ([&own, &out, &later, &given, &back], "First"),
+        ([&own, &out, &later, &new, &back], "New"),
+        ([&out, &later, &false_one, &hand, &one], "First"),
+    ] {
+        let mut world = World::new();
+        world.sleep(60_000);
+        let everyone = ["anna", "ben", "carl", "dora"];
+        let start = [by("anna", create("Harbour", &everyone), 0)];
+        let ben = hears(&mut world, "ben", &start);
+        for event in events {
+            world.deliver(event.clone());
+            world.settle();
+            let is_old = *event == new && !world.tables_with(ben, "First").is_empty();
+            assert!(!is_old, "the old words are still there");
+        }
+        world.deliver(back.clone());
+        world.settle();
+        assert_eq!(world.stored(ben, &group), [expected]);
+    }
+    // By somebody else, too late, and for another chat.
+    let other = json!({"type": "group_edit_message", "targetEventId": number, "newText": "False"});
+    for false_one in [
+        edit("dora", "False", 20_000),
+        edit("carl", "False", 3_500 + 48 * 3_600_000 + 1),
+        by_hand(
+            "carl",
+            "ben",
+            &other.to_string(),
+            &[&["control", "true"]],
+            now + 20_000,
+        ),
+    ] {
+        let mut world = World::new();
+        world.sleep(60_000);
+        let start = [
+            by(
+                "anna",
+                create("Harbour", &["anna", "ben", "carl", "dora"]),
+                0,
+            ),
+            by("anna", removed("carl"), 1_000),
+            by("anna", added("carl"), 15_000),
+            one.clone(),
+        ];
+        let ben = hears(&mut world, "ben", &start);
+        world.wait(49 * 3_600_000);
+        world.deliver(false_one);
+        world.deliver(again.clone());
+        world.settle();
+        world.deliver(back.clone());
+        world.settle();
+        assert_eq!(world.stored(ben, &group), ["First"]);
+    }
+}

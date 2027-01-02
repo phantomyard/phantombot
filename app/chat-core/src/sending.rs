@@ -52,7 +52,7 @@ fn secret(text: &str) -> Option<(&str, &str)> {
 
 /// Changes a text if `sender` wrote it in this chat, within 48 hours, and it was not changed
 /// later than this. Without the message, the edit is kept for it.
-pub(crate) fn edit(id: &str, chat: &str, sender: &str, text: &str, at: i64) -> [Statement; 2] {
+pub(crate) fn edit(id: &str, chat: &str, sender: &str, text: &str, at: i64) -> [Statement; 4] {
     let values = [
         id.into(),
         sender.into(),
@@ -68,7 +68,32 @@ pub(crate) fn edit(id: &str, chat: &str, sender: &str, text: &str, at: i64) -> [
          RETURNING 1",
         in_chat,
     );
-    [change, early("edit", chat, values)]
+    let [hidden, waiting] = no_old_words(chat);
+    [change, early("edit", chat, values), hidden, waiting]
+}
+
+/// Nothing keeps the words from before an edit, wherever it is kept. What came from the writer
+/// takes only what the writer said.
+pub(crate) fn no_old_words(chat: &str) -> [Statement; 2] {
+    let new = |sql| Statement::new(sql, [chat.into()]);
+    [
+        new(
+            "UPDATE outside SET text = new.text, folded = new.folded, edited_at = new.at
+             FROM (SELECT old.rowid AS number, e.text, e.folded, max(e.at) AS at
+                 FROM outside AS old JOIN edited AS e USING (id, chat, sender)
+                 WHERE chat = ?1 AND (given_by IS NULL) <= is_own AND e.at > coalesce(edited_at, 0)
+                     AND NOT (is_own AND e.at > written_at + 172800000)
+                 GROUP BY old.rowid) AS new
+             WHERE outside.rowid = number",
+        ),
+        new(
+            "UPDATE early SET text = new.text, folded = new.folded, rank = new.at
+             FROM (SELECT id, sender, text, folded, max(at) AS at FROM edited
+                 WHERE chat = ?1 AND NOT is_own GROUP BY id, sender) AS new
+             WHERE message = id AND chat = ?1 AND what = 'edit' AND early.sender = new.sender
+                 AND rank < at",
+        ),
+    ]
 }
 
 /// Keeps a tick or an edit until its message comes from the writer. `values`: message, sender,

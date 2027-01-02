@@ -277,6 +277,16 @@ CREATE TRIGGER message_edited AFTER INSERT ON message BEGIN
   DELETE FROM early WHERE message = new.id AND what = 'edit' AND new.given_by IS NULL;
 END;
 
+-- The words of a message after an edit that counts: by its writer, or as the admin of that time
+-- sent it on.
+CREATE VIEW edited (id, chat, sender, is_own, text, folded, at) AS
+  SELECT message, chat, sender, 1, text, folded, rank FROM early WHERE what = 'edit'
+  UNION ALL SELECT id, chat, sender, 0, text, folded, edited_at FROM message
+    WHERE given_by IS NOT NULL AND edited_at IS NOT NULL
+  UNION ALL SELECT id, outside.chat, sender, 0, text, folded, edited_at FROM outside
+    JOIN reign ON reign.chat = outside.chat AND who = given_by AND given_at >= since AND given_at < until
+    WHERE edited_at IS NOT NULL;
+
 CREATE INDEX early_chat ON early (chat);
 CREATE INDEX early_ticks ON early (sender) WHERE what = 'tick';
 CREATE INDEX early_kept ON early (sender, kept_since) WHERE kept_since IS NOT NULL;

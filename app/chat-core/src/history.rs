@@ -10,7 +10,7 @@ use crate::groups::{text, AHEAD_MS};
 use crate::messages::{folded, named, tag, views, Message, State};
 use crate::relays::{Packet, DAY};
 use crate::room::{key, Room, ALWAYS};
-use crate::sending::early;
+use crate::sending::{early, no_old_words};
 use crate::store::{Answer, Row, Statement};
 use crate::{After, Core, Outside, Write};
 
@@ -471,6 +471,7 @@ pub(crate) fn take_in(
         }
         ids.push(message.id);
     }
+    batch.extend(no_old_words(chat));
     // However many of these somebody sends.
     batch.push(Statement::new(
         "DELETE FROM message WHERE chat = ?1 AND written_at < ?2 AND id NOT IN (
