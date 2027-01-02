@@ -182,6 +182,7 @@ BEGIN
   FROM (SELECT coalesce(new.edited_at, 0) >= coalesce(edited_at, 0) AS is_newer
     FROM message WHERE id = new.id)
   WHERE id = new.id AND chat = new.chat AND given_at < new.given_at
+    AND given_by IS NOT NULL
     AND (given_by = new.given_by OR new.edited_at > coalesce(edited_at, 0)) AND EXISTS (SELECT 1 FROM reign
       WHERE chat = new.chat AND who = new.given_by AND new.given_at >= since AND new.given_at < until);
   -- The writer's own copy stays as it is. It only has to outlast a removal that we hear later.

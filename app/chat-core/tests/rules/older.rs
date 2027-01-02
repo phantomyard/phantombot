@@ -2125,3 +2125,67 @@ fn grp_043_046_msg_100_a_late_yes_is_none_to_what_we_are_given_since() {
         assert!(it.got("dora").contains(&"changed".to_owned()), "{restarts}");
     }
 }
+
+/// Dora has a text from Carl himself. What an admin sends of it never changes what she reads, also
+/// not if the same or a later admin sends it again, in any order. Only Carl can change it. And it
+/// stays his, also if that admin turns out not to have been one. Who has it only from an admin gets
+/// the changed text.
+#[test]
+fn grp_043_046_msg_100_no_admin_changes_what_the_writer_sent_us() {
+    let (group, now) = (own_id("ben"), World::new().now() - 30_000);
+    let by = |who: &str, what: Value, at: u64| control(who, "dora", &group, what, now + at);
+    let all = ["anna", "ben", "carl", "dora"];
+    let own = || writes("carl", "dora", &group, "first", &all, now + 3_000);
+    let id = unwrap_nip17(&own(), &keys("dora")).unwrap().id;
+    let gives = |words: &str, edited_at: Option<u64>| {
+        let mut all = history("dora", &[(&*id, "carl", now + 3_000, words)]);
+        let payload = all["historyItems"][0]["payload"].as_str().unwrap();
+        let mut payload: Value = serde_json::from_str(payload).unwrap();
+        if let Some(at) = edited_at {
+            payload["editedAt"] = json!(now + at);
+        }
+        all["historyItems"][0]["payload"] = json!(payload.to_string());
+        all
+    };
+    let first = || by("ben", gives("first", None), 5_000);
+    let changed = || by("ben", gives("changed", Some(4_000)), 8_000);
+    let hands = || by("ben", handed("ben", "anna", &group, now + 12_000), 12_000);
+    let later = || by("anna", gives("changed", Some(4_000)), 13_000);
+    let edit = json!({"type": "group_edit_message", "targetEventId": id, "newText": "by carl"});
+    let edit = || by("carl", edit.clone(), 9_000);
+    for (events, wanted, is_own) in [
+        (vec![own(), first(), changed()], "first", true),
+        (vec![own(), changed()], "first", true),
+        (vec![own(), first(), hands(), later()], "first", true),
+        (vec![own(), hands(), later()], "first", true),
+        (vec![own(), first(), changed(), edit()], "by carl", true),
+        (vec![first(), changed()], "changed", false),
+        (vec![first(), hands(), later()], "changed", false),
+    ] {
+        for (n, order) in orders(&events).into_iter().enumerate() {
+            for restarts in [false, true] {
+                let mut world = World::new();
+                let dora = world.device("dora");
+                world.settle();
+                world.deliver(by("ben", create("Harbour", &all), 2_000));
+                for event in &order {
+                    world.deliver(event.clone());
+                    world.settle();
+                    if restarts {
+                        world.restart(dora);
+                        world.settle();
+                    }
+                }
+                world.wait(5_000);
+                let case = format!("{wanted} {} {n} {restarts}", events.len());
+                assert_eq!(world.stored(dora, &group), [wanted], "{case}");
+                let given = world.sql(
+                    dora,
+                    "SELECT 1 FROM message WHERE given_by IS NOT NULL",
+                    &[],
+                );
+                assert_eq!(given.is_empty(), is_own, "{case}");
+            }
+        }
+    }
+}
