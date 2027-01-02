@@ -62,6 +62,8 @@ pub(crate) struct Packet {
     /// Older messages for a new member: which. It is in the store as that, and `event`
     /// says nothing until it goes out ([`crate::Core::read_older`]).
     older: Option<Vec<String>>,
+    /// Closed already, so that not even this device can read it: `event` is then the envelope too.
+    sealed: Option<Event>,
     /// The notes (`older.number`) that this attempt is about.
     pub(crate) notes: Vec<i64>,
     course: Course,
@@ -87,6 +89,7 @@ impl Packet {
             reader,
             about: about.into(),
             older: None,
+            sealed: None,
             notes: Vec::new(),
             course: Course::Stored,
             attempts: 0,
@@ -97,6 +100,16 @@ impl Packet {
     pub(crate) fn older(self, ids: Vec<String>) -> Self {
         let older = Some(ids);
         Self { older, ..self }
+    }
+
+    /// An envelope that goes out as it is.
+    pub(crate) fn sealed(event: Event, reader: PublicKey) -> Option<Self> {
+        let same = serde_json::from_str(&serde_json::to_string(&event).ok()?).ok()?;
+        let sealed = Some(event);
+        Some(Self {
+            sealed,
+            ..Self::new(same, reader, "")
+        })
     }
 
     pub(crate) fn is_older(&self) -> bool {
@@ -168,7 +181,11 @@ impl Packet {
                 ],
             );
         }
-        let event = serde_json::to_string(&self.event).expect("an event is always JSON");
+        let event = match &self.sealed {
+            Some(event) => serde_json::to_string(event),
+            None => serde_json::to_string(&self.event),
+        };
+        let event = event.expect("an event is always JSON");
         Statement::new(
             "INSERT INTO outgoing (id, reader, event, about)
              SELECT ?1, ?2, ?3, ?4 WHERE ?4 = '' OR EXISTS (
@@ -220,7 +237,11 @@ impl Packet {
         let event = serde_json::from_str(row.text(1)?).map_err(damaged)?;
         let reader = PublicKey::from_hex(row.text(0)?);
         let reader = reader.map_err(|_| StoreError("a waiting event has no reader".into()))?;
-        let packet = Self::new(event, reader, row.text(2)?);
+        let packet = Self {
+            // Only an envelope has a signature.
+            sealed: serde_json::from_str(row.text(1)?).ok(),
+            ..Self::new(event, reader, row.text(2)?)
+        };
         Ok(match row.integer(3)? {
             0 => packet,
             _ => packet.repeat(now),
@@ -867,7 +888,10 @@ impl Relays {
 
     fn give(&mut self, number: u64, packet: &Packet, now: u64, out: &mut Outside) {
         let (keys, date) = (&self.keys, out.clock.now_ms());
-        let made = envelope(&mut out.random, &packet.event, keys, &packet.reader, date);
+        let made = match &packet.sealed {
+            Some(event) => Ok(event.clone()),
+            None => envelope(&mut out.random, &packet.event, keys, &packet.reader, date),
+        };
         // It fails for a text that is too long, and `send` keeps those out.
         let Ok(event) = made else {
             return;

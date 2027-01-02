@@ -1,6 +1,6 @@
 //! What a new member gets to see of the conversation (GRP-043, GRP-044).
 use nostr::PublicKey;
-use phantomyard_chat_protocol::crypto::Rumor;
+use phantomyard_chat_protocol::crypto::{envelope, Rumor};
 use phantomyard_chat_protocol::envelope::MAX_DELETE_IDS;
 use phantomyard_chat_protocol::group_control::rumor_instant;
 use phantomyard_chat_protocol::numbers::message_position;
@@ -115,6 +115,22 @@ pub(crate) fn waiting() -> Statement {
              UNION ALL SELECT chat, reader, at FROM deletes_ready) GROUP BY chat, reader",
         [],
     )
+}
+
+/// What there is for them: messages, and deletes.
+pub(crate) fn ready(chat: &str, reader: &PublicKey) -> [Statement; 2] {
+    let values = || [chat.into(), (&*reader.to_hex()).into()];
+    [
+        Statement::new(
+            "SELECT id, sender, text, written_at, reply_to, edited_at, at, number FROM older_ready
+             WHERE chat = ?1 AND reader = ?2 ORDER BY written_at DESC, id DESC",
+            values(),
+        ),
+        Statement::new(
+            "SELECT id, at, number FROM deletes_ready WHERE chat = ?1 AND reader = ?2",
+            values(),
+        ),
+    ]
 }
 
 /// As much as fits in an envelope of the messages in `rows` for `new`, and the numbers of their
@@ -277,20 +293,8 @@ impl Core {
     pub(crate) fn read_older(&mut self, out: &mut Outside) {
         for (number, packet) in std::mem::take(&mut self.relays.to_read) {
             let chat = tag(&packet.event, "group").unwrap_or_default();
-            let read = Statement::new(
-                "SELECT id, sender, text, written_at, reply_to, edited_at, at, number FROM older_ready
-                 WHERE chat = ?1 AND reader = ?2 ORDER BY written_at DESC, id DESC",
-                [chat.into(), (&*packet.reader.to_hex()).into()],
-            );
-            let deletes = Statement::new(
-                "SELECT id, at, number FROM deletes_ready WHERE chat = ?1 AND reader = ?2 LIMIT ?3",
-                [
-                    chat.into(),
-                    (&*packet.reader.to_hex()).into(),
-                    (MAX_DELETE_IDS as i64).into(),
-                ],
-            );
-            self.submit(vec![read, deletes], After::Older(number, packet), out);
+            let read = ready(chat, &packet.reader);
+            self.submit(read.into(), After::Older(number, packet), out);
         }
     }
 
@@ -303,31 +307,69 @@ impl Core {
     ) {
         // If it failed: at the next attempt.
         let Ok(rows) = answer else { return };
-        let deleted = rows[1].iter().filter_map(|row| row.text(0).ok());
-        let deleted: Vec<String> = deleted.map(str::to_owned).collect();
+        let chat = tag(&packet.event, "group").unwrap_or_default();
+        let at = rumor_instant(&packet.event);
+        match self.next_older(chat, &packet.reader, [&rows[0], &rows[1]], at) {
+            Some((event, notes)) => self.relays.give_older(number, event, notes, self.now, out),
+            None => {
+                self.relays.withdraw(|n, _| n == number);
+            }
+        }
+    }
+
+    /// The next of it that goes in one envelope, with the numbers of its notes: first the deletes.
+    fn next_older(
+        &self,
+        chat: &str,
+        reader: &PublicKey,
+        rows: [&[Row]; 2],
+        at: u64,
+    ) -> Option<(Rumor, Vec<i64>)> {
+        let deletes = rows[1].iter().take(MAX_DELETE_IDS);
+        let deleted = deletes.clone().filter_map(|row| row.text(0).ok());
+        let deleted: Vec<&str> = deleted.collect();
         let (content, notes) = if deleted.is_empty() {
-            part(&rows[0], &packet.reader)
+            part(rows[0], reader)
         } else {
             let content = json!({"type": "group_delete_message", "eventIds": deleted});
-            let notes = rows[1].iter().filter_map(|row| row.integer(2).ok());
+            let notes = deletes.filter_map(|row| row.integer(2).ok());
             (content, notes.collect())
         };
         if notes.is_empty() {
-            self.relays.withdraw(|n, _| n == number);
-            return;
+            return None;
         }
-        let chat = tag(&packet.event, "group").unwrap_or_default();
         // What was noted after this packet was made is in it too, and so is done with it.
         let dates = |rows: &[Row], column| {
             rows.iter()
                 .filter_map(move |row| row.integer(column).ok())
                 .max()
         };
-        let noted = dates(&rows[0], 6).max(dates(&rows[1], 1));
-        let noted = noted.unwrap_or(0) as u64;
-        let at = noted.max(rumor_instant(&packet.event));
-        let event = self.group_control(chat, &[packet.reader], content, at);
-        self.relays.give_older(number, event, notes, self.now, out);
+        let noted = dates(rows[0], 6).max(dates(rows[1], 1));
+        let at = at.max(noted.unwrap_or(0) as u64);
+        Some((self.group_control(chat, &[*reader], content, at), notes))
+    }
+
+    /// We leave, and then nobody else can give them this. So it waits for a relay as the leaving
+    /// does, but closed: nothing that can be read stays of a group that we left. `rows` is what is
+    /// [`ready`] for each of `readers`.
+    pub(crate) fn leave_behind(
+        &self,
+        group: &str,
+        readers: &[PublicKey],
+        rows: &[Vec<Row>],
+        out: &mut Outside,
+    ) -> Vec<Packet> {
+        let (mut packets, now) = (Vec::new(), out.clock.now_ms());
+        for (reader, rows) in readers.iter().zip(rows.chunks(2)) {
+            let mut rows = [&*rows[0], &*rows[1]];
+            while let Some((event, notes)) = self.next_older(group, reader, rows, 0) {
+                let from = usize::from(!rows[1].is_empty());
+                rows[from] = &rows[from][notes.len()..];
+                let event = envelope(&mut out.random, &event, &self.keys, reader, now);
+                packets.extend(event.ok().and_then(|event| Packet::sealed(event, *reader)));
+            }
+        }
+        packets
     }
 
     /// Nobody has to send the messages in this packet any more.

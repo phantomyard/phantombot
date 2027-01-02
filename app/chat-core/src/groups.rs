@@ -372,22 +372,34 @@ impl Core {
                 "the admin cannot leave: make someone else admin, or delete the group"
             });
         }
+        let to = self.others(&room);
+        if for_everyone {
+            let now = self.next_time(out);
+            let packets = self.tell(&mut room, What::End, &to, now);
+            return self.save_room(room, packets, How::Asked, out);
+        }
+        // First what we still have to give them.
+        let reads = to.iter().flat_map(|who| history::ready(group, who));
+        self.changing.insert(group.into());
+        self.submit(reads.collect(), crate::After::Leaving(group.into()), out);
+    }
+
+    /// The group is as it was when the person left it, because it was in `changing` since. If the
+    /// store could not say what there is to give, we leave all the same.
+    pub(crate) fn leave(&mut self, group: &str, answer: Answer, out: &mut Outside) {
+        let mut room = self.rooms[group].clone();
         let (now, to) = (self.next_time(out), self.others(&room));
-        let what = if for_everyone {
-            What::End
-        } else {
-            // They may have made us admin, and then this says who is next (GRP-047).
-            let next = to.iter().min();
-            let after = proofs::last(&room.state.proofs).unwrap_or_default();
-            let proof = next.and_then(|next| {
-                leaving(&mut out.random, &self.keys, group, next, after, now).ok()
-            });
-            What::Leave {
-                told: Vec::new(),
-                proof: proof.map(|proof| json!(proof)),
-            }
+        let mut packets = self.leave_behind(group, &to, &answer.unwrap_or_default(), out);
+        // They may have made us admin, and then this says who is next (GRP-047).
+        let next = to.iter().min();
+        let after = proofs::last(&room.state.proofs).unwrap_or_default();
+        let proof = next
+            .and_then(|next| leaving(&mut out.random, &self.keys, group, next, after, now).ok());
+        let what = What::Leave {
+            told: Vec::new(),
+            proof: proof.map(|proof| json!(proof)),
         };
-        let packets = self.tell(&mut room, what, &to, now);
+        packets.extend(self.tell(&mut room, what, &to, now));
         self.save_room(room, packets, How::Asked, out);
     }
 

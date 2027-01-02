@@ -8,6 +8,7 @@ mod every_way;
 mod frame;
 mod groups;
 mod history;
+mod leaving;
 mod members;
 mod model;
 mod old_groups;

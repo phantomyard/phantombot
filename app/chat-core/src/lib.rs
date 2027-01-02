@@ -301,6 +301,8 @@ enum After {
     Delete(deletes::After),
     /// What new members will see of this group was looked up.
     Adding(String, Vec<String>, groups::How),
+    /// What we still have to give the others of this group was looked up.
+    Leaving(String),
     Room(Box<groups::After>),
     /// What there is for a new member was looked up: the number of the packet, and the packet.
     Older(u64, Packet),
@@ -494,6 +496,7 @@ impl Core {
                 Some(After::Adding(group, members, how)) => {
                     self.add_with_history((group, members, how), answer, out);
                 }
+                Some(After::Leaving(group)) => self.leave(&group, answer, out),
                 Some(After::Room(after)) => self.room_saved(*after, answer, out),
                 Some(After::Older(number, packet)) => {
                     self.older_found((number, packet), answer, out);
