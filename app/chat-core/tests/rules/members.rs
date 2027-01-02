@@ -4386,10 +4386,15 @@ pub fn writes(by: &str, to: &str, group: &str, words: &str, others: &[&str], at:
 
 /// How much of this kind this reader was sent.
 pub fn controls_to(world: &World, reader: &str, kind: &str) -> usize {
+    let all = all_controls_to(world, reader);
+    all.iter().filter(|content| content["type"] == kind).count()
+}
+
+fn all_controls_to(world: &World, reader: &str) -> Vec<Value> {
     let events = world.relays.iter().flat_map(|relay| &relay.events);
     let opened = events.filter_map(|event| unwrap_nip17(event, &keys(reader)).ok());
-    let content = opened.filter_map(|rumor| serde_json::from_str::<Value>(&rumor.content).ok());
-    content.filter(|content| content["type"] == kind).count()
+    let content = opened.filter_map(|rumor| serde_json::from_str(&rumor.content).ok());
+    content.collect()
 }
 
 /// Anna adds Carl and leaves. Ben leaves too, and hears only after that of Carl. So Carl is alone
@@ -4427,6 +4432,8 @@ fn grp_046_who_left_tells_whom_they_did_not_know() {
             let chat = group.clone();
             world.command(ben, Command::LeaveGroup { group: chat });
             world.wait(5_000);
+            // What he wrote before he left stays.
+            world.deliver(text("ben", "carl", &group, "Bye", now + 2_500));
             world.deliver(say(
                 "carl",
                 left("anna", "carl", &group, now + 9_000),
@@ -4441,7 +4448,88 @@ fn grp_046_who_left_tells_whom_they_did_not_know() {
             let (_, _, members) = face(&world, carl, &group).unwrap();
             assert_eq!(!members.contains(&id("ben")), is_alone, "{case}");
             assert!(!members.contains(&id("anna")), "{case}");
+            assert_eq!(world.stored(carl, &group), ["Bye"], "{case}");
             assert_eq!(face(&world, ben, &group), None, "{case}");
+        }
+    }
+}
+
+/// Dora leaves. Carl has not heard it: he removes Anna, adds her again with Dora in the list, hands
+/// over to her and leaves. So nobody else can tell Anna, whenever she hears it, and she tells Ben.
+/// If the list says that Dora was added again since, or does not say when, she stays.
+#[test]
+fn grp_045_046_who_left_before_the_second_invitation_is_out() {
+    let hears = |added_at: Option<u64>, how: &str, place: usize, restarts: bool| {
+        let mut world = World::new();
+        let (group, now) = (own_id("carl"), world.now());
+        let anna = world.device("anna");
+        world.settle();
+        let say = |from: &str, what: Value, at| control(from, "anna", &group, what, now + at);
+        let mut first = create("Harbour", &["anna", "ben", "carl", "dora"]);
+        let mut again = first.clone();
+        first["addedAt"] = json!({ id("dora"): now });
+        if let Some(added_at) = added_at {
+            again["addedAt"] = json!({ id("dora"): now + added_at });
+        }
+        let over = handed("carl", "anna", &group, now + 7_000);
+        let gone = left_after(&over, "carl", "anna", &group, now + 8_000);
+        let mut events = vec![
+            say("carl", first, 0),
+            say("carl", removed("anna"), 5_000),
+            say("carl", again, 6_000),
+            say("carl", over, 7_000),
+            say("carl", gone, 8_000),
+        ];
+        let leaves = json!({"type": "group_leave"});
+        let news = match how {
+            "signed" => say("dora", left("dora", "carl", &group, now + 4_500), 4_500),
+            "unsigned" => say("dora", leaves, 4_500),
+            // By another device of the admin.
+            "removed" => say("carl", removed("dora"), 4_500),
+            _ => {
+                let mut what = removed("dora");
+                what["asOf"] = json!(now + 4_500);
+                say("carl", what, 4_800)
+            }
+        };
+        events.insert(place, news);
+        events.insert(1, text("dora", "anna", &group, "Bye", now + 4_000));
+        world.wait(10_000);
+        for event in events {
+            world.deliver(event);
+            world.wait(1_000);
+            if restarts {
+                world.restart(anna);
+                world.settle();
+            }
+        }
+        world.wait(120_000);
+        let (_, admin, members) = face(&world, anna, &group).unwrap();
+        assert_eq!(admin, id("anna"));
+        let all = all_controls_to(&world, "ben");
+        let of = |one: &Value| *one == *id("dora");
+        let removes = all.iter().filter(|what| of(&what["targetPubkey"])).count();
+        let signed = all
+            .iter()
+            .filter(|what| of(&what["proof"]["pubkey"]) && what["type"] == "group_signed");
+        let told = [removes, signed.count()];
+        (!members.contains(&id("dora")), told)
+    };
+    for how in ["signed", "unsigned", "passed on", "removed"] {
+        for place in 1..=5 {
+            for restarts in [false, true] {
+                let case = format!("{how} {place} {restarts}");
+                // Who removes somebody tells everybody himself.
+                let (is_out, told) = hears(Some(0), how, place, restarts);
+                assert!(is_out, "{case}");
+                let is_told = told != [0, 0];
+                assert!(is_told || how == "removed" || how == "passed on", "{case}");
+                for added_at in [Some(5_500), None] {
+                    let (is_out, told) = hears(added_at, how, place, restarts);
+                    // What she signed says when she left, and not that she is out now.
+                    assert!(!is_out && told[0] == 0, "{case} {added_at:?}");
+                }
+            }
         }
     }
 }

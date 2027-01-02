@@ -793,6 +793,19 @@ impl Fact {
         (self.at, !is_start, json(&self.what))
     }
 
+    /// Whom it takes out, and when they went.
+    pub(crate) fn goes(&self) -> Option<(&str, u64)> {
+        match &self.what {
+            What::Leave { .. } => Some((&self.by, self.at)),
+            What::Remove {
+                target_pubkey,
+                as_of,
+                ..
+            } => Some((target_pubkey, as_of.unwrap_or(self.at))),
+            _ => None,
+        }
+    }
+
     /// What tells it from every other change, also of the same moment.
     pub(crate) fn key(&self) -> String {
         let mut fact = self.clone();
@@ -1175,9 +1188,15 @@ impl Room {
                 fact.at == gone && fact.by == me && matches!(fact.what, What::Leave { .. })
             });
             self.facts.left = left.cloned();
+            // But who had gone by then stays known: who invites us again may not have heard it.
+            let went = self.state.went();
+            let is_out = |who: &str| who != me && went.contains_key(who);
+            let over = self.state.over;
             self.facts.list.retain(|fact| {
                 let ended = matches!(fact.what, What::End | What::Remove { .. });
-                fact.at / 1000 > news / 1000 || is_said && ended && fact.at == news
+                fact.at / 1000 > news / 1000
+                    || is_said && ended && fact.at == news
+                    || over.is_none() && fact.goes().is_some_and(|(who, _)| is_out(who))
             });
             if self.state.is_said {
                 self.facts.said_gone = gone;
@@ -1187,7 +1206,8 @@ impl Room {
             }
             let seconds = (gone / 1000).max(self.entry.updated_at);
             self.entry = Entry::deleted(&self.entry.id, seconds);
-            self.facts.missed.clear();
+            let all: BTreeSet<String> = self.facts.list.iter().map(Fact::key).collect();
+            self.facts.missed.retain(|key, _| all.contains(key));
             // Perhaps that invitation is here, and its sender was not admin yet in what we knew.
             self.state = self.facts.until(u64::MAX);
             if !self.state.has(me) {

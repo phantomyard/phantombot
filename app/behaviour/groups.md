@@ -225,9 +225,9 @@ Older messages are only accepted from who was admin when they sent them, only by
 - Sources: P367, T:phantomchat/group-history-backfill, T:phantomchat/group-history-backfill-api
 
 ### GRP-045 Removing and inviting again works, also after days offline
-What counts is when each was sent and not when it arrived. If they have the same second, the removal wins. The same goes for messages: what somebody wrote while they were in the group is there in the end, and what they wrote in between is not. That is from the moment at which they really left or were added, whoever passes it on and however late.
+What counts is when each was sent and not when it arrived. If they have the same second, the removal wins. The same goes for messages: what somebody wrote while they were in the group is there in the end, and what they wrote in between is not. That is from the moment at which they really left or were added, whoever passes it on and however late. Who is invited again does not see somebody who had left by then, also if who invited them did not know it.
 - Bug: someone who had been offline missed the new invitation, and then the admin saw a member who had no group.
-- Test: remove and invite again while that person is offline, then deliver in every order. They are in the group. Do the same with another member offline, and with a message of that person from before, from in between and from after: that member has the first and the last. Let somebody hear that Ben left only from the admin, later: what he wrote in between is not there, and what he wrote before is.
+- Test: remove and invite again while that person is offline, then deliver in every order. They are in the group. Do the same with another member offline, and with a message of that person from before, from in between and from after: that member has the first and the last. Let somebody hear that Ben left only from the admin, later: what he wrote in between is not there, and what he wrote before is. Let Dora leave, and let the admin, who has not heard it, remove Anna, add her again, make her admin and leave: Anna does not have Dora in her list, whenever she hears it. If Dora was added again too, she stays.
 - Sources: I369, T:phantomchat/group-reinvite-ordering
 
 ### GRP-050 Someone you remove is told

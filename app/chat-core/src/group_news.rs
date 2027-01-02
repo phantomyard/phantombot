@@ -228,16 +228,22 @@ impl Core {
                 self.tell_end(&mut room, target_pubkey, fact.at, out);
             }
         }
-        if room.is_over(fact.at) {
+        // Who invited us may not have known that somebody had gone, also if we were out then.
+        let goes = fact.goes().filter(|(who, _)| *who != me);
+        let has_gone = match room.is_live() {
+            true => {
+                goes.is_some_and(|(who, at)| room.state.ends(who, at)) && room.facts.allows(&fact)
+            }
+            // It waits for that invitation.
+            false => goes.is_some(),
+        };
+        if room.is_over(fact.at) && !has_gone {
             return self.ignore(envelope, out);
         }
         // Somebody else may say who knows of it too.
         let heard = room.facts.hears(&mut fact);
         let counts = if room.is_live() {
-            // Who invited us may not have known that they left.
-            let has_left =
-                matches!(fact.what, What::Leave { .. }) && room.state.ends(&fact.by, fact.at);
-            let is_older = fact.at / 1000 < start && !has_left;
+            let is_older = fact.at / 1000 < start && !has_gone;
             // A better proof counts also if it is older. Then the rest from that time may too.
             let is_better = room.state.gives_way(&fact.what);
             also.take_if(|also| room.facts.list.contains(also));
@@ -283,19 +289,10 @@ impl Core {
             }
             packets = self.catch_up(&before, &mut room, fact.at);
             // Who was out already may have left before that.
-            let left = match &fact.what {
-                What::Leave { .. } => Some((&fact.by, fact.at)),
-                What::Remove {
-                    target_pubkey,
-                    as_of,
-                    ..
-                } => Some((target_pubkey, as_of.unwrap_or(fact.at))),
-                _ => None,
-            };
             if room.admin() == me {
                 packets.extend(self.take_back(&room, &fact));
             }
-            let earlier = left.is_some_and(|(who, left)| {
+            let earlier = fact.goes().is_some_and(|(who, left)| {
                 before.state.had(who, left) && !room.state.had(who, left)
             });
             if earlier || room.face() != before.face() {
@@ -492,6 +489,7 @@ impl Core {
                 continue;
             }
             let mut missed = room.facts.missed.remove(&key).unwrap_or_default();
+            missed.retain(|who| room.state.has(who));
             if let What::Add { target_pubkey, .. } = &what {
                 missed.retain(|who| who != target_pubkey);
             }
@@ -526,7 +524,7 @@ impl Core {
                 proof: proof.clone(),
             };
             // Who came later has it in the invitation, or hears it from who invited them.
-            let then = room.facts.until(at);
+            let then = room.facts.until(at.max(room.start().0));
             missed.retain(|who| then.has(&who.to_hex()));
             if missed.is_empty() {
                 continue;

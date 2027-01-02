@@ -16,6 +16,8 @@ use crate::world::{id, keys, World};
 
 const NAMES: [&str; 4] = ["anna", "ben", "carl", "dora"];
 const SEEDS: u64 = 120;
+/// From this seed on, somebody also leaves while the admin takes another one out and back in.
+const AND_BACK: u64 = 10_000;
 /// They found a fault once. (Those below `SEEDS` too: 7, 28, 52, 55, 75, 82 and 111.)
 const FOUND: [u64; 23] = [
     194, 199, 342, 395, 445, 495, 524, 561, 603, 675, 833, 936, 1151, 1169, 1243, 1397, 1420, 1551,
@@ -198,7 +200,10 @@ fn grp_010_013_040_048_del_060_all_members_agree_after_a_storm() {
     });
     let seeds: Vec<u64> = match other {
         Some(range) => range.collect(),
-        None => (0..SEEDS).chain(FOUND).collect(),
+        None => (0..SEEDS)
+            .chain(FOUND)
+            .chain(AND_BACK..AND_BACK + 30)
+            .collect(),
     };
     std::thread::scope(|scope| {
         for first in 0..6 {
@@ -260,6 +265,51 @@ fn storm(seed: u64) {
         let is_admin = group.as_ref().is_some_and(|g| {
             face(&world, device, g).is_some_and(|(_, admin, _)| admin == NAMES.map(id)[who])
         });
+        let is_back = seed >= AND_BACK && random.gen_bool(0.1);
+        if let Some(group) = group.as_ref().filter(|_| is_admin && is_back) {
+            let mut all = members(&world, device, group);
+            all.retain(|one| *one != who);
+            all.shuffle(&mut random);
+            if let [heir, leaver, ..] = all[..] {
+                went.extend([who, heir, leaver].map(|one| (group.clone(), one)));
+                for relay in &mut world.relays {
+                    relay.announces_nothing = true;
+                }
+                let (group, member) = (group.clone(), id(NAMES[heir]));
+                let chat = group.clone();
+                world.command(devices[leaver], Command::LeaveGroup { group: chat });
+                let members = vec![member.clone()];
+                let (one, two, three) = (group.clone(), group.clone(), group.clone());
+                let commands = [
+                    Command::RemoveMember {
+                        group: one,
+                        member: member.clone(),
+                    },
+                    Command::AddMembers {
+                        group: two,
+                        members,
+                    },
+                    Command::MakeAdmin {
+                        group: three,
+                        member,
+                    },
+                    Command::LeaveGroup { group },
+                ];
+                let count = random.gen_range(2..=commands.len());
+                for command in commands.into_iter().take(count) {
+                    world.wait(random.gen_range(1_000..3_000));
+                    world.command(device, command);
+                }
+                world.wait(1_500);
+                for relay in 0..2 {
+                    world.relays[relay].announces_nothing = false;
+                    world.relays[relay].events.shuffle(&mut random);
+                    world.replay(relay);
+                }
+                world.wait(5_000);
+                continue;
+            }
+        }
         match (random.gen_range(0..27), group) {
             (0, _) if groups.len() < 4 => {
                 let others = NAMES.iter().filter(|name| **name != NAMES[who]);
