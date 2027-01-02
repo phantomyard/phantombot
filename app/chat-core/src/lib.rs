@@ -319,7 +319,7 @@ enum Then {
     Nothing,
     /// A relay has this now. The other device did not confirm it yet if the first
     /// statement returned a row.
-    Repeat(Packet),
+    Repeat(Box<Packet>),
     /// The message it is for was looked up.
     Tick(receiving::Tick),
     /// These envelopes could not be read before. Those of one chat, or all.

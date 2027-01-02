@@ -391,7 +391,7 @@ impl Core {
         let mut write = Write::new(format!("{id} {}", packet.reader), batch);
         // In a group nobody knows who of them runs an app that confirms (GRP-009).
         if packet.is_stored() && tag(&packet.event, "group").is_none() {
-            write.then = Then::Repeat(packet);
+            write.then = Then::Repeat(Box::new(packet));
         }
         self.keep(write, out);
     }

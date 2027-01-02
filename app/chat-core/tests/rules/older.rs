@@ -1914,3 +1914,214 @@ fn grp_043_046_msg_100_the_changed_text_takes_the_place_of_the_one_before() {
         assert_eq!(world.stored(dora, &group), [wanted]);
     }
 }
+
+/// An older text is on its way to Dora when Carl changes or deletes it, and that does not name her.
+/// The relay says yes to the text only after that. So what is new still has to get to her. Returns
+/// how many of it she gets.
+fn after_a_late_yes(
+    deletes: bool,
+    how: &str,
+    (yes_ms, restarts, names_her): (u64, bool, bool),
+) -> usize {
+    let mut it = harbour(1);
+    let group = it.groups[0].clone();
+    let (is_late, is_admin) = (how != "plain" && how != "is admin", how.contains("admin"));
+    let makes_admin = || Command::MakeAdmin {
+        group: group.clone(),
+        member: id("dora"),
+    };
+    if how == "seems out" {
+        it.hears(it.news(0, added("dora"), 2_000));
+    } else {
+        it.world.relays[0].slow_yes_ms = if is_late { 0 } else { yes_ms };
+        it.adds(0, &["dora"]);
+    }
+    let mut text = it.carls(0, "before", 1_000);
+    if is_late {
+        it.world.wait(LONG);
+        it.world.relays[0].slow_yes_ms = yes_ms;
+        if is_admin {
+            it.command(makes_admin());
+            it.world.wait(LONG);
+        }
+        let at = match how {
+            "seems out" => it.start + 6_500,
+            _ => it.world.now(),
+        };
+        text = writes("carl", "anna", &group, "late", &["anna", "ben"], at);
+        it.hears(text.clone());
+    } else if is_admin {
+        it.command(makes_admin());
+    }
+    it.world.wait(1_000);
+    let word = if is_late { "late" } else { "before 0" };
+    assert!(it.got("dora").iter().any(|text| text == word), "{how}");
+    if how == "seems out" {
+        it.hears(it.news(0, removed("dora"), 4_000));
+    }
+    let what = match deletes {
+        true => json!({"type": "group_delete_message", "eventIds": [rumor(&text)]}),
+        false => {
+            json!({"type": "group_edit_message", "targetEventId": rumor(&text), "newText": "changed"})
+        }
+    };
+    let to = &["anna", "ben", "dora"][..if names_her { 3 } else { 2 }];
+    it.hears(names("carl", "anna", &group, what, to, it.world.now()));
+    it.restart_if(restarts);
+    it.world.wait(20_000);
+    if how == "seems out" {
+        it.hears(it.news(0, added("dora"), 5_000));
+    }
+    it.world.wait(LONG);
+    let count = |it: &Harbour| match deletes {
+        true => controls_to(&it.world, "dora", "group_delete_message"),
+        false => it
+            .got("dora")
+            .iter()
+            .filter(|text| *text == "changed")
+            .count(),
+    };
+    let sent = count(&it);
+    // And that is the end of it.
+    it.restart_if(true);
+    if !is_admin {
+        it.adds(0, &["gus"]);
+    }
+    it.world.wait(LONG);
+    assert_eq!(count(&it), sent, "{how} {yes_ms} {restarts} {names_her}");
+    sent
+}
+
+#[test]
+fn grp_043_msg_100_del_082_a_late_yes_counts_for_what_was_sent() {
+    let (slow, late) = (4_000, 9_000);
+    for deletes in [false, true] {
+        for how in [
+            "plain",
+            "late text",
+            "is admin",
+            "late text, is admin",
+            "seems out",
+        ] {
+            for when in [
+                (0, false, false),
+                (0, true, false),
+                (slow, false, false),
+                (slow, true, false),
+                (late, false, false),
+                (14_000, false, false),
+            ] {
+                assert!(
+                    after_a_late_yes(deletes, how, when) > 0,
+                    "{deletes} {how} {when:?}"
+                );
+            }
+            // Who came back gets it all anew.
+            if deletes || how != "seems out" {
+                assert_eq!(
+                    after_a_late_yes(deletes, how, (slow, false, true)),
+                    0,
+                    "{deletes} {how}"
+                );
+            }
+        }
+    }
+}
+
+/// The same with more than one change in that time, a yes that could not be noted at first, and a
+/// fast and a slow relay. Of several texts in one envelope only the changed one goes again.
+#[test]
+fn grp_043_msg_100_del_082_what_comes_between_a_text_and_its_yes() {
+    for case in ["twice", "then deleted", "not noted", "two relays"] {
+        for restarts in [false, true] {
+            let relays = if case == "two relays" { 2 } else { 1 };
+            let mut it = harbour_in(World::with_relays(relays), 1);
+            let group = it.groups[0].clone();
+            it.world.relays[relays - 1].slow_yes_ms = 4_000;
+            it.adds(0, &["dora"]);
+            assert_eq!(it.got("dora"), ["after 0", "before 0", "hidden 0"]);
+            let message = rumor(&it.carls(0, "before", 1_000));
+            let change = |it: &mut Harbour, what: Value| {
+                let now = it.world.now();
+                it.hears(names("carl", "anna", &group, what, &["anna", "ben"], now));
+            };
+            let edit = |words: &str| json!({"type": "group_edit_message", "targetEventId": message, "newText": words});
+            it.world.wait(1_000);
+            match case {
+                "twice" => {
+                    change(&mut it, edit("between"));
+                    it.world.wait(1_000);
+                    change(&mut it, edit("changed"));
+                }
+                "then deleted" => {
+                    change(&mut it, edit("between"));
+                    it.world.wait(1_000);
+                    let what = json!({"type": "group_delete_message", "eventIds": [message]});
+                    change(&mut it, what);
+                }
+                "not noted" => {
+                    it.world.store_fails(it.anna, 1);
+                    it.world.wait(3_100);
+                    assert_eq!(it.world.fails_left(it.anna), 0);
+                    change(&mut it, edit("changed"));
+                }
+                _ => change(&mut it, edit("changed")),
+            }
+            it.restart_if(restarts);
+            it.world.wait(LONG);
+            it.restart_if(true);
+            it.world.wait(LONG);
+            let got = it.got("dora");
+            let count = |words: &str| got.iter().filter(|text| *text == words).count();
+            let deletes = controls_to(&it.world, "dora", "group_delete_message");
+            let is_deleted = case == "then deleted";
+            let sent = if is_deleted {
+                deletes
+            } else {
+                count("changed")
+            };
+            let say = format!("{case} {restarts} {deletes} {got:?}");
+            if restarts {
+                // Nobody knows any more of an envelope that waits for its yes, so it goes again.
+                assert!(sent > 0, "{say}");
+            } else {
+                let once = ["before 0", "hidden 0", "after 0"].map(count);
+                assert_eq!((sent, once), (1, [1, 1, 1]), "{say}");
+            }
+            assert!(!is_deleted || count("between") == 0, "{say}");
+        }
+    }
+}
+
+/// The same if an earlier admin sends us the changed text only then.
+#[test]
+fn grp_043_046_msg_100_a_late_yes_is_none_to_what_we_are_given_since() {
+    for restarts in [false, true] {
+        let mut it = harbour(1);
+        let (group, start) = (it.groups[0].clone(), it.start);
+        let id = "ab".repeat(32);
+        let gives = |words: &str, edited_at: Option<u64>, at: u64| {
+            let mut all = history("anna", &[(&*id, "carl", start + 1_500, words)]);
+            let payload = all["historyItems"][0]["payload"].as_str().unwrap();
+            let mut payload: Value = serde_json::from_str(payload).unwrap();
+            if let Some(edited_at) = edited_at {
+                payload["editedAt"] = json!(edited_at);
+            }
+            all["historyItems"][0]["payload"] = json!(payload.to_string());
+            control("ben", "anna", &group, all, start + at)
+        };
+        it.hears(gives("first", None, 5_000));
+        it.world.relays[0].slow_yes_ms = 4_000;
+        it.adds(0, &["dora"]);
+        assert!(it.got("dora").contains(&"first".to_owned()));
+        it.world.wait(1_000);
+        it.hears(gives("changed", Some(start + 6_000), 6_500));
+        it.restart_if(restarts);
+        it.world.wait(LONG);
+        assert!(it
+            .world
+            .stored(it.anna, &group)
+            .contains(&"changed".to_owned()));
+        assert!(it.got("dora").contains(&"changed".to_owned()), "{restarts}");
+    }
+}

@@ -62,6 +62,8 @@ pub(crate) struct Packet {
     /// Older messages for a new member: which. It is in the store as that, and `event`
     /// says nothing until it goes out ([`crate::Core::read_older`]).
     older: Option<Vec<String>>,
+    /// The notes (`older.number`) that this attempt is about.
+    pub(crate) notes: Vec<i64>,
     course: Course,
     /// With a connection, and with the whole wait after it.
     attempts: u32,
@@ -85,6 +87,7 @@ impl Packet {
             reader,
             about: about.into(),
             older: None,
+            notes: Vec::new(),
             course: Course::Stored,
             attempts: 0,
             next_at: 0,
@@ -94,10 +97,6 @@ impl Packet {
     pub(crate) fn older(self, ids: Vec<String>) -> Self {
         let older = Some(ids);
         Self { older, ..self }
-    }
-
-    pub(crate) fn older_ids(&self) -> &[String] {
-        self.older.as_deref().unwrap_or_default()
     }
 
     pub(crate) fn is_older(&self) -> bool {
@@ -186,14 +185,12 @@ impl Packet {
     }
 
     pub(crate) fn remove(&self) -> Statement {
-        if let Some(ids) = &self.older {
+        if self.is_older() {
+            // One with a later date is for who was out since and is back: their app threw it away.
             return Statement::new(
-                "DELETE FROM older WHERE chat = ?1 AND reader = ?2 AND at <= ?4
-                     AND message IN (SELECT value FROM json_each(?3))",
+                "DELETE FROM older WHERE number IN (SELECT value FROM json_each(?1)) AND at <= ?2",
                 [
-                    tag(&self.event, "group").unwrap_or_default().into(),
-                    (&*self.reader.to_hex()).into(),
-                    (&*json!(ids).to_string()).into(),
+                    (&*json!(self.notes).to_string()).into(),
                     (rumor_instant(&self.event) as i64).into(),
                 ],
             );
@@ -852,14 +849,18 @@ impl Relays {
         &mut self,
         number: u64,
         event: Rumor,
-        ids: Vec<String>,
+        notes: Vec<i64>,
         now: u64,
         out: &mut Outside,
     ) {
         // Not if it was withdrawn since.
         if let Some(packet) = self.packets.get(&number).cloned() {
-            let packet = Packet { event, ..packet };
-            self.give(number, &packet.older(ids), now, out);
+            let packet = Packet {
+                event,
+                notes,
+                ..packet
+            };
+            self.give(number, &packet, now, out);
         }
     }
 

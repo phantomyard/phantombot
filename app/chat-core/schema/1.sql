@@ -355,6 +355,9 @@ END;
 -- that is read from `message` when it goes out. So what was deleted or is out of sight by
 -- then does not go, and what comes back does.
 CREATE TABLE older (
+  -- Whatever is noted anew gets another one. So a late yes to a text counts for that, and not for
+  -- a change or a delete that came since.
+  number INTEGER PRIMARY KEY AUTOINCREMENT,
   chat TEXT NOT NULL,
   reader TEXT NOT NULL,
   message TEXT NOT NULL,
@@ -362,27 +365,27 @@ CREATE TABLE older (
   -- writer sent it to them, and we do not know them yet.
   at INTEGER NOT NULL,
   kept_since INTEGER, -- as in `outside`, if it cannot go to them
-  PRIMARY KEY (chat, reader, message)
-) STRICT, WITHOUT ROWID;
+  UNIQUE (chat, reader, message)
+) STRICT;
 CREATE INDEX older_message ON older (message);
 -- To whom they can go: to who has not been out since, and if we were admin at that time. Every
 -- member notes what somebody misses, because they may turn out to be admin.
-CREATE VIEW older_due (chat, reader, at, message) AS
-  SELECT older.chat, reader, at, message FROM older
+CREATE VIEW older_due (number, chat, reader, at, message) AS
+  SELECT number, older.chat, reader, at, message FROM older
   JOIN member ON member.chat = older.chat AND member.id = reader WHERE at > 0
     AND NOT EXISTS (SELECT 1 FROM away WHERE away.chat = older.chat AND who = reader AND until > at)
     AND EXISTS (SELECT 1 FROM own_reign AS own WHERE own.chat = older.chat
       AND at >= since AND at < until);
 -- A message that was deleted, and they may not know it.
-CREATE VIEW deletes_ready (chat, reader, at, id) AS
-  SELECT due.chat, reader, due.at, message FROM older_due AS due
+CREATE VIEW deletes_ready (number, chat, reader, at, id) AS
+  SELECT due.number, due.chat, reader, due.at, message FROM older_due AS due
   JOIN deleted ON what = 'message' AND deleted.id = message AND deleted.chat = due.chat;
 -- And which of them can go now. An own message
 -- that failed goes when it is sent: nobody has it. One that is too large for any envelope (it is
 -- a text in a text in a text there) can only be from somebody else's program. It goes when it
 -- is edited to a shorter one. (Without the `|| ''` SQLite does not quote twice.)
-CREATE VIEW older_ready (chat, reader, at, id, sender, text, written_at, reply_to, edited_at) AS
-  SELECT due.chat, reader, at, m.id, sender, text, written_at, reply_to, edited_at
+CREATE VIEW older_ready (number, chat, reader, at, id, sender, text, written_at, reply_to, edited_at) AS
+  SELECT due.number, due.chat, reader, at, m.id, sender, text, written_at, reply_to, edited_at
   FROM older_due AS due JOIN message AS m ON m.id = due.message AND m.chat = due.chat
   WHERE (state IS NULL OR state >= 0) AND length(CAST(text AS BLOB)) <= 32768
     AND length(CAST(json_quote(json_quote(json_quote(text) || '') || '') AS BLOB)) <= 39000;

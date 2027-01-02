@@ -117,10 +117,10 @@ pub(crate) fn waiting() -> Statement {
     )
 }
 
-/// As much as fits in an envelope of the messages in `rows` for `new`, and their ids. Each of
-/// them fits: see `older_ready`.
-fn part(rows: &[Row], new: &PublicKey) -> (Json, Vec<String>) {
-    let (mut items, mut ids, mut size, mut total) = (Vec::new(), Vec::new(), 0, 0);
+/// As much as fits in an envelope of the messages in `rows` for `new`, and the numbers of their
+/// notes. Each of them fits: see `older_ready`.
+fn part(rows: &[Row], new: &PublicKey) -> (Json, Vec<i64>) {
+    let (mut items, mut notes, mut size, mut total) = (Vec::new(), Vec::new(), 0, 0);
     for row in rows {
         let (Ok(id), Ok(sender), Ok(words), Ok(at)) =
             (row.text(0), row.text(1), row.text(2), row.integer(3))
@@ -142,13 +142,13 @@ fn part(rows: &[Row], new: &PublicKey) -> (Json, Vec<String>) {
             break;
         }
         items.push(item);
-        ids.push(id.to_owned());
+        notes.extend(row.integer(7));
     }
     let content = json!({
         "type": "group_history_backfill", "historyTargetPubkey": new.to_hex(),
         "historyItems": items,
     });
-    (content, ids)
+    (content, notes)
 }
 
 /// Notes which members were not told of a delete. Not those whom we invited when we knew it: we
@@ -205,12 +205,15 @@ impl Core {
         }
         Some(Statement::new(
             concat!(
-                "INSERT INTO older (chat, reader, message, at)
-                 SELECT ?1, value ->> 0, ?2, value ->> 1 FROM json_each(?3)
+                // If the last change still waits, or is on its way, the note is a new one.
+                "INSERT OR REPLACE INTO older (chat, reader, message, at)
+                 SELECT ?1, value ->> 0, ?2, coalesce((SELECT nullif(at, 0) FROM older
+                     WHERE chat = ?1 AND reader = value ->> 0 AND message = ?2), value ->> 1)
+                 FROM json_each(?3)
                  WHERE EXISTS (SELECT 1 FROM live WHERE id = ?1) AND changes() > 0
                      AND NOT EXISTS (SELECT 1 FROM message AS m WHERE id = ?2 AND ",
                 too_old!("m", "value ->> 2", "value ->> 3"),
-                ") ON CONFLICT DO NOTHING"
+                ")"
             ),
             [chat.into(), id.into(), (&*json!(rows).to_string()).into()],
         ))
@@ -231,12 +234,14 @@ impl Core {
         }
         Some(Statement::new(
             concat!(
-                "INSERT INTO older (chat, reader, message, at)
-                 SELECT ?1, value ->> 0, m.id, value ->> 4 FROM json_each(?2) JOIN message AS m
+                "INSERT OR REPLACE INTO older (chat, reader, message, at)
+                 SELECT ?1, value ->> 0, m.id, coalesce((SELECT nullif(at, 0) FROM older
+                     WHERE chat = ?1 AND reader = value ->> 0 AND message = m.id), value ->> 4)
+                 FROM json_each(?2) JOIN message AS m
                      ON m.chat = ?1 AND given_by = ?3 AND given_at = ?4
                  WHERE written_at >= value ->> 1 AND written_at < value ->> 3 AND NOT (",
                 too_old!("m", "value ->> 2", "value ->> 3"),
-                ") ON CONFLICT DO NOTHING"
+                ")"
             ),
             [
                 chat.into(),
@@ -273,12 +278,12 @@ impl Core {
         for (number, packet) in std::mem::take(&mut self.relays.to_read) {
             let chat = tag(&packet.event, "group").unwrap_or_default();
             let read = Statement::new(
-                "SELECT id, sender, text, written_at, reply_to, edited_at, at FROM older_ready
+                "SELECT id, sender, text, written_at, reply_to, edited_at, at, number FROM older_ready
                  WHERE chat = ?1 AND reader = ?2 ORDER BY written_at DESC, id DESC",
                 [chat.into(), (&*packet.reader.to_hex()).into()],
             );
             let deletes = Statement::new(
-                "SELECT id, at FROM deletes_ready WHERE chat = ?1 AND reader = ?2 LIMIT ?3",
+                "SELECT id, at, number FROM deletes_ready WHERE chat = ?1 AND reader = ?2 LIMIT ?3",
                 [
                     chat.into(),
                     (&*packet.reader.to_hex()).into(),
@@ -300,13 +305,14 @@ impl Core {
         let Ok(rows) = answer else { return };
         let deleted = rows[1].iter().filter_map(|row| row.text(0).ok());
         let deleted: Vec<String> = deleted.map(str::to_owned).collect();
-        let (content, ids) = if deleted.is_empty() {
+        let (content, notes) = if deleted.is_empty() {
             part(&rows[0], &packet.reader)
         } else {
             let content = json!({"type": "group_delete_message", "eventIds": deleted});
-            (content, deleted)
+            let notes = rows[1].iter().filter_map(|row| row.integer(2).ok());
+            (content, notes.collect())
         };
-        if ids.is_empty() {
+        if notes.is_empty() {
             self.relays.withdraw(|n, _| n == number);
             return;
         }
@@ -321,7 +327,7 @@ impl Core {
         let noted = noted.unwrap_or(0) as u64;
         let at = noted.max(rumor_instant(&packet.event));
         let event = self.group_control(chat, &[packet.reader], content, at);
-        self.relays.give_older(number, event, ids, self.now, out);
+        self.relays.give_older(number, event, notes, self.now, out);
     }
 
     /// Nobody has to send the messages in this packet any more.
@@ -329,11 +335,11 @@ impl Core {
         let chat = tag(&packet.event, "group").unwrap_or_default();
         let told = Statement::new(
             "UPDATE deleted SET told = json_insert(told, '$[#]', ?3)
-             WHERE what = 'message' AND chat = ?1 AND told IS NOT NULL
-                 AND id IN (SELECT value FROM json_each(?2))",
+             WHERE what = 'message' AND chat = ?1 AND told IS NOT NULL AND id IN (
+                 SELECT message FROM older WHERE number IN (SELECT value FROM json_each(?2)))",
             [
                 chat.into(),
-                (&*json!(packet.older_ids()).to_string()).into(),
+                (&*json!(packet.notes).to_string()).into(),
                 (&*packet.reader.to_hex()).into(),
             ],
         );
