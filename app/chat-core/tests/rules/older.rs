@@ -613,6 +613,36 @@ fn grp_043_msg_020_a_late_yes_is_for_what_was_in_it() {
     }
 }
 
+/// Anna sends Dora a text that Carl did not. Then she hears that Ben was the admin at that moment,
+/// and is not any more. So Dora did not take it, and the yes of the relay is about that one only.
+#[test]
+fn grp_043_044_a_late_yes_to_what_did_not_count_is_none_to_the_next() {
+    for late in [false, true] {
+        let mut world = World::new();
+        let (anna, group, start) = (world.device("anna"), own_id("ben"), world.now());
+        world.settle();
+        let first = handed("ben", "anna", &group, start + 1_000);
+        let away = handed_on(&first, "anna", "ben", &group, start + 2_000);
+        let members = create("Harbour", &["anna", "ben", "carl", "dora"]);
+        world.deliver(control("ben", "anna", &group, members, start));
+        world.deliver(control("ben", "anna", &group, first, start + 1_000));
+        world.wait(10_000);
+        world.relays[0].slow_yes_ms = if late { 8_000 } else { 0 };
+        let at = world.now();
+        world.deliver(writes("carl", "anna", &group, "new", &["anna", "ben"], at));
+        world.wait(3_000);
+        assert_eq!(texts(world.relays[0].events.iter(), "dora"), ["new"]);
+        let at = world.now();
+        let back = handed_on(&away, "ben", "anna", &group, at);
+        world.deliver(control("anna", "anna", &group, away, start + 2_000));
+        world.deliver(control("ben", "anna", &group, back, at));
+        world.wait(LONG);
+        let got = texts(world.relays[0].events.iter(), "dora");
+        assert_eq!(got.len(), if late { 2 } else { 1 });
+        assert!(world.sql(anna, "SELECT 1 FROM older", &[]).is_empty());
+    }
+}
+
 /// After 30 days out of sight the message goes, and with it that Dora should get it.
 #[test]
 fn grp_043_del_065_what_goes_for_good_does_not_wait() {

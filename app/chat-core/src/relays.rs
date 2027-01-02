@@ -186,7 +186,8 @@ impl Packet {
 
     pub(crate) fn remove(&self) -> Statement {
         if self.is_older() {
-            // One with a later date is for who was out since and is back: their app threw it away.
+            // If a note has a later date now, we were not the admin at the first one, as we know since:
+            // they did not take it.
             return Statement::new(
                 "DELETE FROM older WHERE number IN (SELECT value FROM json_each(?1)) AND at <= ?2",
                 [

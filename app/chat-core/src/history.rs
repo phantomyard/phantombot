@@ -207,8 +207,7 @@ impl Core {
             concat!(
                 // If the last change still waits, or is on its way, the note is a new one.
                 "INSERT OR REPLACE INTO older (chat, reader, message, at)
-                 SELECT ?1, value ->> 0, ?2, coalesce((SELECT nullif(at, 0) FROM older
-                     WHERE chat = ?1 AND reader = value ->> 0 AND message = ?2), value ->> 1)
+                 SELECT ?1, value ->> 0, ?2, value ->> 1
                  FROM json_each(?3)
                  WHERE EXISTS (SELECT 1 FROM live WHERE id = ?1) AND changes() > 0
                      AND NOT EXISTS (SELECT 1 FROM message AS m WHERE id = ?2 AND ",
@@ -237,8 +236,7 @@ impl Core {
         Some(Statement::new(
             concat!(
                 "INSERT OR REPLACE INTO older (chat, reader, message, at)
-                 SELECT ?1, value ->> 0, m.id, coalesce((SELECT nullif(at, 0) FROM older
-                     WHERE chat = ?1 AND reader = value ->> 0 AND message = m.id), value ->> 4)
+                 SELECT ?1, value ->> 0, m.id, value ->> 4
                  FROM json_each(?2) JOIN message AS m
                      ON m.chat = ?1 AND given_by = ?3 AND given_at = ?4
                  WHERE written_at >= value ->> 1 AND written_at < value ->> 3 AND NOT (",
