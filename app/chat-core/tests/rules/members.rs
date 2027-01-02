@@ -4742,6 +4742,52 @@ fn grp_046_a_delete_from_before_our_second_invitation_is_answered_too() {
     }
 }
 
+/// The two cases next to it. Gus lost the group to the delete, and gives it a new name at any moment
+/// while the hand-over comes in: everybody is invited once. And if Gus had left by himself, nobody is.
+#[test]
+fn grp_046_who_lost_the_group_invites_once_and_who_left_nobody() {
+    let mut names = BTreeSet::new();
+    for (was_deleted, steps) in [true, false]
+        .into_iter()
+        .flat_map(|was| (0..16).map(move |n| (was, n)))
+    {
+        let (group, now) = (own_id("anna"), World::new().now());
+        let to = |what: Value, at: u64| control("anna", "gus", &group, what, now + at);
+        let everyone = ["anna", "ben", "gus"];
+        let mut world = World::new();
+        world.sleep(60_000);
+        let gus = hears(&mut world, "gus", &[to(create("Harbour", &everyone), 0)]);
+        if was_deleted {
+            world.deliver(to(json!({"type": "group_delete"}), 2_000));
+        } else {
+            world.command(gus, leave(&group));
+        }
+        world.wait(2_000);
+        assert!(world.chat(gus, &group).is_none());
+        let back = world.now() - now + 1_000;
+        world.deliver(to(create("Harbour", &everyone), back));
+        world.wait(2_000);
+        let over = handed("anna", "gus", &group, now + back + 1_000);
+        world.deliver(to(over, back + 1_000));
+        for _ in 0..steps {
+            world.step();
+        }
+        world.command(gus, rename(&group, "Quay"));
+        world.wait(60_000);
+        names.insert(face(&world, gus, &group).unwrap().0);
+        for who in ["anna", "ben"] {
+            let invited = controls_to(&world, who, "group_create");
+            assert_eq!(
+                invited,
+                usize::from(was_deleted),
+                "{who} {was_deleted} {steps}"
+            );
+        }
+    }
+    // Too early it is refused, and after that it counts.
+    assert_eq!(names.len(), 2);
+}
+
 /// Gus is the admin now, and an old delete of Anna comes in. He invites everybody again, and also
 /// another device of his: if it heard that before the hand-over, it has thrown the group away. So
 /// what comes in later from before that is for that device too, once. It was seed 1151 of the storm.
@@ -6581,11 +6627,15 @@ fn grp_043_044_msg_100_old_and_false_words_of_the_admin_stay_nowhere() {
     let (new, newer) = (edit("New", 20_000), edit("Newer", 25_000));
     let hand = by("anna", handed("anna", "dora", &group, now + 12_000), 12_000);
     let wrong = gives("Falseword", 5_500, 13_000);
+    // The admin does not say that Carl changed it.
+    let plain = history("ben", &[(&number, "carl", now + 3_500, "Falseword")]);
+    let plain = by("anna", plain, 11_000);
     for (events, expected, gone) in [
         (vec![&once, &own], "Oldword", "First"),
         (vec![&once, &new], "New", "Oldword"),
         (vec![&once, &new, &newer], "Newer", "Oldword"),
         (vec![&once, &new, &own], "New", "Oldword"),
+        (vec![&plain, &own], "First", "Falseword"),
         (vec![&wrong, &hand, &own], "First", "Falseword"),
         (vec![&wrong, &hand, &own, &new], "New", "Falseword"),
         (vec![&once, &own, &twice, &new], "New", "Oldword"),
