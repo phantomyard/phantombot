@@ -4775,6 +4775,35 @@ fn grp_046_an_own_invitation_that_comes_back_puts_nobody_out() {
     }
 }
 
+/// Carl was taken out, once or twice, and then Ben. Later both are back. What Carl wrote while he was
+/// in the group is there when the admin sends it on: who was taken out was in it before, and how he
+/// went the first time says nothing any more. It was seed 11172 of the storm.
+#[test]
+fn grp_045_046_who_was_taken_out_was_in_the_group_before() {
+    for twice in [false, true] {
+        let (group, now) = (own_id("anna"), World::new().now());
+        let to = |what: Value, at: u64| control("anna", "ben", &group, what, now + at);
+        let mut world = World::new();
+        world.sleep(60_000);
+        let mut events = vec![to(create("Harbour", &["anna", "ben", "carl"]), 0)];
+        if twice {
+            events.extend([to(removed("carl"), 2_000), to(added("carl"), 3_000)]);
+        }
+        let back = ("7".repeat(64), now + 4_000);
+        events.extend([
+            to(removed("carl"), 5_000),
+            to(removed("ben"), 6_000),
+            to(create("Harbour", &["anna", "ben"]), 7_000),
+            to(added("carl"), 8_000),
+            to(history("ben", &[(&back.0, "carl", back.1, "Back")]), 9_000),
+        ]);
+        let ben = hears(&mut world, "ben", &events);
+        assert_eq!(world.stored(ben, &group), ["Back"], "{twice}");
+        let expected = faced("Harbour", "anna", &["anna", "ben", "carl"]);
+        assert_eq!(face(&world, ben, &group), expected, "{twice}");
+    }
+}
+
 /// Carl writes, changes and deletes something before he hears that Dora is there. The admin
 /// sends all of it on to her, and nothing that she has already.
 #[test]

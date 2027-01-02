@@ -316,6 +316,9 @@ impl State {
     /// `left` is when they really left, before or after the change that says so: what they
     /// wrote until then counts. For all else they are out as of the change.
     fn go(&mut self, who: &str, (at, left): (u64, u64), as_of: u64) {
+        // Who goes was there, also if we know nothing of it. What they wrote then counts.
+        let was_in = || vec![(left, true)];
+        self.members.entry(who.into()).or_insert_with(was_in);
         let came = self.moved.get(who).filter(|(_, here)| *here);
         let again = came
             .map(|(came, _)| came / 1000)
@@ -592,16 +595,10 @@ impl State {
                     }
                     let out = self.moved.get(who).filter(|(_, here)| !here);
                     let left = out.map(|(left, _)| *left);
-                    if let Some(left) = left.filter(|left| who != me && self.ends(who, *left)) {
-                        // What they wrote before it still counts.
-                        let times = self.members.entry(who.clone()).or_default();
-                        if times.iter().all(|(_, here)| !here) {
-                            times.insert(0, (left, true));
-                        }
-                    } else if who == me {
+                    if who == me {
                         // We were not only in a list: they invited us.
                         self.join(me, fact.at);
-                    } else {
+                    } else if !left.is_some_and(|left| self.ends(who, left)) {
                         self.come(who, fact.at, is_first);
                     }
                 }
@@ -1230,15 +1227,17 @@ impl Room {
                 fact.at == gone && fact.by == me && matches!(fact.what, What::Leave { .. })
             });
             self.facts.left = left.cloned();
-            // But who had gone by then stays known: who invites us again may not have heard it.
+            // But who had gone by then stays known: who invites us again may not have heard it. Not
+            // how they went before they were added again: nothing else says that they were.
             let went = self.state.went();
-            let is_out = |who: &str| who != me && went.contains_key(who);
+            let is_out =
+                |who: &str, left: u64| who != me && went.get(who).is_some_and(|last| *last <= left);
             let over = self.state.over;
             self.facts.list.retain(|fact| {
                 let ended = matches!(fact.what, What::End | What::Remove { .. });
                 fact.at / 1000 > news / 1000
                     || is_said && ended && fact.at == news
-                    || over.is_none() && fact.goes().is_some_and(|(who, _)| is_out(who))
+                    || over.is_none() && fact.goes().is_some_and(|(who, left)| is_out(who, left))
             });
             if self.state.is_said {
                 self.facts.said_gone = gone;
