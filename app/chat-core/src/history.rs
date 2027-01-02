@@ -186,14 +186,14 @@ impl Core {
         id: &str,
         out: &Outside,
     ) -> Option<Statement> {
-        let (me, at, now) = (self.me(), rumor_instant(rumor), self.next_time(out));
+        let (at, now) = (rumor_instant(rumor), self.next_time(out));
         let room = self.rooms.get(chat)?;
         let named = named(rumor)?;
         let mut rows = Vec::new();
         for (who, since, invited) in room.readers(at, self.began) {
             // Who was out after it, or lost the group, does not have it any more.
             let has = named.contains(&who) && at >= invited;
-            if who != me && !has && (who != rumor.pubkey || at < invited) {
+            if room.may_miss(&who) && !has && (who != rumor.pubkey || at < invited) {
                 let date = room.date_for(&who, now);
                 rows.push((who, date, since, invited));
             }
@@ -228,7 +228,9 @@ impl Core {
         out: &Outside,
     ) -> Option<Statement> {
         let now = self.next_time(out);
-        let rows = self.rooms.get(chat)?.came_later(self.began, now);
+        let mut rows = self.rooms.get(chat)?.came_later(self.began, now);
+        // What was sent later our other devices have themselves.
+        rows.retain(|(who, _, _, invited, _)| *who != self.me() || at < *invited);
         if rows.is_empty() {
             return None;
         }

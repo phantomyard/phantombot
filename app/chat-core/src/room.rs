@@ -1029,6 +1029,12 @@ impl Room {
         theirs.map(|(at, _)| self.again_at(*at)).max()
     }
 
+    /// Our other devices hear everything themselves, unless they lost the group and we invited them
+    /// again: then they have thrown it away.
+    pub(crate) fn may_miss(&self, who: &str) -> bool {
+        who != self.facts.me || self.invited_again(who).is_some()
+    }
+
     /// Nobody, once it is gone.
     pub(crate) fn members(&self) -> Vec<String> {
         self.state.members().collect()
@@ -1075,7 +1081,7 @@ impl Room {
     /// Who was invited after us. For each from when late messages go to them, when they came,
     /// when we last invited them, and the date for what we give them `now`.
     pub(crate) fn came_later(&self, began: u64, now: u64) -> Vec<(String, u64, u64, u64, u64)> {
-        let all = self.state.members().filter(|who| *who != self.facts.me);
+        let all = self.state.members().filter(|who| self.may_miss(who));
         let times = all.map(|who| {
             let since = self.state.since(&who).unwrap_or_default();
             let invited = self.facts.invited(&who, since);

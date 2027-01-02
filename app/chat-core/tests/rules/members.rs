@@ -4691,6 +4691,51 @@ fn grp_046_a_delete_from_before_our_second_invitation_is_answered_too() {
     }
 }
 
+/// Gus is the admin now, and an old delete of Anna comes in. He invites everybody again, and also
+/// another device of his: if it heard that before the hand-over, it has thrown the group away. So
+/// what comes in later from before that is for that device too, once. It was seed 1151 of the storm.
+#[test]
+fn grp_043_046_what_comes_late_reaches_our_own_device_that_lost_the_group() {
+    for restarts in [false, true] {
+        let (group, now) = (own_id("anna"), World::new().now());
+        let to = |what: Value, at: u64| control("anna", "gus", &group, what, now + at);
+        let everyone = ["anna", "ben", "gus"];
+        let mut world = World::new();
+        world.sleep(60_000);
+        let events = [
+            to(create("Harbour", &everyone), 0),
+            to(handed("anna", "gus", &group, now + 6_000), 6_000),
+            to(json!({"type": "group_delete"}), 4_000),
+        ];
+        let gus = hears(&mut world, "gus", &events);
+        world.wait(5_000);
+        let others = ["anna", "gus"];
+        let after = world.now();
+        let older = history("gus", &[(&"7".repeat(64), "ben", now + 2_000, "sent on")]);
+        for event in [
+            writes("ben", "gus", &group, "late", &others, now + 1_000),
+            to(older, 3_000),
+            writes("ben", "gus", &group, "new", &others, after),
+        ] {
+            world.deliver(event);
+            world.wait(5_000);
+            if restarts {
+                world.restart(gus);
+            }
+        }
+        world.wait(60_000);
+        let all = all_controls_to(&world, "gus");
+        let has = |text: &str| {
+            all.iter()
+                .filter(|all| all.to_string().contains(text))
+                .count()
+        };
+        // Each came in once. Two of them are sent on.
+        let found = [has("late"), has("sent on"), has("new")];
+        assert_eq!(found, [2, 2, 1], "{restarts}");
+    }
+}
+
 /// Ben had the group from Anna and gave it to Carl. She removes Ben with a date from before that,
 /// which counts for nothing. An invitation that Ben made while he was admin comes back from a relay,
 /// and it changes nothing either. It was seed 10353 of the storm.
