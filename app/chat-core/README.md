@@ -144,6 +144,7 @@ up with the same group, and a change from someone who was not admin at that mome
 - **Who is admin is proven by signatures** (`proofs.rs`, GRP-046, GRP-047). The key in the group's id says who the first one was. Each hand-over and each leaving has an event, signed by who
   does it (kind 78, never sent by itself), and an invitation has those that made somebody admin. The form is in `../behaviour/sync-format.md`.
   - Each names the one before it, so a hand-over that comes before the one it follows waits, and no date can put another one in its place. Whoever knows one keeps to it (`proofs::is_taken`).
+    Who is invited reads from them who was admin before, and until when. That may be themselves, if they were out since: then it is for them to tell what comes in for that time.
   - What is signed wins from what is only said: a change with an older date that would end the group, or take out who handed it over or got it, counts for nothing (`Facts::is_denied`).
   - Who leaves as admin in an older app signs nothing. The member with the lowest key becomes admin, and there is no proof of that. Who is not in the group believes the one who invites them,
     if that is a contact (`State::is_said`). What the group is then goes, as if it had never been, when somebody invites them who can prove that they are admin (`State::gives_way`). `Facts::said_gone`

@@ -531,7 +531,14 @@ impl State {
                 let is_admin = self.admin == fact.by;
                 if self.admin.is_empty() {
                     self.is_said = *is_said;
-                    self.crown(fact.by.clone(), fact.at);
+                    // Who was it before, as the signatures say.
+                    let mut since = 0;
+                    for proof in admin_proofs {
+                        self.crown(proof["pubkey"].as_str().unwrap_or_default().into(), since);
+                        since = proofs::at(proof).unwrap_or(fact.at).clamp(since, fact.at);
+                    }
+                    let is_proven = !is_said && !admin_proofs.is_empty();
+                    self.crown(fact.by.clone(), if is_proven { since } else { fact.at });
                     self.auto = true;
                     self.proofs = admin_proofs.clone();
                 } else if !is_admin {

@@ -626,6 +626,93 @@ fn grp_040_046_who_left_without_telling_the_admin_is_out_for_everybody() {
     }
 }
 
+/// Anna takes out Gus and adds him again, and he hears that and the earlier conversation in any
+/// order. He had all of it, which may not make him miss what came with the invitation (storm
+/// seed 55). The same if it is Ben who does it, to whom she handed over.
+#[test]
+fn grp_043_045_who_had_the_conversation_has_it_again_in_every_order() {
+    let (group, now) = (own_id("anna"), World::new().now());
+    let all = ["anna", "ben", "gus"];
+    for by in ["anna", "ben"] {
+        let to = |by: &str, what: Value, at: u64| control(by, "gus", &group, what, now + at);
+        let said = text("anna", "gus", &group, "hello", now + 2_000);
+        let (mut whole, rumor) = (
+            create("Harbour", &all),
+            unwrap_nip17(&said, &keys("gus")).unwrap(),
+        );
+        whole["groupNameAt"] = now.into();
+        let mut events = vec![
+            to("anna", create("Harbour", &all), 0),
+            said,
+            to(by, removed("gus"), 5_000),
+        ];
+        if by == "ben" {
+            let hand_over = handed("anna", "ben", &group, now + 4_000);
+            whole["adminProofs"] = json!([hand_over["proof"]]);
+            events.push(to("anna", hand_over, 4_000));
+        }
+        events.push(to(by, whole, 7_000));
+        let older = history("gus", &[(&rumor.id, "anna", now + 2_000, "hello")]);
+        events.push(to(by, older, 8_000));
+        // In the same second as the removal, and after it (seed 82).
+        events.push(text("anna", "gus", &group, "you too", now + 5_002));
+        for order in orders(&events) {
+            for restarts in [false, true] {
+                let mut world = World::new();
+                world.sleep(20_000);
+                let gus = match restarts {
+                    false => hears(&mut world, "gus", &order),
+                    true => hears_between_restarts(&mut world, "gus", &order),
+                };
+                assert_eq!(face(&world, gus, &group), faced("Harbour", by, &all));
+                let expected = ["hello", "you too"];
+                assert_eq!(world.stored(gus, &group), expected, "{by} {restarts}");
+            }
+        }
+    }
+}
+
+/// Dora handed over to Ben, who takes her out and adds her again. Carl does not know that Ben is
+/// the admin, and tells only her that he leaves. She was not there when she handed over, as far
+/// as her invitation says, but it has her signature: so she knows that it is for her to tell.
+#[test]
+fn grp_040_046_who_was_admin_knows_it_after_they_are_invited_again() {
+    let (group, now) = (own_id("dora"), World::new().now());
+    let all = ["anna", "ben", "carl", "dora"];
+    let hand_over = handed("dora", "ben", &group, now + 4_000);
+    let mut whole = create("Harbour", &all);
+    (whole["groupNameAt"], whole["adminProofs"]) =
+        ((now + 1_000).into(), json!([hand_over["proof"]]));
+    for signed in [false, true] {
+        let leaves = match signed {
+            true => left("carl", "anna", &group, now + 10_000),
+            false => json!({"type": "group_leave"}),
+        };
+        let mut events = Vec::new();
+        for reader in ["ben", "dora"] {
+            let to = |by: &str, what: &Value, at: u64| {
+                let event = names(by, reader, &group, what.clone(), &all, now + at);
+                (reader, event)
+            };
+            events.push(to("dora", &create("Harbour", &all), 1_000));
+            events.push(to("dora", &hand_over, 4_000));
+            events.push(to("ben", &removed("dora"), 6_000));
+            events.push(to("ben", &added("dora"), 8_000));
+        }
+        let to_dora = |by: &str, what: Value, others: &[&str], at| {
+            names(by, "dora", &group, what, others, at)
+        };
+        events.push(("dora", to_dora("ben", whole.clone(), &all, now + 8_000)));
+        let others = ["anna", "dora"];
+        events.push(("dora", to_dora("carl", leaves, &others, now + 10_000)));
+        for (n, order) in some_orders(&events).iter().enumerate() {
+            let expected = faced("Harbour", "ben", &["anna", "ben", "dora"]);
+            let what = format!("{signed} {n}");
+            told_by_each_other(&group, order, n % 2 == 0, expected, &[], &what);
+        }
+    }
+}
+
 /// Ben leaves and only Dora hears of it, who has added him again since. So nobody may take him
 /// out, but what he wrote in between goes, also for who was not told of his leaving.
 #[test]

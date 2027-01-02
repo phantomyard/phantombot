@@ -801,6 +801,70 @@ fn grp_043_046_a_late_message_fits_in_the_last_invitation() {
     }
 }
 
+/// Anna invites Dora again in the same way, on two devices, and then makes Gus the admin. He
+/// invited nobody, and has to know it all the same. He came after Ben had handed over.
+#[test]
+fn grp_043_046_a_new_admin_knows_who_was_invited_again() {
+    for (writer, many, long) in [("emil", 400, 1), ("emil", 9, 4_000), ("carl", 400, 1)] {
+        for restarts in [false, true] {
+            let mut world = World::new();
+            world.device("anna");
+            let gus = world.device("gus");
+            let mut it = harbour_in(world, 1);
+            let group = it.groups[0].clone();
+            it.adds(0, &["emil", "gus"]);
+            it.world.wait(5_000);
+            let to_both = |it: &mut Harbour, event: &dyn Fn(&str) -> Event| {
+                for to in ["anna", "gus"] {
+                    it.world.deliver(event(to));
+                }
+                it.world.wait(5_000);
+            };
+            let late = it.world.now();
+            it.world.wait(3_000);
+            for n in 0..many {
+                let words = "a".repeat(long);
+                let said = |to: &str| text(writer, to, &group, &words, late + 1_000 + n);
+                it.world.deliver(said("anna"));
+                it.world.deliver(said("gus"));
+            }
+            it.world.wait(5_000);
+            it.adds(0, &["dora"]);
+            it.world.wait(5_000);
+            let (chat, member) = (group.clone(), id("emil"));
+            it.command(Command::RemoveMember {
+                group: chat,
+                member,
+            });
+            it.world.wait(5_000);
+            let at = it.world.now();
+            to_both(&mut it, &|to| {
+                control("ben", to, &group, removed("dora"), at)
+            });
+            it.world.wait(LONG);
+            let (chat, member) = (group.clone(), id("gus"));
+            it.command(Command::MakeAdmin {
+                group: chat,
+                member,
+            });
+            it.world.wait(60_000);
+            if restarts {
+                it.world.restart(gus);
+                it.world.settle();
+            }
+            let all = ["anna", "ben", "gus", "emil"];
+            to_both(&mut it, &|to| {
+                writes("carl", to, &group, "late 0", &all, late)
+            });
+            it.world.wait(LONG);
+            let got = it.got("dora");
+            let got = got.iter().filter(|text| *text == "late 0").count();
+            let expected = usize::from(writer == "emil");
+            assert_eq!(got, expected, "{writer} {many} {restarts}");
+        }
+    }
+}
+
 /// Carl sent Dora a text while she was a member, and Anna gets it only after she took Dora out
 /// and added her again. Dora's app has thrown it away since, and Anna could not send it with
 /// the invitation. So she does it now (storm seed 199).
