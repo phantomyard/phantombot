@@ -1,5 +1,7 @@
 //! What comes in about groups: from their members, from strangers, and from the other
 //! devices of this account.
+use std::collections::BTreeSet;
+
 use nostr::{Event, PublicKey};
 use phantomyard_chat_protocol::crypto::Rumor;
 use phantomyard_chat_protocol::envelope::{parse_envelope, Envelope};
@@ -349,7 +351,7 @@ impl Core {
 
     /// An earlier admin who does not know it yet, or does not want to, deleted the group or
     /// removed somebody. Whoever heard that before the hand-over has lost the group. So the
-    /// admin invites them again (GRP-046), once for each such change and ten times at most:
+    /// admin invites them again (GRP-046), once for each such change, and for ten of them at most:
     /// anybody who was admin could go on with it. That may also be another device of the admin, or
     /// of who deleted it.
     fn invite_again(&mut self, room: &Room, fact: &Fact, out: &mut Outside) {
@@ -368,7 +370,9 @@ impl Core {
             is_in && !is_answered
         });
         let is_ours = room.is_live() && room.admin() == me && room.state.was_admin(&fact.by);
-        if is_ours && !lost.is_empty() && answered.len() < 10 {
+        let changes: BTreeSet<u64> = answered.iter().map(|(at, ..)| *at).collect();
+        let has_place = changes.contains(&fact.at) || changes.len() < 10;
+        if is_ours && !lost.is_empty() && has_place {
             self.add_members(&room.entry.id, lost, How::Again(fact.at), out);
         }
     }

@@ -6699,3 +6699,51 @@ fn grp_043_046_the_new_admin_gives_what_they_wrote_before_somebody_was_back() {
         }
     }
 }
+
+/// Anna handed over to Ben, and her other device does not know it: it deletes the group, and takes Carl
+/// out again and again. Ten such changes are answered, and not one more. Who turns up late was there
+/// when the group was deleted, and is invited too, however many they are.
+#[test]
+fn grp_046_ten_changes_are_answered_however_many_turn_up_late() {
+    let (group, now) = (own_id("anna"), World::new().now());
+    let to = |what: Value, at: u64| control("anna", "ben", &group, what, now + at);
+    for (late, removals) in [(12, 1), (5, 9), (5, 10)] {
+        let names: Vec<String> = (0..late).map(|n| format!("late {n}")).collect();
+        let adds = (2_000..).zip(&names).map(|(at, who)| to(added(who), at));
+        let takes = (0..removals).map(|n| to(removed("carl"), 5_000 + n * 100));
+        let (adds, takes): (Vec<_>, Vec<_>) = (adds.collect(), takes.collect());
+        let mut mixed = [&adds[..], &takes].concat();
+        mixed.shuffle(&mut StdRng::seed_from_u64(1));
+        let all = [
+            [&adds[..], &takes].concat(),
+            [&takes[..], &adds].concat(),
+            mixed,
+        ];
+        for (n, order) in all.into_iter().enumerate() {
+            let mut world = World::new();
+            world.sleep(120_000);
+            let start = [
+                to(create("Harbour", &["anna", "ben", "carl"]), 0),
+                to(handed("anna", "ben", &group, now + 4_000), 4_000),
+                to(json!({"type": "group_delete"}), 3_000),
+            ];
+            let ben = hears(&mut world, "ben", &start);
+            for event in order {
+                world.deliver(event);
+                // So that no invitation takes the place of one that still waits.
+                world.wait(30_000);
+                if n % 2 == 0 {
+                    world.restart(ben);
+                }
+            }
+            world.wait(600_000);
+            let invited = |who: &str| controls_to(&world, who, "group_create");
+            let when = format!("{late} late, {removals} removals, order {n}");
+            // The delete is one of the ten.
+            assert_eq!(invited("carl"), 10.min(1 + removals as usize), "{when}");
+            for who in &names {
+                assert_eq!(invited(who), 1, "{when}: {who}");
+            }
+        }
+    }
+}
