@@ -175,13 +175,14 @@ CREATE TRIGGER message_given BEFORE INSERT ON message WHEN new.given_by IS NOT N
     OR EXISTS (SELECT 1 FROM outside WHERE id = new.id AND chat != new.chat))
 BEGIN
   -- We may turn out to have been out between the two times at which it was sent on.
-  -- And it may have been edited by somebody who did not know us.
-  UPDATE message SET given_at = new.given_at, text = iif(is_newer, new.text, text),
+  -- And it may have been edited by somebody who did not know us: then it may be a later admin who
+  -- says so.
+  UPDATE message SET given_by = new.given_by, given_at = new.given_at, text = iif(is_newer, new.text, text),
     folded = iif(is_newer, new.folded, folded), edited_at = iif(is_newer, new.edited_at, edited_at)
   FROM (SELECT coalesce(new.edited_at, 0) >= coalesce(edited_at, 0) AS is_newer
     FROM message WHERE id = new.id)
-  WHERE id = new.id AND chat = new.chat
-    AND given_by = new.given_by AND given_at < new.given_at AND EXISTS (SELECT 1 FROM reign
+  WHERE id = new.id AND chat = new.chat AND given_at < new.given_at
+    AND (given_by = new.given_by OR new.edited_at > coalesce(edited_at, 0)) AND EXISTS (SELECT 1 FROM reign
       WHERE chat = new.chat AND who = new.given_by AND new.given_at >= since AND new.given_at < until);
   -- The writer's own copy stays as it is. It only has to outlast a removal that we hear later.
   UPDATE message SET given_at = max(coalesce(given_at, 0), new.given_at)
@@ -281,8 +282,10 @@ CREATE TABLE deleted (
   -- Who deleted it, if they could only as the admin of that time. The row goes if they turn
   -- out not to have been, and comes back if they were.
   by TEXT,
-  -- When somebody else deleted it in a group, and a list of whom they told, or for whom it is in
-  -- `older` since. Nothing if they do not say so, or after 30 days.
+  -- Who wrote it, who deleted it and when, and a list of who was told, by them or by us. No list
+  -- if they do not say so, if it is only for us, or after 30 days.
+  writer TEXT,
+  maker TEXT,
   made INTEGER,
   told TEXT,
   PRIMARY KEY (what, id, chat)

@@ -96,6 +96,10 @@ impl Packet {
         Self { older, ..self }
     }
 
+    pub(crate) fn older_ids(&self) -> &[String] {
+        self.older.as_deref().unwrap_or_default()
+    }
+
     pub(crate) fn is_older(&self) -> bool {
         self.older.is_some()
     }

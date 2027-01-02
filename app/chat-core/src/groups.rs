@@ -439,7 +439,7 @@ impl Core {
             ));
             let behind = room.state.behind(&before.state, &room.facts, self.began);
             batch.extend(sort_out(id, &came, &behind, now));
-            batch.extend(history::note_deletes(room, now, true));
+            batch.push(history::note_deletes(room, now, self.began, true));
             // An end that turned out to be false keeps nothing out.
             batch.push(Statement::new(
                 "UPDATE deleted SET at = ?2 WHERE what = 'chat' AND id = ?1 AND at > ?2",
@@ -568,12 +568,12 @@ fn sort_out(group: &str, came: &[String], behind: &[Behind], now: u64) -> [State
             "DELETE FROM deleted WHERE chat = ?1 AND by IS NOT NULL AND NOT EXISTS (
                  SELECT 1 FROM deleted_by_admin AS d WHERE d.chat = ?1 AND message = id)",
         ),
-        new("INSERT INTO deleted (what, id, chat, at, by, made, told)
-                 SELECT 'message', message, chat, at, who, at, told FROM deleted_by_admin AS d
+        Statement::new("INSERT INTO deleted (what, id, chat, at, by, maker, made, told)
+                 SELECT 'message', message, chat, ?2, who, who, at, told FROM deleted_by_admin AS d
                  WHERE chat = ?1 AND EXISTS (
                      SELECT 1 FROM message WHERE id = d.message AND chat = ?1
                      UNION ALL SELECT 1 FROM outside WHERE id = d.message AND chat = ?1)
-                 ON CONFLICT DO NOTHING RETURNING id"),
+                 ON CONFLICT DO NOTHING RETURNING id", [group.into(), (now as i64).into()]),
         new(concat!(
             "INSERT INTO outside (",
             columns!(),

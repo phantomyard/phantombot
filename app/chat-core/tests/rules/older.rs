@@ -1196,21 +1196,181 @@ fn grp_043_046_del_082_a_delete_reaches_who_was_not_told_in_every_order() {
             assert_eq!(deletes(&order, n % 2 == 1), 1, "{out:?} {n}");
         }
     }
-    // She was told, or it is from before she came, or Ben is still the admin, or nobody knows who
-    // was told: today's app writes it once for each.
-    for (delete, is_handed) in [
-        (delete(&all, 5_000), true),
-        (delete(&old, 1_500), true),
-        (delete(&old, 5_000), false),
-        (
-            control("carl", "anna", &group, what.clone(), now + 5_000),
-            true,
-        ),
+    // It is from before she came, but Ben may not have known it. Or she was told, or Ben is still the
+    // admin, or nobody knows who was told: today's app writes it once for each.
+    let todays = control("carl", "anna", &group, what.clone(), now + 5_000);
+    for (delete, is_handed, wanted) in [
+        (delete(&old, 1_500), true, 1),
+        (delete(&old, 1_500), false, 0),
+        (delete(&all, 5_000), true, 0),
+        (delete(&old, 5_000), false, 0),
+        (todays, true, 0),
     ] {
         let mut events = [&start[..], &[delete]].concat();
         events.extend(is_handed.then(hand));
         for restarts in [false, true] {
-            assert_eq!(deletes(&events, restarts), 0);
+            assert_eq!(deletes(&events, restarts), wanted);
+        }
+    }
+    // Carl knew her when he wrote, and Anna did not yet. And the delete does not name her.
+    let text = writes("carl", "anna", &group, "first", &all, now + 4_000);
+    let what = json!({"type": "group_delete_message", "eventIds": [rumor(&text)]});
+    let delete = |to: &[&str]| names("carl", "anna", &group, what.clone(), to, now + 5_000);
+    for (delete, is_handed, wanted) in [
+        (delete(&old), true, 1),
+        (delete(&all), true, 0),
+        (delete(&old), false, 0),
+    ] {
+        let mut events = vec![start[0].clone(), text.clone(), start[2].clone(), delete];
+        events.extend(is_handed.then(hand));
+        for restarts in [false, true] {
+            assert_eq!(deletes(&events, restarts), wanted);
+        }
+    }
+}
+
+/// What happens on Anna's device.
+#[derive(Clone)]
+enum Step {
+    Hears(Box<Event>),
+    Writes,
+    Edits,
+    Deletes(bool),
+}
+
+fn hears(event: Event) -> Step {
+    Step::Hears(Box::new(event))
+}
+
+/// What Dora is sent of it: texts that say "changed", and deletes.
+fn steps(mut steps: Vec<(u64, Step)>, group: &str, restarts: bool) -> [usize; 2] {
+    steps.sort_by_key(|(heard, _)| *heard);
+    let mut world = World::new();
+    let anna = world.device("anna");
+    world.settle();
+    let now = world.now();
+    for (heard, step) in steps {
+        world.wait((now + heard).saturating_sub(world.now()));
+        let mine = "SELECT id FROM message WHERE text = 'mine'";
+        let id = world.sql(anna, mine, &[]);
+        let id = id.first().map_or("", |row| row.text(0).unwrap()).to_owned();
+        match step {
+            Step::Hears(event) => world.deliver(*event),
+            Step::Writes => world.write(anna, group, "mine"),
+            Step::Edits => {
+                let text = "changed".into();
+                world.command(anna, Command::Edit { id, text });
+            }
+            Step::Deletes(for_everyone) => {
+                let ids = vec![id];
+                world.command(anna, Command::DeleteMessages { ids, for_everyone });
+            }
+        }
+        world.settle();
+        if restarts {
+            world.restart(anna);
+            world.settle();
+        }
+    }
+    world.wait(LONG);
+    let edits = texts(world.relays[0].events.iter(), "dora");
+    [
+        edits.iter().filter(|text| *text == "changed").count(),
+        controls_to(&world, "dora", "group_delete_message"),
+    ]
+}
+
+/// Anna changes or deletes a text while Ben is the admin, and does not know yet that he has added
+/// Dora. When she is the admin she tells Dora, once.
+#[test]
+fn grp_043_046_msg_100_del_082_what_we_did_ourselves_reaches_who_we_did_not_know() {
+    use Step::{Deletes, Edits, Writes};
+    let old = ["anna", "ben", "carl"];
+    let all = ["anna", "ben", "carl", "dora"];
+    let (group, now) = (own_id("ben"), World::new().now());
+    let by = |who: &str, what: Value, at: u64| hears(control(who, "anna", &group, what, now + at));
+    let start = (500, by("ben", create("Harbour", &old), 0));
+    let adds = |heard: u64| (heard, by("ben", added("dora"), 2_000));
+    let hand = || {
+        let hand = handed("ben", "anna", &group, now + 12_000);
+        (12_500, by("ben", hand, 12_000))
+    };
+    let text_by = |who: &str| writes(who, "anna", &group, "mine", &old, now + 1_000);
+    let delete_by = |who: &str| {
+        let gone = json!({"type": "group_delete_message", "eventIds": [rumor(&text_by(who))]});
+        hears(names(who, "anna", &group, gone, &old, now + 5_800))
+    };
+    let mut cases = Vec::new();
+    for heard in [2_500, 9_000, 13_000] {
+        for is_handed in [true, false] {
+            let with = |step: Step| {
+                let some = [start.clone(), (4_000, Writes), adds(heard), (5_500, step)];
+                let hand = is_handed.then(hand);
+                some.into_iter().chain(hand).collect::<Vec<_>>()
+            };
+            // If Anna knows her, Dora gets it at once.
+            let knows = heard < 5_000;
+            let late = usize::from(!knows && is_handed);
+            cases.push((with(Deletes(true)), [0, usize::from(knows || is_handed)]));
+            cases.push((with(Deletes(false)), [0, 0]));
+            cases.push((with(Edits), [late, 0]));
+        }
+        // Carl deletes for everyone what she had deleted only for herself.
+        let some = [start.clone(), adds(heard), (5_500, Deletes(false)), hand()];
+        let carls = [(1_500, hears(text_by("carl"))), (6_000, delete_by("carl"))];
+        cases.push(([&some[..], &carls].concat(), [0, 1]));
+        // Another device of hers does it.
+        let some = [start.clone(), adds(heard), hand()];
+        let other = [(1_500, hears(text_by("anna"))), (6_000, delete_by("anna"))];
+        cases.push(([&some[..], &other].concat(), [0, 1]));
+    }
+    // She is taken out and added again after it.
+    let back = create("Harbour", &all);
+    cases.push((
+        vec![
+            start,
+            (4_000, Writes),
+            (5_500, Deletes(true)),
+            (6_500, by("ben", removed("anna"), 6_000)),
+            (7_500, by("ben", back, 7_000)),
+            hand(),
+        ],
+        [0, 1],
+    ));
+    for (n, (some, wanted)) in cases.into_iter().enumerate() {
+        for restarts in [false, true] {
+            assert_eq!(
+                steps(some.clone(), &group, restarts),
+                wanted,
+                "{n} {restarts}"
+            );
+        }
+    }
+}
+
+/// Anna deletes a text of Carl as the admin, and does not know that another device of hers has
+/// added Dora. If that one had handed over before the delete, it counts for nobody.
+#[test]
+fn grp_046_del_082_a_delete_as_admin_reaches_who_we_did_not_know_if_it_counts() {
+    use Step::Deletes;
+    let old = ["anna", "ben", "carl"];
+    let (group, now) = (own_id("anna"), World::new().now());
+    let by = |who: &str, what: Value, at: u64| hears(control(who, "anna", &group, what, now + at));
+    for (handed_at, wanted) in [(7_000, 1), (3_000, 0)] {
+        let to_ben = handed("anna", "ben", &group, now + handed_at);
+        let back = handed_on(&to_ben, "ben", "anna", &group, now + 12_000);
+        let text = writes("carl", "anna", &group, "mine", &old, now + 1_000);
+        let some = vec![
+            (500, by("anna", create("Harbour", &old), 0)),
+            (1_500, hears(text)),
+            (5_500, Deletes(true)),
+            (8_500, by("anna", to_ben, handed_at)),
+            (9_000, by("anna", added("dora"), 2_000)),
+            (12_500, by("ben", back, 12_000)),
+        ];
+        for restarts in [false, true] {
+            let got = steps(some.clone(), &group, restarts);
+            assert_eq!(got, [0, wanted], "{handed_at} {restarts}");
         }
     }
 }
@@ -1713,5 +1873,44 @@ fn grp_043_msg_100_what_was_too_large_goes_when_it_is_shorter() {
         it.world.wait(LONG);
         assert_eq!(it.got("dora"), ["after 0", "before 0", "hidden 0", "short"]);
         it.is_done();
+    }
+}
+
+/// Dora has the text from Ben as it was. Anna is the admin after him, and gives it as it was
+/// changed: that is what Dora sees then, whichever comes first. If she has it from Carl himself,
+/// no admin can change it.
+#[test]
+fn grp_043_046_msg_100_the_changed_text_takes_the_place_of_the_one_before() {
+    let (group, now) = (own_id("ben"), World::new().now() - 20_000);
+    let by = |who: &str, what: Value, at: u64| control(who, "dora", &group, what, now + at);
+    let all = ["anna", "ben", "carl", "dora"];
+    let own = writes("carl", "dora", &group, "first", &all, now + 3_000);
+    let id = unwrap_nip17(&own, &keys("dora")).unwrap().id;
+    let gives = |words: &str| history("dora", &[(&*id, "carl", now + 3_000, words)]);
+    let mut changed = gives("changed");
+    let payload = changed["historyItems"][0]["payload"].as_str().unwrap();
+    let mut payload: Value = serde_json::from_str(payload).unwrap();
+    payload["editedAt"] = json!(now + 4_000);
+    changed["historyItems"][0]["payload"] = json!(payload.to_string());
+    let start = by("ben", create("Harbour", &all), 2_000);
+    let events = [
+        by("ben", gives("first"), 5_000),
+        by("ben", handed("ben", "anna", &group, now + 12_000), 12_000),
+        by("anna", changed, 13_000),
+    ];
+    let with_own = [own, events[1].clone(), events[2].clone()];
+    let given = orders(&events).into_iter().map(|order| (order, "changed"));
+    let own = orders(&with_own).into_iter().map(|order| (order, "first"));
+    for (order, wanted) in given.chain(own) {
+        let mut world = World::new();
+        let dora = world.device("dora");
+        world.settle();
+        world.deliver(start.clone());
+        for event in order {
+            world.deliver(event);
+            world.settle();
+        }
+        world.wait(5_000);
+        assert_eq!(world.stored(dora, &group), [wanted]);
     }
 }

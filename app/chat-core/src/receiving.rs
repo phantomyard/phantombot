@@ -291,8 +291,8 @@ impl Core {
         if let Some(room) = self.rooms.get(&message.chat) {
             // Its writer deleted it, and we heard that first. Others may have it and not know that.
             batch.push(Statement::new(
-                "INSERT INTO deleted (what, id, chat, at, made, told)
-                 SELECT 'message', message, chat, ?3, rank, text FROM early
+                "INSERT INTO deleted (what, id, chat, at, writer, maker, made, told)
+                 SELECT 'message', message, chat, ?3, sender, sender, rank, text FROM early
                  WHERE message = ?1 AND what = 'delete' AND chat = ?2 AND sender = ?4
                  ON CONFLICT DO NOTHING",
                 [
@@ -302,7 +302,7 @@ impl Core {
                     (&*message.sender).into(),
                 ],
             ));
-            batch.extend(note_deletes(room, now, false));
+            batch.push(note_deletes(room, now, self.began, false));
         }
         // It may take the place of one that was out of sight, for which something waits.
         let waits = "SELECT reader, event, about, 0 FROM outgoing WHERE about = ?1

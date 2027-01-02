@@ -1,5 +1,6 @@
 //! How things go away for good. A record of the delete is written in the same step as
 //! the data goes, and first: so nothing is wiped without one (DEL-004).
+use nostr::PublicKey;
 use phantomyard_chat_protocol::envelope::{parse_envelope, Envelope, MAX_DELETE_IDS};
 use serde_json::json;
 
@@ -201,13 +202,22 @@ pub(crate) fn delete(
     };
     vec![
         Statement::new(
-            "INSERT INTO deleted (what, id, chat, at, by, made, told)
-             SELECT 'message', id, ?2, ?6, iif(?4 = 1 OR sender = ?3, NULL, ?3), ?4, ?5 FROM
+            "INSERT INTO deleted (what, id, chat, at, by, writer, maker, made, told)
+             SELECT 'message', id, ?2, ?6, iif(?4 = 1 OR sender = ?3, NULL, ?3), sender, ?3,
+                 iif(?4 = 1, ?6, ?4), ?5 FROM
                  (SELECT id, chat, sender FROM message UNION ALL SELECT id, chat, sender FROM outside)
              WHERE id IN (SELECT value FROM json_each(?1)) AND chat = ?2
                  AND (?4 = 1 OR sender = ?3 OR EXISTS (SELECT 1 FROM reign
                      WHERE chat = ?2 AND who = ?3 AND ?4 >= since AND ?4 < until))
              ON CONFLICT DO NOTHING RETURNING id",
+            [values(), vec![(at as i64).into()]].concat(),
+        ),
+        // We had deleted it, only for us. Now it is for everyone.
+        Statement::new(
+            "UPDATE deleted SET at = ?6, maker = ?3, made = ?4, told = ?5
+             WHERE what = 'message' AND id IN (SELECT value FROM json_each(?1)) AND chat = ?2
+                 AND told IS NULL AND ?5 IS NOT NULL AND (writer = ?3 OR EXISTS (SELECT 1 FROM reign
+                     WHERE chat = ?2 AND who = ?3 AND ?4 >= since AND ?4 < until))",
             [values(), vec![(at as i64).into()]].concat(),
         ),
         Statement::new(
@@ -279,7 +289,9 @@ impl Core {
             return self.failed("this cannot be deleted for everyone");
         }
         let now = self.next_time(out);
-        let mut batch = delete(&ids, &chat, (&me, None), 1, now);
+        let told = readers.as_ref().filter(|_| for_everyone);
+        let told = told.map(|all| all.iter().map(PublicKey::to_hex).collect::<Vec<_>>());
+        let mut batch = delete(&ids, &chat, (&me, told.as_deref()), 1, now);
         let mut packets = Vec::new();
         if let Some(readers) = readers.filter(|_| for_everyone) {
             // A phantom knows a text that went out in an envelope by the id in there.
@@ -319,7 +331,7 @@ impl Core {
         batch.push(handled(&envelope));
         // The admin may delete any message, and so deletes it for who was not told.
         if let Some(room) = self.rooms.get(chat) {
-            batch.extend(note_deletes(room, now, false));
+            batch.push(note_deletes(room, now, self.began, false));
         }
         batch.extend(views_in(&ids, chat));
         let mut write = Write::new(envelope, batch);

@@ -151,36 +151,27 @@ fn part(rows: &[Row], new: &PublicKey) -> (Json, Vec<String>) {
     (content, ids)
 }
 
-/// Notes which members were not told of a delete: each once, whatever we hear first. Of what was
-/// deleted before they came only what we hear of `now`, if it is for us to give them messages:
-/// then they may have got it from us. If the group `changed`, all of them are looked at.
-pub(crate) fn note_deletes(room: &Room, now: u64, changed: bool) -> [Statement; 2] {
-    let rows = json!(room.came_first(now)).to_string();
-    [
-        Statement::new(
-            "INSERT INTO older (chat, reader, message, at)
-             SELECT ?1, one.value ->> 0, d.id, one.value ->> 3
-             FROM deleted AS d JOIN json_each(?2) AS one
-             WHERE chat = ?1 AND told IS NOT NULL AND (?4 OR at = ?3)
-                 AND (made >= one.value ->> 1 OR one.value ->> 2 AND at = ?3)
-                 AND instr(told, one.value ->> 0) = 0
-             ON CONFLICT DO NOTHING",
-            [
-                (&*room.entry.id).into(),
-                (&*rows).into(),
-                (now as i64).into(),
-                i64::from(changed).into(),
-            ],
-        ),
-        Statement::new(
-            "UPDATE deleted SET told = (SELECT json_group_array(who) FROM (
-                 SELECT value AS who FROM json_each(told) UNION
-                 SELECT reader FROM older WHERE chat = ?1 AND message = deleted.id))
-             WHERE chat = ?1 AND told IS NOT NULL
-                 AND id IN (SELECT message FROM older WHERE chat = ?1)",
-            [(&*room.entry.id).into()],
-        ),
-    ]
+/// Notes which members were not told of a delete. Not those whom we invited when we knew it: we
+/// did not give them the message. But another one who invited them may not have known it. If the
+/// group `changed`, all deletes are looked at, and if not, what we hear of `now`.
+pub(crate) fn note_deletes(room: &Room, now: u64, began: u64, changed: bool) -> Statement {
+    Statement::new(
+        "INSERT INTO older (chat, reader, message, at)
+         SELECT ?1, one.value ->> 0, d.id, one.value ->> 3
+         FROM deleted AS d JOIN json_each(?2) AS one
+         WHERE chat = ?1 AND told IS NOT NULL AND (?4 OR at = ?3)
+             AND made >= one.value ->> 1 AND at >= one.value ->> 2
+             AND instr(told, one.value ->> 0) = 0
+             AND (writer IS maker OR EXISTS (SELECT 1 FROM reign
+                 WHERE chat = ?1 AND who = maker AND made >= since AND made < until))
+         ON CONFLICT DO NOTHING",
+        [
+            (&*room.entry.id).into(),
+            (&*json!(room.invited_by_whom(now, began)).to_string()).into(),
+            (now as i64).into(),
+            i64::from(changed).into(),
+        ],
+    )
 }
 
 impl Core {
@@ -335,8 +326,18 @@ impl Core {
 
     /// Nobody has to send the messages in this packet any more.
     pub(crate) fn older_done(&mut self, packet: &Packet, out: &mut Outside) {
-        let batch = [packet.remove()].into_iter().chain(views(&[], ""));
         let chat = tag(&packet.event, "group").unwrap_or_default();
+        let told = Statement::new(
+            "UPDATE deleted SET told = json_insert(told, '$[#]', ?3)
+             WHERE what = 'message' AND chat = ?1 AND told IS NOT NULL
+                 AND id IN (SELECT value FROM json_each(?2))",
+            [
+                chat.into(),
+                (&*json!(packet.older_ids()).to_string()).into(),
+                (&*packet.reader.to_hex()).into(),
+            ],
+        );
+        let batch = [told, packet.remove()].into_iter().chain(views(&[], ""));
         let name = done(chat, &packet.reader.to_hex());
         self.keep(Write::new(name, batch.collect()), out);
     }
