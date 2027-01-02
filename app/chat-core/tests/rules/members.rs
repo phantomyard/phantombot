@@ -4686,6 +4686,45 @@ fn grp_046_a_delete_from_before_our_second_invitation_is_answered_too() {
     }
 }
 
+/// Ben had the group from Anna and gave it to Carl. She removes Ben with a date from before that,
+/// which counts for nothing. An invitation that Ben made while he was admin comes back from a relay,
+/// and it changes nothing either. It was seed 10353 of the storm.
+#[test]
+fn grp_046_an_own_invitation_that_comes_back_puts_nobody_out() {
+    let (group, now) = (own_id("anna"), World::new().now());
+    let to = |by: &str, what: Value, at: u64| control(by, "ben", &group, what, now + at);
+    let first = handed("anna", "ben", &group, now + 5_000);
+    let next = handed_on(&first, "ben", "carl", &group, now + 7_000);
+    let mut whole = create("Harbour", &["anna", "ben", "carl"]);
+    whole["adminProofs"] = json!([first["proof"]]);
+    whole["addedAt"] = json!({ id("anna"): now, id("ben"): now, id("carl"): now });
+    let events = [
+        to("anna", first, 5_000),
+        to("anna", removed("ben"), 2_000),
+        to("ben", whole, 5_000),
+        to("ben", next, 7_000),
+    ];
+    for order in orders(&events) {
+        let mut world = World::new();
+        world.sleep(60_000);
+        let start = to("anna", create("Harbour", &["anna", "ben", "carl"]), 0);
+        // From another device of his.
+        let text = text("ben", "ben", &group, "Hello", now + 3_000);
+        let ben = hears(&mut world, "ben", &[start, text]);
+        // If he hears of the removal first, he is out until somebody invites him.
+        if order[0] == events[1] {
+            continue;
+        }
+        for event in order {
+            world.deliver(event);
+            world.settle();
+        }
+        let expected = faced("Harbour", "carl", &["anna", "ben", "carl"]);
+        assert_eq!(face(&world, ben, &group), expected);
+        assert_eq!(world.stored(ben, &group), ["Hello"]);
+    }
+}
+
 /// Carl writes, changes and deletes something before he hears that Dora is there. The admin
 /// sends all of it on to her, and nothing that she has already.
 #[test]

@@ -580,11 +580,8 @@ impl State {
                     match added.or(is_first.then_some(fact.at)) {
                         // Who hands over, gets it or invites us was in it then.
                         Some(added) => {
-                            let signed = admin_proofs.iter().filter(|proof| {
-                                proofs::tag(proof, "p") == Some(who)
-                                    || proof["pubkey"] == **who
-                                        && proofs::tag(proof, "left").is_none()
-                            });
+                            let signed = admin_proofs.iter();
+                            let signed = signed.filter(|proof| proofs::names(proof, who, true));
                             let was_in = signed.filter_map(proofs::at);
                             let was_in = was_in.chain((*who == fact.by).then_some(fact.at));
                             let last = was_in.fold(added, u64::max);
@@ -726,11 +723,16 @@ impl Facts {
                     },
                     Some(out),
                 ) => {
-                    // From before we were invited, by who was not admin then.
+                    // As if those hand-overs were here. And from before we were invited, by who was
+                    // not admin then.
+                    let is_signed = admin_proofs.iter().any(|proof| {
+                        let is_later = proofs::at(proof) > Some(fact.at);
+                        is_later && proofs::names(proof, out, out != by)
+                    });
                     let is_first = !self.list[..since].iter().any(Fact::is_start);
                     let admin = proofs::admin_at(admin_proofs, &later.by, fact.at);
                     let denies = is_first && by != out && admin != Some(by);
-                    (denies, member_pubkeys.contains(out))
+                    (is_signed || denies, member_pubkeys.contains(out))
                 }
                 _ => (false, false),
             };

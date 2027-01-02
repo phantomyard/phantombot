@@ -23,6 +23,13 @@ pub(crate) fn last(chain: &[Json]) -> Option<&str> {
     chain.last()?["id"].as_str()
 }
 
+/// Whether it shows that they were in the group then: they handed over, or `gets` it from
+/// somebody.
+pub(crate) fn names(proof: &Json, who: &str, gets: bool) -> bool {
+    let gives = proof["pubkey"] == *who && tag(proof, "left").is_none();
+    gives || gets && tag(proof, "p") == Some(who)
+}
+
 /// Who was admin at that time, if `now` is, in milliseconds.
 pub(crate) fn admin_at<'a>(chain: &'a [Json], now: &'a str, time: u64) -> Option<&'a str> {
     let next = chain.iter().find(|proof| at(proof) > Some(time));
