@@ -243,7 +243,9 @@ impl State {
         let out = self.moved.get(who).filter(|(_, here)| !here);
         // In the same second, going wins (DEL-065).
         let gone = out.is_some_and(|(gone, _)| gone / 1000 >= as_of / 1000);
-        if out.is_none_or(|(gone, _)| gone / 1000 > as_of / 1000) {
+        // Only a list was without them, and who made it did not know this.
+        let was_dropped = is_sure && out.is_none() && self.went().contains_key(who);
+        if !was_dropped && out.is_none_or(|(gone, _)| gone / 1000 > as_of / 1000) {
             // This may be about an earlier stay, which ended.
             if !gone || is_sure {
                 let times = self.members.entry(who.into()).or_default();
@@ -617,11 +619,12 @@ impl State {
                         }
                     } else {
                         // Back is from the first date after they went that says they were in it. A list may
-                        // still have the date of an earlier time, and a later signature.
+                        // still have the date of an earlier time, and a later signature. They also went if
+                        // a later list was without them: `moved` does not have that.
                         let signed = admin_proofs.iter();
                         let signed = signed.filter(|proof| proofs::names(proof, who, true));
                         let dates = signed.filter_map(proofs::at).chain(added);
-                        let back = match left {
+                        let back = match self.went().get(&**who) {
                             Some(left) => dates.filter(|at| at / 1000 > left / 1000).min(),
                             None => added,
                         };

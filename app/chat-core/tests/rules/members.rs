@@ -6781,6 +6781,112 @@ fn grp_044_045_046_who_was_back_by_a_signature_counts_from_then() {
     }
 }
 
+/// Dora left, a signature made her the admin again, and she gave the group to Ben. His list is without
+/// her, or he takes her out. Then he invites all once more: what she wrote in between counts for nothing,
+/// and neither her older signature nor an older date changes that.
+#[test]
+fn grp_044_045_046_who_was_dropped_by_a_list_was_out_until_the_next() {
+    let (group, now) = (own_id("anna"), World::new().now());
+    let by = |who: &str, what: Value, at: u64| control(who, "carl", &group, what, now + at);
+    let says = |words: &str, at: u64| text("dora", "carl", &group, words, now + at);
+    let all = ["anna", "ben", "carl", "dora"];
+    let first = handed("anna", "dora", &group, now + 3_000);
+    let second = handed_on(&first, "dora", "ben", &group, now + 5_000);
+    let list = |who: &[&str], proofs: &[&Value], dora: Option<u64>| {
+        let mut list = create("Harbour", who);
+        list["adminProofs"] = json!(proofs);
+        list["addedAt"] = json!({ id("anna"): now, id("ben"): now, id("carl"): now });
+        if let Some(at) = dora {
+            list["addedAt"][id("dora")] = json!(now + at);
+        }
+        list
+    };
+    let (one, two) = (
+        &[&first["proof"]][..],
+        &[&first["proof"], &second["proof"]][..],
+    );
+    let without = by("ben", list(&all[..3], two, None), 6_000);
+    let hers = by("dora", list(&all, one, None), 3_500);
+    let signed = [
+        by("anna", first.clone(), 3_000),
+        by("dora", second.clone(), 5_000),
+    ];
+    let taken = by("ben", removed("dora"), 6_000);
+    for (name, went) in [
+        ("list", vec![hers.clone(), without.clone()]),
+        ("not heard", vec![without.clone()]),
+        ("removed", [&signed[..], &[hers, taken.clone()]].concat()),
+        ("both", [&signed[..], &[without, taken]].concat()),
+    ] {
+        for added_at in [None, Some(0), Some(9_000)] {
+            // Who was taken out is not back by a list with the date of before.
+            if added_at == Some(0) && matches!(name, "removed" | "both") {
+                continue;
+            }
+            let mut events = vec![
+                says("four", 4_000),
+                says("seven", 7_000),
+                says("ten", 10_000),
+                by("ben", list(&all, two, added_at), 9_000),
+            ];
+            events.extend(went.clone());
+            for (n, order) in some_orders(&events).into_iter().take(20).enumerate() {
+                let mut world = World::new();
+                world.sleep(60_000);
+                let start = [
+                    by("anna", create("Harbour", &all), 0),
+                    by("dora", json!({"type": "group_leave"}), 2_000),
+                ];
+                let carl = hears(&mut world, "carl", &start);
+                for event in order {
+                    world.deliver(event);
+                    world.settle();
+                    if n % 2 == 1 {
+                        world.restart(carl);
+                        world.settle();
+                    }
+                }
+                let when = format!("{name} {added_at:?} order {n}");
+                assert_eq!(
+                    face(&world, carl, &group),
+                    faced("Harbour", "ben", &all),
+                    "{when}"
+                );
+                assert_eq!(world.stored(carl, &group), ["four", "ten"], "{when}");
+            }
+        }
+    }
+}
+
+/// Ben did not know yet that Dora had been added when he invited Carl. He tells it after that, with the
+/// date of then: Dora is in the group.
+#[test]
+fn grp_046_048_who_was_missing_in_a_list_is_in_by_older_news() {
+    let (group, now) = (own_id("anna"), World::new().now());
+    let by = |who: &str, what: Value, at: u64| control(who, "carl", &group, what, now + at);
+    let first = handed("anna", "ben", &group, now + 5_000);
+    let mut list = create("Harbour", &["anna", "ben", "carl"]);
+    list["adminProofs"] = json!([first["proof"]]);
+    list["addedAt"] = json!({ id("anna"): now, id("ben"): now, id("carl"): now + 6_000 });
+    let mut told = added("dora");
+    told["asOf"] = json!(now + 4_000);
+    let all = ["anna", "ben", "carl", "dora"];
+    for order in orders(&[by("ben", list, 6_000), by("ben", told, 8_000)]) {
+        let mut world = World::new();
+        world.sleep(60_000);
+        let carl = hears(
+            &mut world,
+            "carl",
+            &[by("anna", create("Harbour", &all), 0)],
+        );
+        for event in order {
+            world.deliver(event);
+            world.settle();
+        }
+        assert_eq!(face(&world, carl, &group), faced("Harbour", "ben", &all));
+    }
+}
+
 /// Carl wrote something, and Ben has not confirmed it. Then Anna takes Ben out, adds him again and
 /// makes Carl the admin. Ben does not have it any more, so Carl gives it to him.
 #[test]
