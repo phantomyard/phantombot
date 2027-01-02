@@ -6340,7 +6340,9 @@ fn grp_043_044_msg_100_old_words_stay_nowhere() {
                 world.deliver(event);
                 world.settle();
                 if is_edited {
-                    assert_eq!(world.tables_with(ben, "First"), [""; 0], "{is_out}, {n}");
+                    // Only the writer can say that their own edit is old.
+                    let waits: &[&str] = if has(&middle) { &["early"] } else { &[] };
+                    assert_eq!(world.tables_with(ben, "First"), waits, "{is_out}, {n}");
                 }
                 if n % 2 == 1 {
                     world.restart(ben);
@@ -6492,5 +6494,59 @@ fn grp_046_who_was_there_by_late_news_is_invited_again_too() {
         }
         assert_eq!(controls_to(&world, "dora", "group_create"), 2, "order {n}");
         assert_eq!(controls_to(&world, "carl", "group_create"), 1, "order {n}");
+    }
+}
+
+/// Carl edits his text, and Ben hears that before the text. The admin sends it on with other words and a
+/// later edit time. What came from Carl takes only what Carl said, in every order. Who has the text
+/// only from the admin sees what the admin says. It is the same for a text from before Ben was invited.
+#[test]
+fn grp_044_msg_100_an_edit_that_waits_takes_no_words_of_the_admin() {
+    let (group, now) = (own_id("anna"), World::new().now());
+    let by = |who: &str, what: Value, at: u64| control(who, "ben", &group, what, now + at);
+    let own = text("carl", "ben", &group, "First", now + 3_500);
+    let number = unwrap_nip17(&own, &keys("ben")).unwrap().id;
+    let gives = |words: &str, edited: u64| {
+        let mut all = history("ben", &[(&number, "carl", now + 3_500, words)]);
+        let words = json!({"type": "text", "content": words, "timestamp": now + 3_500,
+            "editedAt": now + edited});
+        all["historyItems"][0]["payload"] = words.to_string().into();
+        by("anna", all, 22_000)
+    };
+    let edit = |words: &str, at: u64| {
+        let what = json!({"type": "group_edit_message", "targetEventId": number, "newText": words});
+        by("carl", what, at)
+    };
+    let (mine, again) = (edit("Mine", 20_000), edit("Mine again", 20_500));
+    let (other, older) = (gives("Other", 21_000), gives("Other", 19_000));
+    let same = gives("Mine again", 20_500);
+    for (events, expected, invited) in [
+        (vec![&mine, &other, &own], "Mine", 10_000),
+        (vec![&mine, &again, &other, &own], "Mine again", 10_000),
+        (vec![&mine, &other, &own], "Mine", 0),
+        (vec![&mine, &again, &other, &own], "Mine again", 0),
+        (vec![&mine, &older, &own], "Mine", 0),
+        (vec![&other, &own], "First", 0),
+        (vec![&mine, &other], "Other", 0),
+        (vec![&mine, &older], "Mine", 0),
+        (vec![&mine, &same, &own], "Mine", 0),
+    ] {
+        let events: Vec<Event> = events.into_iter().cloned().collect();
+        for (n, order) in orders(&events).into_iter().enumerate() {
+            let mut world = World::new();
+            world.sleep(60_000);
+            let everyone = ["anna", "ben", "carl", "dora"];
+            let start = [by("anna", create("Harbour", &everyone), invited)];
+            let ben = hears(&mut world, "ben", &start);
+            for event in order {
+                world.deliver(event);
+                world.settle();
+                if n % 2 == 1 {
+                    world.restart(ben);
+                }
+            }
+            let when = format!("{} events, {expected}, {invited}, order {n}", events.len());
+            assert_eq!(world.stored(ben, &group), [expected], "{when}");
+        }
     }
 }

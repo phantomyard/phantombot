@@ -140,7 +140,7 @@ up with the same group, and a change from someone who was not admin at that mome
   such messages in the same way, and its limit counts them for who sent them on. If we do not know a writer yet, the others are taken in and the
   envelope waits in `unread` too. What the writer sends directly takes the place of such a one, in either
   table. An older message says when it was edited, so the
-  edit is there for the writer's own copy too. An edit or a tick for such a one is carried out and also stays in `early`, for the writer's own copy: so an edit by the writer survives, and a false
+  edit is there for the writer's own copy too, if that is from before we were invited and no edit by the writer is here (`said` in `early`). An edit or a tick for such a one is carried out and also stays in `early`, for the writer's own copy: so an edit by the writer survives, and a false
   text does not. Reactions and answers hang on the id and stay. The own copy counts as read if the same text, or one that its writer had changed, was there. A delete by
   somebody who was not admin then, as far as we know, waits in `early` and is carried out when that changes.
 - When we leave, are removed, or the group is deleted, the changes go and only their date stays, in `facts.gone`. A change that is not later
@@ -354,6 +354,8 @@ A message that has failed is not in memory any more; only "try again" brings it 
 **These are choices:** they could be done, and would cost more than they give.
 
 - A deleted text, and the old text of an edited message, is really gone at once. No hidden copy is kept, also not for the case that a later fact would give it back:
+  - But only the writer can say that their own words are old. If their edit came before their message, and an admin says that there was a later one, the edit waits with its words in `early`: until the message, a
+    later edit by the writer or a delete comes, and at most as long as we are in the group.
   - Somebody who was admin and does not know of the hand-over deletes a message of somebody else for everyone: who hears of the delete first has lost the
     message, and who hears of the hand-over first keeps it. It is the same with somebody who had left and was made admin by one who did not know it.
   - The same goes for a group that they delete, and for us if they remove us: the content is gone. The admin of now invites again whoever lost it. But if the admin of now has lost it on all devices, nobody can,

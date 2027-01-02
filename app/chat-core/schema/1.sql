@@ -253,10 +253,10 @@ CREATE VIEW awaits (message, reader) AS
 -- Ticks, edits and deletes of a message that is not here yet, or only as somebody else
 -- sent it on: then an edit is carried out, and stays for the writer's own copy. One row
 -- for each sender, because only the message itself will say whose tick or edit counts. A
--- delete stays: it keeps the message out.
+-- delete stays: it keeps the message out. `said` is an edit of which only an admin told us.
 CREATE TABLE early (
   message TEXT NOT NULL,
-  what TEXT NOT NULL CHECK (what IN ('tick', 'edit', 'delete')),
+  what TEXT NOT NULL CHECK (what IN ('tick', 'edit', 'said', 'delete')),
   sender TEXT NOT NULL,
   chat TEXT NOT NULL, -- where it was sent: an edit or delete counts only there
   -- The highest wins: the state, or the time of the edit. Of a delete: 1 if it counts
@@ -275,7 +275,12 @@ CREATE TRIGGER message_edited AFTER INSERT ON message BEGIN
   WHERE message.id = new.id AND early.message = new.id AND what = 'edit'
     AND early.chat = new.chat AND early.sender = new.sender AND rank <= written_at + 172800000
     AND (edited_at IS NULL OR edited_at < rank);
-  DELETE FROM early WHERE message = new.id AND what = 'edit' AND new.given_by IS NULL;
+  -- The writer changed it when we were not in the group, and only an admin told us. With the date of
+  -- the text, so that each edit by the writer is later.
+  UPDATE message SET text = early.text, folded = early.folded, edited_at = written_at FROM early
+  WHERE message.id = new.id AND new.given_by IS NULL AND early.message = new.id AND what = 'said'
+    AND early.chat = new.chat AND early.sender = new.sender AND edited_at IS NULL;
+  DELETE FROM early WHERE message = new.id AND what IN ('edit', 'said') AND new.given_by IS NULL;
 END;
 
 -- The words of a message after an edit that counts: by its writer, or as the admin of that time

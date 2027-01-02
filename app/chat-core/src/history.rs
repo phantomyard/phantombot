@@ -467,11 +467,11 @@ pub(crate) fn take_in(
                 words,
                 folded(&message.text),
             ];
-            batch.push(early("edit", chat, values));
+            batch.push(early("said", chat, values));
         }
         ids.push(message.id);
     }
-    batch.extend(no_old_words(chat));
+    batch.push(no_old_words(chat));
     // However many of these somebody sends.
     batch.push(Statement::new(
         "DELETE FROM message WHERE chat = ?1 AND written_at < ?2 AND id NOT IN (
