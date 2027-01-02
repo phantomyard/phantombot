@@ -928,6 +928,13 @@ impl Room {
         reign.map_or(after, |(since, _)| after.max(*since))
     }
 
+    /// The date with which we last invited them again, after a change that counted for nothing.
+    pub(crate) fn invited_again(&self, who: &str) -> Option<u64> {
+        let all = self.facts.answered.iter();
+        let theirs = all.filter(|(_, (_, all))| all.iter().any(|one| one == who));
+        theirs.map(|(at, _)| self.again_at(*at)).max()
+    }
+
     /// Nobody, once it is gone.
     pub(crate) fn members(&self) -> Vec<String> {
         self.state.members().collect()

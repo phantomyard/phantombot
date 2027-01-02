@@ -350,10 +350,9 @@ impl Core {
             What::Add { target_pubkey, .. } => (target_pubkey, true),
             _ => return Vec::new(),
         };
-        let invited = room.facts.answered.iter();
-        let invited = invited.filter(|(_, (_, all))| all.contains(who));
-        let invited = invited.map(|(at, _)| room.again_at(*at)).max();
-        let invited = invited.filter(|at| *at > fact.at && room.state.has(who) == comes);
+        let invited = room
+            .invited_again(who)
+            .filter(|at| *at > fact.at && room.state.has(who) == comes);
         let (Some(at), Some(reader)) = (invited, self.reader(who)) else {
             return Vec::new();
         };
@@ -524,12 +523,15 @@ impl Core {
         out: &mut Outside,
     ) -> Vec<Packet> {
         let (me, by) = (self.me(), fact.by.clone());
+        let came = |who: &str| {
+            let again = room.invited_again(who).filter(|at| *at > fact.at);
+            again.max(room.state.came_after(who, fact.at))
+        };
         let told = |who: &PublicKey| {
             let who = who.to_hex();
             // Who was invited after that got the members as they were known then.
-            (who == by || named.contains(&who)) && room.state.came_after(&who, fact.at).is_none()
+            (who == by || named.contains(&who)) && came(&who).is_none()
         };
-        let came = |who: &PublicKey| room.state.came_after(&who.to_hex(), fact.at);
         let invited_by_us = |at: &u64| room.facts.until(*at).admin == me;
         // What another own device changed is its own to tell. But whom we invited without
         // knowing it has to hear it from us.
@@ -538,7 +540,7 @@ impl Core {
         let to_all = by != me && (tells.is_some() || room.admin() == me);
         let (mut know, mut missed): (Vec<_>, Vec<_>) =
             self.others(room).into_iter().partition(told);
-        missed.retain(|who| to_all || came(who).as_ref().is_some_and(invited_by_us));
+        missed.retain(|who| to_all || came(&who.to_hex()).as_ref().is_some_and(invited_by_us));
         let mut what = match &fact.what {
             What::Leave { proof, .. } => left(&by, proof.clone()),
             what => what.clone(),
@@ -547,10 +549,13 @@ impl Core {
             // Was invited, perhaps again after they left.
             missed.retain(|who| who.to_hex() != *target_pubkey);
         }
-        if missed.is_empty() || !room.still_so(&what) {
+        // Another device of ours may be one that we invited again. It gets a copy of all we send.
+        let own = room.invited_again(&me).filter(|at| *at > fact.at);
+        if missed.is_empty() && own.is_none() || !room.still_so(&what) {
             return Vec::new();
         }
-        let invited = missed.iter().filter_map(came).max();
+        let invited = missed.iter().filter_map(|who| came(&who.to_hex()));
+        let invited = invited.chain(own).max();
         let at = match invited.filter(invited_by_us) {
             // Puts our own invitation right as of then: they may know a later admin.
             Some(at) => at,

@@ -4896,6 +4896,63 @@ fn grp_046_another_device_of_the_admin_gets_the_group_back() {
     }
 }
 
+/// The same, and it is Ben's other device or Gus who lost the group. After that Ben hears of a
+/// change from before the hand-over: his invitation did not have it, so he tells it (storm
+/// seed 1551).
+#[test]
+fn grp_046_who_is_invited_again_hears_what_the_invitation_did_not_have() {
+    let (group, now) = (own_id("anna"), World::new().now());
+    let (all, without) = (["anna", "ben", "carl", "gus"], ["anna", "ben", "gus"]);
+    let more = ["anna", "ben", "carl", "dora", "gus"];
+    for lost in ["ben", "gus"] {
+        for (news, name, members) in [
+            (removed("carl"), "Harbour", &without[..]),
+            (added("dora"), "Harbour", &more),
+            (named("Pier"), "Pier", &all),
+        ] {
+            let mut world = World::new();
+            world.sleep(60_000);
+            let first = world.device("ben");
+            let to = |who: &str, what: &Value, at: u64| {
+                names("anna", who, &group, what.clone(), &all, now + at)
+            };
+            let hand_over = handed("anna", "ben", &group, now + 4_000);
+            world.deliver(to("ben", &create("Harbour", &all), 0));
+            let hand_over = to("ben", &hand_over, 4_000);
+            world.deliver(hand_over.clone());
+            world.settle();
+            // The other one does not get that yet.
+            let events = &mut world.relays[0].events;
+            events.retain(|event| event.id != hand_over.id);
+            let other = world.device(lost);
+            world.knows(other, "ben", None);
+            if lost == "gus" {
+                world.deliver(to(lost, &create("Harbour", &all), 0));
+            }
+            world.deliver(to(lost, &removed(lost), 5_000));
+            if lost == "gus" {
+                world.deliver(to("ben", &removed(lost), 5_000));
+            }
+            world.wait(30_000);
+            world.deliver(hand_over);
+            world.wait(30_000);
+            for who in ["ben", "gus"] {
+                world.deliver(to(who, &news, 3_000));
+            }
+            world.wait(30_000);
+            for device in [first, other] {
+                let expected = faced(name, "ben", members);
+                assert_eq!(face(&world, device, &group), expected, "{lost} {news}");
+            }
+            let sent = world.relays[0].events.len();
+            world.replay(0);
+            world.restart(first);
+            world.wait(30_000);
+            assert_eq!(world.relays[0].events.len(), sent, "{lost} {news}");
+        }
+    }
+}
+
 /// Gus is the admin and has two devices. He takes somebody out and adds them again on one, and
 /// the other hears the removal first. Once it had to invite Ben again, and that changes nothing.
 #[test]
