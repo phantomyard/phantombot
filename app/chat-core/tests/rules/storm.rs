@@ -26,8 +26,8 @@ const FOUND: [u64; 48] = [
     12319, 12365,
 ];
 
-/// Who was admin, by group, and which device of them had which text.
-type Admins = (BTreeSet<(String, String)>, BTreeSet<(usize, String)>);
+/// Which device had which text while this one was admin: itself, or one to whom it can give it.
+type Givers = BTreeSet<(usize, String, String)>;
 
 struct Sent {
     text: String,
@@ -120,6 +120,19 @@ fn last_came(facts: &[Value], who: &str) -> i64 {
 
 /// Whether they were in the group at this time, and have been since then.
 fn has_stayed(facts: &[Value], who: &str, at: i64) -> bool {
+    // Who was invited after that may only know that they left, and not that they had been there.
+    let comes = |fact: &&Value| is_about(fact, who) && fact["asOf"].is_null();
+    let first = facts.iter().find(comes).map(|fact| &fact["at"]);
+    let first = first.and_then(Value::as_i64).unwrap_or(i64::MAX);
+    let left = |fact: &Value| {
+        let went = fact["type"] == "group_remove_member" && fact["targetPubkey"] == *who;
+        went && fact["asOf"]
+            .as_i64()
+            .is_some_and(|left| (at..first).contains(&left))
+    };
+    if facts.iter().any(left) {
+        return false;
+    }
     let times = facts.iter().map(|fact| fact["at"].as_i64().unwrap());
     let mut later = times.filter(|time| *time >= at);
     was_in(facts, who, at) && later.all(|time| was_in(facts, who, time))
@@ -151,20 +164,18 @@ fn whole(facts: &[Value], at: u64, new: &str) -> Value {
     whole
 }
 
-/// Notes who was admin of a group so far, and which texts those have or had.
-fn note_admins(world: &mut World, devices: &[usize], groups: &[String], admins: &mut Admins) {
+/// Notes who has which texts and is admin, or made somebody else that whom they had invited.
+/// Nobody else may send them on, so who is admin may miss them (../../README.md).
+fn note_givers(world: &mut World, devices: &[usize], groups: &[String], givers: &mut Givers) {
     for group in groups {
-        let all = devices
-            .iter()
-            .filter_map(|device| face(world, *device, group));
-        let all: Vec<String> = all.map(|(_, admin, _)| admin).collect();
-        admins
-            .0
-            .extend(all.into_iter().map(|who| (group.clone(), who)));
         for (device, number) in devices.iter().zip([0, 1, 2, 3, 0]) {
-            if admins.0.contains(&(group.clone(), id(NAMES[number]))) {
+            let Some((_, admin, _)) = face(world, *device, group) else {
+                continue;
+            };
+            let (facts, me) = (facts(world, *device, group), id(NAMES[number]));
+            if admin == me || admin_then(&facts, last_came(&facts, &admin)) == me {
                 let texts = world.stored(*device, group).into_iter();
-                admins.1.extend(texts.map(|text| (*device, text)));
+                givers.extend(texts.map(|text| (*device, text, admin.clone())));
             }
         }
     }
@@ -318,9 +329,9 @@ fn storm(seed: u64) {
     let mut early: Vec<String> = Vec::new();
     // What they wrote after it, and when they had left.
     let mut late: BTreeMap<String, u64> = BTreeMap::new();
-    let mut admins = Admins::default();
+    let mut givers = Givers::default();
     for n in 0..70 {
-        note_admins(&mut world, &devices, &groups, &mut admins);
+        note_givers(&mut world, &devices, &groups, &mut givers);
         let who = random.gen_range(0..4);
         let device = devices[who];
         let here: Vec<String> = groups
@@ -439,7 +450,11 @@ fn storm(seed: u64) {
                 went.insert((group.clone(), who));
                 let (_, admin, all) = face(&world, device, &group).unwrap();
                 let facts = facts(&mut world, device, &group);
-                let gave = facts.iter().rfind(|fact| fact["adminPubkey"] == *admin);
+                // Not if the admin has added them since: then what the other one says is from before that.
+                let came = last_came(&facts, &id(NAMES[who]));
+                let gave = facts.iter().rfind(|fact| {
+                    fact["adminPubkey"] == *admin && fact["at"].as_i64() >= Some(came)
+                });
                 let gave = gave.map(|fact| fact["by"].as_str().unwrap().to_owned());
                 let gave = gave.filter(|gave| all.contains(gave) && *gave != id(NAMES[who]));
                 // Somebody whom that device of theirs does not know: the admin of now, if who was
@@ -813,7 +828,7 @@ fn storm(seed: u64) {
         world.replay(relay);
     }
     world.wait(1_800_000);
-    note_admins(&mut world, &devices, &groups, &mut admins);
+    note_givers(&mut world, &devices, &groups, &mut givers);
     for round in 0..2 {
         for group in &groups {
             let admin = |device| face(&world, device, group).map(|(_, admin, _)| admin);
@@ -870,10 +885,12 @@ fn storm(seed: u64) {
                 let others = others.flat_map(|n| world.stored(devices[n], group));
                 let others: Vec<String> = others.collect();
                 let has_giver = |text: &String| {
-                    let gave = |(other, one): &(usize, String)| {
-                        one == text && !own(devices.iter().position(|d| d == other).unwrap())
+                    let gave = |(other, one, admin): &(usize, String, String)| {
+                        let other = devices.iter().position(|d| d == other).unwrap();
+                        let to = [id(NAMES[other % 4]), id(NAMES[number])];
+                        one == text && !own(other) && to.contains(admin)
                     };
-                    !is_admin || others.contains(text) || admins.1.iter().any(gave)
+                    !is_admin || others.contains(text) || givers.iter().any(gave)
                 };
                 let came = last_came(&facts, &id(NAMES[number]));
                 // Who lost the group and was invited again has what fits in an invitation.
