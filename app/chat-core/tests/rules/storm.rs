@@ -19,9 +19,9 @@ const SEEDS: u64 = 120;
 /// From this seed on, somebody also leaves while the admin takes another one out and back in.
 const AND_BACK: u64 = 10_000;
 /// They found a fault once. (Those below `SEEDS` too: 7, 28, 52, 55, 75, 82 and 111.)
-const FOUND: [u64; 24] = [
+const FOUND: [u64; 26] = [
     194, 199, 342, 395, 445, 495, 524, 561, 603, 675, 833, 936, 1151, 1169, 1243, 1397, 1420, 1551,
-    1572, 1741, 1967, 2214, 2907, 10237,
+    1572, 1741, 1967, 2214, 2907, 10237, 10353, 10536,
 ];
 
 struct Sent {
@@ -48,6 +48,13 @@ struct Claim {
 /// Who was admin at this time, or at the first we know. Worked out here once more, too.
 fn admin_then(facts: &[Value], at: i64) -> String {
     let mut admin = String::new();
+    // What is signed in our invitation says who it was before that.
+    let first = facts.iter().find(|fact| fact["type"] == "group_create");
+    for (time, by, _) in first.into_iter().flat_map(signed) {
+        if time > at {
+            return by;
+        }
+    }
     for (n, fact) in facts.iter().enumerate() {
         let time = fact["at"].as_i64().unwrap();
         if !admin.is_empty() && time > at {
@@ -69,6 +76,22 @@ fn admin_then(facts: &[Value], at: i64) -> String {
         }
     }
     admin
+}
+
+/// The hand-overs in an invitation: when, by whom and to whom.
+fn signed(fact: &Value) -> Vec<(i64, String, String)> {
+    let all = fact["adminProofs"].as_array().into_iter().flatten();
+    let of = |proof: &Value, name: &str| {
+        let tags = proof["tags"].as_array().unwrap();
+        let tag = tags.iter().find(|tag| tag[0] == name)?;
+        Some(tag[1].as_str().unwrap().to_owned())
+    };
+    let all = all.filter_map(|proof| {
+        let time = of(proof, "at")?.parse().unwrap();
+        let by = proof["pubkey"].as_str().unwrap().to_owned();
+        Some((time, by, of(proof, "p")?))
+    });
+    all.collect()
 }
 
 /// Whether this change is by `who`, or names them.
@@ -155,7 +178,12 @@ fn was_in(facts: &[Value], who: &str, at: i64) -> bool {
             let adds = later["type"] == "group_add_member" && later["targetPubkey"] == *who;
             let gives = later["adminPubkey"].is_string();
             let is_there = later["by"] == *who || later["adminPubkey"] == *who && !is_signed;
-            (adds || gives && is_there).then_some(gives)
+            let listed = later["memberPubkeys"].as_array();
+            let listed = listed.is_some_and(|all| all.contains(&json!(who)));
+            let proven = signed(later)
+                .into_iter()
+                .any(|(at, by, heir)| at > time && (by == who || heir == who && !is_signed));
+            (adds || listed || gives && is_there).then_some(proven || gives)
         });
         let named = fact["targetPubkey"] == *who;
         match fact["type"].as_str().unwrap() {
