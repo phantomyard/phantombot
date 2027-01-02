@@ -6858,6 +6858,95 @@ fn grp_044_045_046_who_was_dropped_by_a_list_was_out_until_the_next() {
     }
 }
 
+/// Carl never hears the hand-overs, only Ben's list of 9 with their signatures. It proves who was
+/// admin when, so what Ben changed at 6 counts, and nothing by who was not admin then.
+#[test]
+fn grp_045_046_a_list_proves_who_could_remove_somebody_before_it() {
+    let (group, now) = (own_id("anna"), World::new().now());
+    let by = |who: &str, what: Value, at: u64| control(who, "carl", &group, what, now + at);
+    let says = |who: &str, words: &str, at: u64| text(who, "carl", &group, words, now + at);
+    let all = ["anna", "ben", "carl", "dora", "erik"];
+    let first = handed("anna", "dora", &group, now + 3_000);
+    let second = handed_on(&first, "dora", "ben", &group, now + 5_000);
+    let list = |who: &[&str], proofs: &[&Value]| {
+        let mut list = create("Harbour", who);
+        list["adminProofs"] = json!(proofs);
+        list
+    };
+    let two = &[&first["proof"], &second["proof"]][..];
+    let hers = by("dora", list(&all, &two[..1]), 3_500);
+    for who in ["dora", "erik"] {
+        let without: Vec<&str> = all.into_iter().filter(|one| *one != who).collect();
+        for (name, went, is_out, is_back) in [
+            ("ben", vec![by("ben", removed(who), 6_000)], true, true),
+            (
+                "ben, not back",
+                vec![by("ben", removed(who), 6_000)],
+                true,
+                false,
+            ),
+            (
+                "hers",
+                vec![by("ben", removed(who), 6_000), hers.clone()],
+                true,
+                true,
+            ),
+            (
+                "ben too early",
+                vec![by("ben", removed(who), 4_000)],
+                false,
+                true,
+            ),
+            (
+                "anna too late",
+                vec![by("anna", removed(who), 6_000)],
+                false,
+                true,
+            ),
+            (
+                "dora too late",
+                vec![by("dora", removed("erik"), 6_000)],
+                false,
+                true,
+            ),
+        ] {
+            let there = if is_back { &all[..] } else { &without };
+            let mut events = vec![
+                says(who, "two", 2_000),
+                says(who, "seven", 7_000),
+                by("ben", list(there, two), 9_000),
+            ];
+            let mut wanted = vec!["two", "seven"];
+            if is_out {
+                wanted.pop();
+            }
+            if is_back {
+                events.push(says(who, "ten", 10_000));
+                wanted.push("ten");
+            }
+            events.extend(went);
+            for (n, order) in some_orders(&events).into_iter().take(12).enumerate() {
+                let mut world = World::new();
+                world.sleep(60_000);
+                let start = [by("anna", create("Harbour", &all), 0)];
+                let carl = hears(&mut world, "carl", &start);
+                for event in order {
+                    world.deliver(event);
+                    world.settle();
+                    if n % 2 == 1 {
+                        world.restart(carl);
+                        world.settle();
+                    }
+                }
+                let when = format!("{who}, {name}, order {n}");
+                let is_so = faced("Harbour", "ben", there);
+                assert_eq!(face(&world, carl, &group), is_so, "{when}");
+                assert_eq!(world.stored(carl, &group), wanted, "{when}");
+            }
+        }
+    }
+}
+
 /// Ben did not know yet that Dora had been added when he invited Carl. He tells it after that, with the
 /// date of then: Dora is in the group.
 #[test]

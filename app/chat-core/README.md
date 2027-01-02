@@ -156,6 +156,7 @@ up with the same group, and a change from someone who was not admin at that mome
   - Who leaves as admin in an older app signs nothing. The member with the lowest key becomes admin, and there is no proof of that. Who is not in the group believes the one who invites them,
     if that is a contact (`State::is_said`). What the group is then goes, as if it had never been, when somebody invites them who can prove that they are admin (`State::gives_way`). `Facts::said_gone`
     keeps the end of such a group, so it does not keep the real one out. Who is a member goes by what they know.
+  - Who hears of a hand-over only from the list of a later admin takes it from the date in its signature (`Facts::unheard`), not from that of the list. So what the new admin changed in between counts, and what somebody else changed then does not.
   - What an admin deleted only by that right has their key in `deleted.by`. If they turn out not to have been admin, the message can come again.
 - **Someone who changes a group may not know all its members yet** (GRP-046). The app of who was admin at that time tells the others.
   - `Core::pass_on`: a change that came in now. It goes to all whom its writer did not name, and to those we invited after it and so without it, also after we handed the group over.

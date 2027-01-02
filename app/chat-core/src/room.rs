@@ -197,6 +197,8 @@ pub(crate) struct State {
     pub(crate) proofs: Vec<Json>,
     /// Who was admin first is only what the one who invited us says.
     pub(crate) is_said: bool,
+    /// A hand-over counted that only a later list brought, and that list has not come yet.
+    unheard: bool,
     /// When the admin deleted it.
     over: Option<u64>,
 }
@@ -562,17 +564,20 @@ impl State {
                             let next = proofs::tag(proof, "p").unwrap_or_default();
                             self.crown(next.into(), proofs::at(proof).unwrap_or(fact.at));
                         }
-                        // Who was only in the list of an earlier admin went since.
-                        let is_added = |who: &str| self.added.iter().any(|(one, _)| one == who);
-                        let mut went: Vec<String> = self.members().collect();
-                        went.retain(|who| !member_pubkeys.contains(who) && !is_added(who));
-                        for who in went {
-                            self.note(&who, fact.at, false);
-                        }
                         self.proofs = admin_proofs.clone();
+                        self.unheard = true;
                     }
                 }
                 let is_admin = self.admin == fact.by;
+                if is_admin && std::mem::take(&mut self.unheard) {
+                    // Who was only in the list of an earlier admin went since.
+                    let is_added = |who: &str| self.added.iter().any(|(one, _)| one == who);
+                    let mut went: Vec<String> = self.members().collect();
+                    went.retain(|who| !member_pubkeys.contains(who) && !is_added(who));
+                    for who in went {
+                        self.note(&who, fact.at, false);
+                    }
+                }
                 if self.admin.is_empty() {
                     self.is_said = *is_said;
                     // Who was it before, as the signatures say.
@@ -675,6 +680,13 @@ impl State {
                 self.proofs.push(proof.clone());
             }
             What::End => self.over = Some(fact.at),
+            // See [`Facts::unheard`].
+            What::Signed { proof } if proofs::fits(&self.proofs, proof) => {
+                let next = proofs::tag(proof, "p").unwrap_or_default();
+                self.crown(next.into(), fact.at);
+                self.proofs.push(proof.clone());
+                self.unheard = true;
+            }
             _ => {}
         }
     }
@@ -690,16 +702,42 @@ impl Facts {
     }
 
     pub(crate) fn until(&self, at: u64) -> State {
-        self.first(self.list.partition_point(|fact| fact.at <= at))
+        self.first(self.list.partition_point(|fact| fact.at <= at), at)
     }
 
-    /// The state after this many.
-    fn first(&self, count: usize) -> State {
+    /// The state after this many, at this time.
+    fn first(&self, count: usize, at: u64) -> State {
+        self.sum(count, at, &self.unheard())
+    }
+
+    /// The hand-overs that only the list of a later admin brought. They count from their own date,
+    /// so what the new admin changed before that list counts too.
+    fn unheard(&self) -> Vec<Fact> {
+        let heard = self.list.iter().filter(|fact| !fact.is_start());
+        let heard: Vec<&Json> = heard.flat_map(Fact::signatures).collect();
+        let mut all = self.sum(self.list.len(), ALWAYS, &[]).proofs;
+        all.retain(|proof| heard.iter().all(|one| one["id"] != proof["id"]));
+        let fact = |proof: Json| {
+            let (at, by) = (proofs::at(&proof)?, proof["pubkey"].as_str()?.to_owned());
+            let what = What::Signed { proof };
+            Some(Fact { at, by, what })
+        };
+        all.into_iter().filter_map(fact).collect()
+    }
+
+    fn sum(&self, count: usize, at: u64, unheard: &[Fact]) -> State {
         let mut state = State::default();
+        let mut unheard = unheard.iter().peekable();
         for (n, fact) in self.list[..count].iter().enumerate() {
+            while let Some(signed) = unheard.next_if(|signed| signed.at <= fact.at) {
+                state.add(signed, &self.me);
+            }
             if !self.is_denied(fact, n + 1) {
                 state.add(fact, &self.me);
             }
+        }
+        for signed in unheard.take_while(|signed| signed.at <= at) {
+            state.add(signed, &self.me);
         }
         state
     }
@@ -786,10 +824,10 @@ impl Facts {
             .position(Fact::is_start)
             .map_or(0, |n| n + 1);
         let place = self.list.partition_point(|one| one.order() < fact.order());
-        let state = self.first(place.max(start));
         let at = fact
             .at
             .max(start.checked_sub(1).map_or(0, |n| self.list[n].at));
+        let state = self.first(place.max(start), at);
         if self.is_denied(fact, place) {
             return false;
         }
