@@ -713,7 +713,7 @@ impl Facts {
             } => target_pubkey,
             _ => by,
         };
-        for later in &self.list[since..] {
+        for (n, later) in self.list.iter().enumerate().skip(since) {
             let is_same = later.by == *by;
             let (denies, comes) = match (&later.what, out) {
                 (What::Admin { .. } | What::Leave { .. }, None) => (is_same, false),
@@ -728,7 +728,11 @@ impl Facts {
                     Some(out),
                 ) => {
                     let is_next = proofs::tag(proof, "p") == Some(out);
-                    (is_same && is_next, false)
+                    // Who handed over before that says no more than who they thought was there.
+                    let mut signed = self.list[..n].iter().flat_map(Fact::signatures);
+                    let last = signed.rfind(|one| proofs::names(one, by, true));
+                    let gave = last.is_some_and(|last| last["pubkey"] == *by);
+                    (is_same && is_next && !gave, false)
                 }
                 (What::Add { target_pubkey, .. }, Some(out)) => (false, target_pubkey == out),
                 (
@@ -846,6 +850,15 @@ impl Fact {
 
     fn is_start(&self) -> bool {
         matches!(self.what, What::Start { .. })
+    }
+
+    /// The signatures in it that say who is admin.
+    fn signatures(&self) -> &[Json] {
+        match &self.what {
+            What::Start { admin_proofs, .. } => admin_proofs,
+            What::Admin { proof, .. } | What::Leave { proof, .. } => proof.as_slice(),
+            _ => &[],
+        }
     }
 
     /// Whom it takes out, and when they went.

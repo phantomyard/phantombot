@@ -432,6 +432,32 @@ fn grp_046_047_who_hands_over_and_leaves_has_the_same_heir_in_every_order() {
     }
 }
 
+/// Anna removes Carl, and her other device does not know it: there she hands over to Ben and
+/// leaves. Her leaving names Carl, if she had been admin. She was not, so that says nothing of him.
+/// It was seed 12473 of the storm.
+#[test]
+fn grp_046_047_who_handed_over_and_leaves_brings_nobody_back() {
+    let (group, now) = (own_id("anna"), World::new().now());
+    let to = |what: Value, at: u64| control("anna", "ben", &group, what, now + at);
+    let give = handed("anna", "ben", &group, now + 20_000);
+    let events = [
+        to(create("Harbour", &["anna", "ben", "carl"]), 0),
+        to(removed("carl"), 10_000),
+        to(give.clone(), 20_000),
+        to(
+            left_after(&give, "anna", "carl", &group, now + 30_000),
+            30_000,
+        ),
+    ];
+    for order in orders(&events) {
+        let mut world = World::new();
+        world.sleep(60_000);
+        let ben = hears(&mut world, "ben", &order);
+        let (_, admin, members) = face(&world, ben, &group).unwrap();
+        assert_eq!((admin, members), (id("ben"), vec![id("ben")]));
+    }
+}
+
 /// Carl is made admin and leaves before he hears of it. What he signed still says who is next.
 #[test]
 fn grp_047_who_leaves_without_knowing_that_they_are_admin_names_the_next_one() {
