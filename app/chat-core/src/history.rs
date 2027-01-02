@@ -10,7 +10,7 @@ use crate::groups::{text, AHEAD_MS};
 use crate::messages::{folded, named, tag, views, Message, State};
 use crate::relays::{Packet, DAY};
 use crate::room::{key, Room, ALWAYS};
-use crate::sending::{early, no_old_words};
+use crate::sending::no_old_words;
 use crate::store::{Answer, Row, Statement};
 use crate::{After, Core, Outside, Write};
 
@@ -457,18 +457,6 @@ pub(crate) fn take_in(
         // It is from before we came, and may be from before we were out. What the admin sends
         // on since then counts.
         batch.extend(message.save(position, sent_at, &[], Some((by, sent_at))));
-        // The writer's own copy may still come, and says nothing of this.
-        if let Some(edited) = edited_at.filter(|_| at < room.start().0) {
-            let words = (&*message.text).into();
-            let values = [
-                (&*message.id).into(),
-                (&*message.sender).into(),
-                edited.into(),
-                words,
-                folded(&message.text),
-            ];
-            batch.push(early("said", chat, values));
-        }
         ids.push(message.id);
     }
     batch.push(no_old_words(chat));

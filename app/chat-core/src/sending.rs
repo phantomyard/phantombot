@@ -99,7 +99,7 @@ pub(crate) fn early(what: &'static str, chat: &str, values: [Value; 5]) -> State
                WHERE what = 'message' AND id = ?1 AND (chat = ?7 OR ?6 = 'tick' AND EXISTS (
                    SELECT 1 FROM member WHERE chat = deleted.chat AND id = ?2)))
            AND NOT EXISTS (SELECT 1 FROM deleted
-               WHERE what = 'chat' AND id = ?7 AND ?6 != 'tick' AND at >= ?3)
+               WHERE what = 'chat' AND id = ?7 AND ?6 = 'edit' AND at >= ?3)
          ON CONFLICT DO UPDATE SET rank = excluded.rank, text = excluded.text,
              folded = excluded.folded
          WHERE (excluded.rank, excluded.text) > (rank, text)",

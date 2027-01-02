@@ -180,6 +180,14 @@ BEGIN SELECT RAISE(IGNORE); END;
 -- wherever that is. Ticks and edits are still in `early` for it. It has to run before
 -- `message_outside`, and does because it stands below it.
 CREATE TRIGGER message_first_hand BEFORE INSERT ON message WHEN new.given_by IS NULL BEGIN
+  -- The writer changed it before we were invited, and only who was admin told us. It waits with the
+  -- date of the text, so that each edit by the writer is later.
+  INSERT INTO early (message, what, sender, rank, text, folded, chat)
+  SELECT id, 'edit', sender, new.written_at, text, folded, chat FROM message
+  WHERE id = new.id AND chat = new.chat AND sender = new.sender AND given_by IS NOT NULL AND edited_at IS NOT NULL
+    AND new.written_at < (SELECT min(value ->> 'at') FROM group_chat, json_each(facts, '$.list')
+      WHERE group_chat.id = new.chat AND value ->> 'type' = 'group_create')
+  ON CONFLICT DO NOTHING;
   DELETE FROM message WHERE id = new.id AND given_by IS NOT NULL;
 END;
 CREATE TRIGGER message_own AFTER INSERT ON message WHEN new.given_by IS NULL BEGIN
@@ -253,10 +261,10 @@ CREATE VIEW awaits (message, reader) AS
 -- Ticks, edits and deletes of a message that is not here yet, or only as somebody else
 -- sent it on: then an edit is carried out, and stays for the writer's own copy. One row
 -- for each sender, because only the message itself will say whose tick or edit counts. A
--- delete stays: it keeps the message out. `said` is an edit of which only an admin told us.
+-- delete stays: it keeps the message out.
 CREATE TABLE early (
   message TEXT NOT NULL,
-  what TEXT NOT NULL CHECK (what IN ('tick', 'edit', 'said', 'delete')),
+  what TEXT NOT NULL CHECK (what IN ('tick', 'edit', 'delete')),
   sender TEXT NOT NULL,
   chat TEXT NOT NULL, -- where it was sent: an edit or delete counts only there
   -- The highest wins: the state, or the time of the edit. Of a delete: 1 if it counts
@@ -275,12 +283,7 @@ CREATE TRIGGER message_edited AFTER INSERT ON message BEGIN
   WHERE message.id = new.id AND early.message = new.id AND what = 'edit'
     AND early.chat = new.chat AND early.sender = new.sender AND rank <= written_at + 172800000
     AND (edited_at IS NULL OR edited_at < rank);
-  -- The writer changed it when we were not in the group, and only an admin told us. With the date of
-  -- the text, so that each edit by the writer is later.
-  UPDATE message SET text = early.text, folded = early.folded, edited_at = written_at FROM early
-  WHERE message.id = new.id AND new.given_by IS NULL AND early.message = new.id AND what = 'said'
-    AND early.chat = new.chat AND early.sender = new.sender AND edited_at IS NULL;
-  DELETE FROM early WHERE message = new.id AND what IN ('edit', 'said') AND new.given_by IS NULL;
+  DELETE FROM early WHERE message = new.id AND what = 'edit' AND new.given_by IS NULL;
 END;
 
 -- The words of a message after an edit that counts: by its writer, or as the admin of that time

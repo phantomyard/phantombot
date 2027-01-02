@@ -6550,3 +6550,65 @@ fn grp_044_msg_100_an_edit_that_waits_takes_no_words_of_the_admin() {
         }
     }
 }
+
+/// Ben was invited after Carl wrote, and has the text from the admin as Carl had changed it. Carl
+/// changes it once more: the words from before that are in no table. And what somebody says who was not
+/// admin any more is not in the writer's own copy, if Ben knows of the hand-over when that copy comes.
+#[test]
+fn grp_043_044_msg_100_old_and_false_words_of_the_admin_stay_nowhere() {
+    let (group, now) = (own_id("anna"), World::new().now());
+    let by = |who: &str, what: Value, at: u64| control(who, "ben", &group, what, now + at);
+    let own = text("carl", "ben", &group, "First", now + 3_500);
+    let number = unwrap_nip17(&own, &keys("ben")).unwrap().id;
+    let gives = |words: &str, edited: u64, at: u64| {
+        let mut all = history("ben", &[(&number, "carl", now + 3_500, words)]);
+        let words = json!({"type": "text", "content": words, "timestamp": now + 3_500,
+            "editedAt": now + edited});
+        all["historyItems"][0]["payload"] = words.to_string().into();
+        by("anna", all, at)
+    };
+    let edit = |words: &str, at: u64| {
+        let what = json!({"type": "group_edit_message", "targetEventId": number, "newText": words});
+        by("carl", what, at)
+    };
+    let once = gives("Oldword", 5_000, 11_000);
+    let (new, newer) = (edit("New", 20_000), edit("Newer", 25_000));
+    let hand = by("anna", handed("anna", "dora", &group, now + 12_000), 12_000);
+    let wrong = gives("Falseword", 5_500, 13_000);
+    for (events, expected, gone) in [
+        (vec![&once, &own], "Oldword", "First"),
+        (vec![&once, &new], "New", "Oldword"),
+        (vec![&once, &new, &newer], "Newer", "Oldword"),
+        (vec![&once, &new, &own], "New", "Oldword"),
+        (vec![&wrong, &hand, &own], "First", "Falseword"),
+    ] {
+        let events: Vec<Event> = events.into_iter().cloned().collect();
+        for (n, order) in orders(&events).into_iter().enumerate() {
+            let place = |event: &Event| order.iter().position(|one| one.id == event.id);
+            if place(&wrong) < place(&own) && place(&own) < place(&hand) {
+                continue;
+            }
+            if expected == "Oldword" && place(&own) < place(&once) {
+                continue;
+            }
+            for restarts in [false, true] {
+                let mut world = World::new();
+                world.sleep(60_000);
+                let everyone = ["anna", "ben", "carl", "dora"];
+                let start = [by("anna", create("Harbour", &everyone), 10_000)];
+                let ben = hears(&mut world, "ben", &start);
+                for event in &order {
+                    world.deliver(event.clone());
+                    world.settle();
+                    if restarts {
+                        world.restart(ben);
+                    }
+                }
+                let when = format!("{expected}, order {n}, restarts {restarts}");
+                assert_eq!(world.stored(ben, &group), [expected], "{when}");
+                let tables = world.tables_with(ben, gone);
+                assert!(tables.is_empty(), "{when}: {gone} in {tables:?}");
+            }
+        }
+    }
+}
