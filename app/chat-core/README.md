@@ -376,6 +376,7 @@ A message that has failed is not in memory any more; only "try again" brings it 
   grow with every change.
 - Somebody is invited, and becomes admin after that. A message from before the invitation was not in it, because it reached the admin of then too late. That one gives it to them, even after handing over. If that one has left by then, or has
   today's app, the new admin does not get it: others may have it, but older messages count only from who was admin (GRP-044). Otherwise any member could make up what others wrote.
+  Whoever else was out when it came misses it then too, also if they are no admin: only the admin could give it to them.
 - Somebody writes to a member, and changes that on another device that does not know this member yet. The admin passes the change on, but who has the message from its writer does not take it: otherwise an admin could change what others wrote, at
   those who have read it. A change by the writer that names them counts, and so does a delete by the admin.
 - An admin who sends on a false older message with the id of a real one in another group: the real one is missing there, until its writer sends it directly. They have to know that id. If they delete the false one, ticks for it that came before the message itself are lost, if the one who confirmed it is in that group too.
