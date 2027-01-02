@@ -323,3 +323,31 @@ fn msg_030_grp_044_a_false_older_message_takes_no_tick() {
         assert_eq!(state[0].integer(0), Ok(State::Delivered as i64));
     }
 }
+
+/// Dora came to both groups after the message. Anna sends one on with its id, and says that it was
+/// changed: nothing of that is kept once the real one is there.
+#[test]
+fn msg_100_grp_043_044_a_false_changed_message_leaves_no_words() {
+    let own = in_group("carl", "hello", 3_000);
+    let target = inner(&own);
+    let now = World::new().now();
+    for writer in ["anna", "ben"] {
+        let mut planted = history("dora", &[(&target, writer, now + 3_000, "")]);
+        let words = json!({"type": "text", "content": "planted", "timestamp": now + 3_000,
+            "editedAt": now + 4_000});
+        planted["historyItems"][0]["payload"] = words.to_string().into();
+        let events = [
+            to("carl", "carl", create("Harbour", &ALL), 5_000),
+            to("anna", "anna", create("Harbour", &ALL), 5_000),
+            to("anna", "anna", planted, 6_000),
+            own.clone(),
+        ];
+        for order in orders(&events) {
+            let mut world = World::new();
+            let dora = hears_between_restarts(&mut world, "dora", &order);
+            world.wait(5_000);
+            assert_eq!(world.stored(dora, &own_id("carl")), ["hello"]);
+            assert!(world.tables_with(dora, "planted").is_empty(), "{writer}");
+        }
+    }
+}

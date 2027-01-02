@@ -616,7 +616,16 @@ impl State {
                             times.insert(0, (left, true));
                         }
                     } else {
-                        self.come(who, added.unwrap_or(fact.at), is_first);
+                        // Back is from the first date after they went that says they were in it. A list may
+                        // still have the date of an earlier time, and a later signature.
+                        let signed = admin_proofs.iter();
+                        let signed = signed.filter(|proof| proofs::names(proof, who, true));
+                        let dates = signed.filter_map(proofs::at).chain(added);
+                        let back = match left {
+                            Some(left) => dates.filter(|at| at / 1000 > left / 1000).min(),
+                            None => added,
+                        };
+                        self.come(who, back.unwrap_or(fact.at).min(fact.at), is_first);
                     }
                 }
                 let auto = *auto || is_session(group_kind) && group_name == UNNAMED;

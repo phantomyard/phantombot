@@ -4772,7 +4772,11 @@ fn grp_046_who_lost_the_group_invites_once_and_who_left_nobody() {
         for _ in 0..steps {
             world.step();
         }
+        world.store_is_stuck(gus, true);
+        world.settle();
         world.command(gus, rename(&group, "Quay"));
+        world.settle();
+        world.store_is_stuck(gus, false);
         world.wait(60_000);
         names.insert(face(&world, gus, &group).unwrap().0);
         for who in ["anna", "ben"] {
@@ -6676,37 +6680,104 @@ fn grp_043_044_msg_100_old_and_false_words_of_the_admin_stay_nowhere() {
 
 /// Ben knows that Carl was taken out, and then hears that he was taken out himself before that. The
 /// next invitation says when Carl was back: what Carl wrote from then on counts, and not what Carl wrote
-/// in between.
+/// in between. Nobody was back later than the invitation, whatever it says.
 #[test]
 fn grp_044_045_who_was_back_before_our_invitation_counts_from_then() {
     let (group, now) = (own_id("anna"), World::new().now());
     let by = |who: &str, what: Value, at: u64| control(who, "ben", &group, what, now + at);
     let says = |words: &str, at: u64| text("carl", "ben", &group, words, now + at);
     let all = ["anna", "ben", "carl"];
-    let mut again = create("Harbour", &all);
-    again["addedAt"] = json!({ id("anna"): now, id("ben"): now + 9_000, id("carl"): now + 3_000 });
-    let events = [
-        says("between", 2_500),
-        says("back", 4_000),
-        by("anna", again, 9_000),
-    ];
-    for (n, order) in orders(&events).into_iter().enumerate() {
-        let mut world = World::new();
-        world.sleep(60_000);
-        let start = [
-            by("anna", create("Harbour", &all), 0),
-            by("anna", removed("carl"), 2_000),
-            by("anna", removed("ben"), 1_000),
+    for (added_at, expected) in [(3_000, &["back", "new"][..]), (99_000, &["new"])] {
+        let mut again = create("Harbour", &all);
+        again["addedAt"] =
+            json!({ id("anna"): now, id("ben"): now + 9_000, id("carl"): now + added_at });
+        let events = [
+            says("between", 2_500),
+            says("back", 4_000),
+            says("new", 10_000),
+            by("anna", again, 9_000),
         ];
-        let ben = hears(&mut world, "ben", &start);
-        for event in order {
-            world.deliver(event);
-            world.settle();
-            if n % 2 == 1 {
-                world.restart(ben);
+        for (n, order) in orders(&events).into_iter().enumerate() {
+            let mut world = World::new();
+            world.sleep(60_000);
+            let start = [
+                by("anna", create("Harbour", &all), 0),
+                by("anna", removed("carl"), 2_000),
+                by("anna", removed("ben"), 1_000),
+            ];
+            let ben = hears(&mut world, "ben", &start);
+            for event in order {
+                world.deliver(event);
+                world.settle();
+                if n % 2 == 1 {
+                    world.restart(ben);
+                }
+            }
+            assert_eq!(world.stored(ben, &group), expected, "{added_at}, order {n}");
+        }
+    }
+}
+
+/// The same with Dora, who left and was added again, and whom a signature made the admin after that. The
+/// list may have the date of her first time, or none: then she is back from the signature on, and
+/// not only from a later one or from the invitation.
+#[test]
+fn grp_044_045_046_who_was_back_by_a_signature_counts_from_then() {
+    let (group, now) = (own_id("anna"), World::new().now());
+    let by = |who: &str, what: Value, at: u64| control(who, "ben", &group, what, now + at);
+    let says = |words: &str, at: u64| text("dora", "ben", &group, words, now + at);
+    let all = ["anna", "ben", "carl", "dora"];
+    let first = handed("anna", "dora", &group, now + 5_000);
+    let second = handed_on(&first, "dora", "carl", &group, now + 7_000);
+    let one = vec![&first["proof"]];
+    let both = vec![&first["proof"], &second["proof"]];
+    for (inviter, proofs) in [("dora", &one), ("carl", &both)] {
+        for (added_at, from) in [(Some(0), 5), (Some(3_000), 3), (Some(99_000), 5), (None, 5)] {
+            let mut again = create("Harbour", &all);
+            again["adminProofs"] = json!(proofs);
+            again["addedAt"] = json!({ id("anna"): now, id("ben"): now + 9_000, id("carl"): now });
+            if let Some(at) = added_at {
+                again["addedAt"][id("dora")] = json!(now + at);
+            }
+            let events = [
+                says("between", 2_500),
+                says("four", 4_000),
+                says("six", 6_000),
+                says("ten", 10_000),
+                by(inviter, again, 9_000),
+            ];
+            let expected: &[&str] = match (inviter, from) {
+                // Dora signed something after that, so the leaving counts for nothing.
+                ("carl", _) => &["between", "four", "six", "ten"],
+                (_, 3) => &["four", "six", "ten"],
+                _ => &["six", "ten"],
+            };
+            for (n, order) in some_orders(&events).into_iter().enumerate() {
+                let mut world = World::new();
+                world.sleep(60_000);
+                let start = [
+                    by("anna", create("Harbour", &all), 0),
+                    by("dora", json!({"type": "group_leave"}), 2_000),
+                    by("anna", removed("ben"), 1_000),
+                ];
+                let ben = hears(&mut world, "ben", &start);
+                for event in order {
+                    world.deliver(event);
+                    world.settle();
+                    if n % 2 == 1 {
+                        world.restart(ben);
+                        world.settle();
+                    }
+                }
+                let when = format!("{inviter} {added_at:?} order {n}");
+                assert_eq!(
+                    face(&world, ben, &group),
+                    faced("Harbour", inviter, &all),
+                    "{when}"
+                );
+                assert_eq!(world.stored(ben, &group), expected, "{when}");
             }
         }
-        assert_eq!(world.stored(ben, &group), ["back"], "order {n}");
     }
 }
 
