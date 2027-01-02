@@ -339,7 +339,7 @@ A message that has failed is not in memory any more; only "try again" brings it 
 - Nobody signs a leaving in today's app, so there is nothing that a third person could pass on as proven:
   - Somebody leaves with it, and is made admin by one who has not heard of it: who hears of the leaving only from that one still has them as admin, because the hand-over is signed and the leaving is not.
     The same if they have another device that goes on as the admin before it hears that they left.
-  - Somebody leaves with it and does not know the newest admin, and those who were admin before have left too or never hear of it: the newest admin and whom they invite
+  - **Who stays in the list of the newest admin:** somebody leaves with it and does not know the newest admin, and those who were admin before have left too or never hear of it: the newest admin and whom they invite
     still have them as a member until they remove them. If they have another device with this app that hears only after the leaving who was added, it tells that person. But if it knew them all the time, it is silent: it cannot see whom the old app told. To tell everybody
     once more would double the envelopes of every such leaving, and today's app would take out somebody who was added again since. The same if the newest admin had removed and added them again just before they left: what an earlier admin then says about it is from after their time.
   - Somebody leaves with it and is added again before the admin hears of the leaving: who was not told of it by themselves may still see what they wrote in between. Today's app
@@ -354,7 +354,9 @@ A message that has failed is not in memory any more; only "try again" brings it 
 **These are choices:** they could be done, and would cost more than they give.
 
 - A deleted text, and the old text of an edited message, is really gone at once. No hidden copy is kept, also not for the case that a later fact would give it back:
-  - But only the writer can say that their own words are old. If their edit came before their message, and an admin says that there was a later one, the edit waits with its words in `early`: until the message, a
+  - **The first words of an own message that no relay has yet** stay in `outgoing` when it is edited: until a relay has it, or in a direct chat until the other device has it or it was repeated three times (MSG-022). It goes out
+    with them, and the edit right behind it. A delete takes them at once.
+  - **An edit that waits for its message:** only the writer can say that their own words are old. If their edit came before their message, and an admin says that there was a later one, the edit waits with its words in `early`: until the message, a
     later edit by the writer or a delete comes, and at most as long as we are in the group.
   - Somebody who was admin and does not know of the hand-over deletes a message of somebody else for everyone: who hears of the delete first has lost the
     message, and who hears of the hand-over first keeps it. It is the same with somebody who had left and was made admin by one who did not know it.

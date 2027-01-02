@@ -1048,3 +1048,48 @@ fn del_003_a_deleted_message_is_known_by_its_id() {
         world.settle();
     }
 }
+
+/// What no relay has yet keeps its first words in `outgoing` after an edit (README.md), but not after a
+/// delete: that takes them at once, in both kinds of chat.
+#[test]
+fn del_081_del_082_msg_100_the_first_words_of_what_still_waits_go_at_once() {
+    for in_group in [false, true] {
+        for restarts in [false, true] {
+            let mut world = World::new();
+            let [anna, ben] = ["anna", "ben"].map(|name| world.device(name));
+            world.settle();
+            let chat = if in_group {
+                world.group(anna, "Harbour", &["ben"])
+            } else {
+                id("ben")
+            };
+            world.settle();
+            world.relay_goes_away(0);
+            world.write(anna, &chat, "first words");
+            world.settle();
+            let row = "SELECT id FROM message WHERE text = 'first words'";
+            let message = world.sql(anna, row, &[])[0].text(0).unwrap().to_owned();
+            let edit = Command::Edit {
+                id: message.clone(),
+                text: "new words".into(),
+            };
+            world.command(anna, edit);
+            world.settle();
+            if restarts {
+                world.restart(anna);
+            }
+            assert_eq!(world.tables_with(anna, "first words"), ["outgoing"]);
+            world.command(anna, delete(&[&message], true));
+            world.settle();
+            for words in ["first words", "new words"] {
+                assert!(world.tables_with(anna, words).is_empty(), "{in_group}");
+            }
+            world.relay_comes_back(0);
+            world.wait(3_600_000);
+            let chat = if in_group { chat } else { id("anna") };
+            assert!(world.stored(ben, &chat).is_empty());
+            let first = world.tables_with(ben, "first words");
+            assert!(first.is_empty(), "{in_group}: {first:?}");
+        }
+    }
+}
