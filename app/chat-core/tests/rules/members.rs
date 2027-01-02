@@ -4400,7 +4400,8 @@ fn all_controls_to(world: &World, reader: &str) -> Vec<Value> {
 /// Anna adds Carl and leaves. Ben leaves too, and hears only after that of Carl. So Carl is alone
 /// there, and Ben tells him. If Ben left before Carl was added, it counts if Anna's list says that
 /// she added Ben before that, and not if she added him again since or if her app does not say it, or
-/// not any more in a later list.
+/// not any more in a later list. It is the same if Ben left with another device that has today's app
+/// and signs nothing. He says it once, however often he hears of Carl.
 #[test]
 fn grp_046_who_left_tells_whom_they_did_not_know() {
     let all = [
@@ -4411,8 +4412,11 @@ fn grp_046_who_left_tells_whom_they_did_not_know() {
         (8_000, Some(0), true, false),
     ];
     for (at, added_at, again, is_alone) in all {
-        for restarts in [false, true] {
-            let case = format!("{at} {added_at:?} {again} {restarts}");
+        for (restarts, signs) in [false, true]
+            .into_iter()
+            .flat_map(|r| [(r, false), (r, true)])
+        {
+            let case = format!("{at} {added_at:?} {again} {restarts} {signs}");
             let (mut world, now) = (World::new(), World::new().now());
             let (ben, carl) = (world.device("ben"), world.device("carl"));
             world.settle();
@@ -4429,8 +4433,13 @@ fn grp_046_who_left_tells_whom_they_did_not_know() {
                 world.deliver(say("carl", whole, 8_500));
             }
             world.wait(5_000);
-            let chat = group.clone();
-            world.command(ben, Command::LeaveGroup { group: chat });
+            if signs {
+                let group = group.clone();
+                world.command(ben, Command::LeaveGroup { group });
+            } else {
+                let what = json!({"type": "group_leave"});
+                world.deliver(control("ben", "ben", &group, what, world.now()));
+            }
             world.wait(5_000);
             // What he wrote before he left stays.
             world.deliver(text("ben", "carl", &group, "Bye", now + 2_500));
@@ -4443,8 +4452,23 @@ fn grp_046_who_left_tells_whom_they_did_not_know() {
                 world.restart(ben);
                 world.settle();
             }
-            world.deliver(say("ben", added("carl"), at));
-            world.wait(60_000);
+            let told = |world: &World| {
+                let all = all_controls_to(world, "carl").into_iter();
+                let all =
+                    all.filter(|all| all["type"] == "group_leave" || all["type"] == "group_signed");
+                all.filter(|all| all["proof"]["pubkey"] != id("anna"))
+                    .count()
+            };
+            assert_eq!(told(&world), 0, "{case}");
+            for at in [at, at + 100, at + 1_000] {
+                world.deliver(say("ben", added("carl"), at));
+                world.wait(60_000);
+                if restarts {
+                    world.restart(ben);
+                    world.settle();
+                }
+            }
+            assert_eq!(told(&world), 1, "{case}");
             let (_, _, members) = face(&world, carl, &group).unwrap();
             assert_eq!(!members.contains(&id("ben")), is_alone, "{case}");
             assert!(!members.contains(&id("anna")), "{case}");

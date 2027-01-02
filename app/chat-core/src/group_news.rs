@@ -322,13 +322,16 @@ impl Core {
         let is_over = room.is_over(at);
         let what = match room.facts.left.as_mut().map(|fact| &mut fact.what) {
             _ if room.facts.ended && is_over => What::End,
-            Some(What::Leave {
-                proof: Some(proof),
-                told,
-            }) if !told.iter().any(|one| one == who) => {
+            Some(What::Leave { proof, told }) if !told.iter().any(|one| one == who) => {
                 told.push(who.into());
-                What::Signed {
-                    proof: proof.clone(),
+                match proof.clone() {
+                    Some(proof) => What::Signed { proof },
+                    // Another device of ours has today's app. We are the one who left, so our
+                    // word is enough.
+                    None => What::Leave {
+                        proof: None,
+                        told: Vec::new(),
+                    },
                 }
             }
             _ => return,
