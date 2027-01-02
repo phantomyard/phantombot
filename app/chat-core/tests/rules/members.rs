@@ -4582,7 +4582,10 @@ fn grp_046_who_lost_the_group_to_an_earlier_admin_is_invited_again() {
     let to = |what: Value, at: u64| control("anna", "gus", &group, what, now + at);
     let everyone = ["anna", "ben", "carl", "gus"];
     for (what, lost) in [
-        (json!({"type": "group_delete"}), &["ben", "carl"][..]),
+        (
+            json!({"type": "group_delete"}),
+            &["ben", "carl", "anna"][..],
+        ),
         (removed("ben"), &["ben"]),
     ] {
         let hand_over = handed("anna", "gus", &group, now + 2_000);
@@ -4611,7 +4614,8 @@ fn grp_046_who_lost_the_group_to_an_earlier_admin_is_invited_again() {
             };
             says(&mut world, 5_000);
             says(&mut world, 5_000);
-            for who in ["ben", "carl"] {
+            // She knows on one device that she handed over, and has lost it on this one.
+            for who in ["ben", "carl", "anna"] {
                 let invited = usize::from(lost.contains(&who));
                 assert_eq!(controls_to(&world, who, "group_create"), invited, "{who}");
             }
@@ -4643,6 +4647,42 @@ fn grp_046_who_lost_the_group_to_an_earlier_admin_is_invited_again() {
             let expected = faced("Harbour", "gus", &everyone);
             assert_eq!(face(&world, device, &group), expected);
         }
+    }
+}
+
+/// The same if Gus was out himself for a while after the delete. It was seed 10237 of the storm.
+#[test]
+fn grp_046_a_delete_from_before_our_second_invitation_is_answered_too() {
+    for restarts in [false, true] {
+        let (group, now) = (own_id("anna"), World::new().now());
+        let to = |what: Value, at: u64| control("anna", "gus", &group, what, now + at);
+        let everyone = ["anna", "ben", "gus"];
+        let mut world = World::new();
+        world.sleep(60_000);
+        let events = [
+            to(create("Harbour", &everyone), 0),
+            to(removed("gus"), 3_000),
+            to(create("Harbour", &everyone), 4_000),
+            to(handed("anna", "gus", &group, now + 6_000), 6_000),
+        ];
+        let gus = hears(&mut world, "gus", &events);
+        for _ in 0..2 {
+            world.deliver(to(json!({"type": "group_delete"}), 2_000));
+            world.wait(2_000);
+            if restarts {
+                world.restart(gus);
+                world.settle();
+            }
+        }
+        for who in ["anna", "ben"] {
+            assert_eq!(
+                controls_to(&world, who, "group_create"),
+                1,
+                "{who} {restarts}"
+            );
+        }
+        let expected = faced("Harbour", "gus", &everyone);
+        assert_eq!(face(&world, gus, &group), expected);
     }
 }
 

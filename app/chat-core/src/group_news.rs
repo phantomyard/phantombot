@@ -238,7 +238,8 @@ impl Core {
             false => goes.is_some(),
         };
         if room.is_over(fact.at) && !has_gone {
-            return self.ignore(envelope, out);
+            self.ignore(envelope, out);
+            return self.invite_after_end(&room, &fact, out);
         }
         // Somebody else may say who knows of it too.
         let heard = room.facts.hears(&mut fact);
@@ -253,7 +254,8 @@ impl Core {
                 || is_ours
                 || heard == Some(false) && also.is_none();
             if is_known || is_older && !room.state.is_said && !is_better {
-                return self.ignore(envelope, out);
+                self.ignore(envelope, out);
+                return self.invite_after_end(&room, &fact, out);
             }
             heard.is_some() || is_better || !is_older && room.facts.allows(&fact)
         } else {
@@ -341,10 +343,18 @@ impl Core {
         self.keep(write, out);
     }
 
+    /// A delete from before we were invited ends nothing either, but see [`Self::invite_again`].
+    fn invite_after_end(&mut self, room: &Room, fact: &Fact, out: &mut Outside) {
+        if matches!(fact.what, What::End) {
+            self.invite_again(room, fact, out);
+        }
+    }
+
     /// An earlier admin who does not know it yet, or does not want to, deleted the group or
     /// removed somebody. Whoever heard that before the hand-over has lost the group. So the
     /// admin invites them again (GRP-046), once for each such change and ten times at most:
-    /// anybody who was admin could go on with it. That may also be another device of the admin.
+    /// anybody who was admin could go on with it. That may also be another device of the admin, or
+    /// of who deleted it.
     fn invite_again(&mut self, room: &Room, fact: &Fact, out: &mut Outside) {
         let me = self.me();
         let mut lost = match &fact.what {
@@ -352,10 +362,7 @@ impl Core {
             What::Remove { target_pubkey, .. } => vec![target_pubkey.clone()],
             _ => return,
         };
-        lost.retain(|who| {
-            let is_in = room.state.has(who) && room.state.came_after(who, fact.at).is_none();
-            is_in && *who != fact.by
-        });
+        lost.retain(|who| room.state.has(who) && !room.state.was_added_after(who, fact.at));
         let answered = &room.facts.answered;
         let is_ours = room.is_live() && room.admin() == me && room.state.was_admin(&fact.by);
         if is_ours && !lost.is_empty() && answered.len() < 10 && !answered.contains_key(&fact.at) {

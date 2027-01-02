@@ -407,6 +407,12 @@ impl State {
         came.next().filter(|time| *time > at)
     }
 
+    /// Whether we know that they were added after this time. A list does not say that.
+    pub(crate) fn was_added_after(&self, who: &str, at: u64) -> bool {
+        let times = self.added.range((who.to_owned(), at + 1)..);
+        times.take(1).any(|(one, _)| one == who)
+    }
+
     /// Whether they ever were a member, as far as we know.
     pub(crate) fn knows(&self, who: &str) -> bool {
         self.members.contains_key(who)
