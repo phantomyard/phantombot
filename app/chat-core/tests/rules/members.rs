@@ -5928,3 +5928,42 @@ fn grp_043_044_del_065_what_waits_about_a_text_stays_with_the_other_copy() {
     world.wait(1_500_000);
     assert_eq!(controls_to(&world, "anna", "group_reaction"), 1);
 }
+
+/// Carl invites Dora, hands over to her, and she gives him an older text. He does not send it back: she
+/// has it. If he gave it to her, and she has invited him again since, he does not have it any more and
+/// gets it. Two apps that both think that the other one came later would go on for ever.
+#[test]
+fn grp_043_who_sends_an_older_text_on_has_it() {
+    let (group, now) = (own_id("carl"), World::new().now());
+    let number = "7".repeat(64);
+    for (me, other, sent, expected) in [("carl", "dora", 6_000, 0), ("dora", "carl", 1_000, 1)] {
+        let by = |who: &str, what: Value, at: u64| control(who, me, &group, what, now + at);
+        let mut world = World::new();
+        world.sleep(60_000);
+        let all = ["carl", "anna", "ben", "dora"];
+        let mut events = vec![
+            by("carl", create("Harbour", &all), 0),
+            by("carl", removed("dora"), 500),
+            by("carl", added("dora"), 1_000),
+            by("carl", handed("carl", "dora", &group, now + 2_000), 2_000),
+        ];
+        if me == "dora" {
+            events.remove(1);
+            events.push(by("dora", removed("carl"), 3_000));
+            events.push(by("dora", added("carl"), 4_000));
+        }
+        events.push(by(
+            other,
+            history(me, &[(&number, "ben", now + 500, "Hello")]),
+            sent,
+        ));
+        let device = hears(&mut world, me, &events);
+        world.wait(5_000);
+        assert_eq!(world.stored(device, &group), ["Hello"], "{me}");
+        assert_eq!(
+            controls_to(&world, other, "group_history_backfill"),
+            expected,
+            "{me}"
+        );
+    }
+}

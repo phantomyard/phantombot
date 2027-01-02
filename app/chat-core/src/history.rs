@@ -246,8 +246,8 @@ impl Core {
     ) -> Option<Statement> {
         let now = self.next_time(out);
         let mut rows = self.rooms.get(chat)?.came_later(self.began, now);
-        // What was sent later our other devices have themselves.
-        rows.retain(|(who, _, _, invited, _)| *who != self.me() || at < *invited);
+        // What was sent later our other devices have themselves, and who sent it has it.
+        rows.retain(|(who, _, _, invited, _)| (*who != self.me() && who != by) || at < *invited);
         if rows.is_empty() {
             return None;
         }

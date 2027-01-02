@@ -779,12 +779,12 @@ impl World {
 
     /// Lets everything happen that happens without time passing.
     pub fn settle(&mut self) {
-        for _ in 0..1_000_000 {
+        for _ in 0..30_000 {
             if !self.step() {
                 return;
             }
         }
-        panic!("this never comes to rest");
+        panic!("this never comes to rest: somebody goes on answering");
     }
 
     /// Lets the next thing happen, if there is one: an answer of a store first.

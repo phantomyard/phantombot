@@ -269,7 +269,12 @@ fn grp_010_013_040_048_del_060_all_members_agree_after_a_storm() {
     std::thread::scope(|scope| {
         for first in 0..6 {
             let mine = seeds.iter().skip(first).step_by(6);
-            scope.spawn(move || mine.copied().for_each(storm));
+            scope.spawn(move || {
+                for seed in mine {
+                    let ended = std::panic::catch_unwind(|| storm(*seed));
+                    assert!(ended.is_ok(), "seed {seed}");
+                }
+            });
         }
     });
 }
