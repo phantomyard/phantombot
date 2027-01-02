@@ -6648,3 +6648,44 @@ fn grp_044_045_who_was_back_before_our_invitation_counts_from_then() {
         assert_eq!(world.stored(ben, &group), ["back"], "order {n}");
     }
 }
+
+/// Carl wrote something, and Ben has not confirmed it. Then Anna takes Ben out, adds him again and
+/// makes Carl the admin. Ben does not have it any more, so Carl gives it to him.
+#[test]
+fn grp_043_046_the_new_admin_gives_what_they_wrote_before_somebody_was_back() {
+    let group = own_id("anna");
+    for in_between in [true, false] {
+        for restarts in [false, true] {
+            let mut world = World::new();
+            world.sleep(60_000);
+            let now = world.now();
+            let by = |what: Value, at: u64| control("anna", "carl", &group, what, now + at);
+            let all = ["anna", "ben", "carl"];
+            let start = [by(create("Harbour", &all), 0)];
+            let carl = hears(&mut world, "carl", &start);
+            world.write(carl, &group, "mine");
+            world.settle();
+            world.wait(10_000);
+            let at = world.now() - now;
+            if in_between {
+                world.deliver(by(removed("ben"), at));
+                world.deliver(by(added("ben"), at + 2_000));
+            }
+            let over = handed("anna", "carl", &group, now + at + 4_000);
+            world.wait(5_000);
+            world.deliver(by(over, at + 4_000));
+            world.settle();
+            if restarts {
+                world.restart(carl);
+            }
+            world.wait(60_000);
+            let given = world.relays[0].events.iter().filter_map(|event| {
+                let rumor = unwrap_nip17(event, &keys("ben")).ok()?;
+                let is_given = rumor.content.contains("group_history_backfill");
+                Some(is_given && rumor.content.contains("mine"))
+            });
+            let given = given.filter(|is| *is).count();
+            assert_eq!(given, usize::from(in_between), "{in_between} {restarts}");
+        }
+    }
+}
