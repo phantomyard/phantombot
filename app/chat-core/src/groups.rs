@@ -609,7 +609,7 @@ fn sort_out(group: &str, came: &[String], behind: &[Behind], now: u64) -> [State
             columns!(),
             ", unread AND position > coalesce((SELECT elsewhere FROM read_position
                  WHERE read_position.chat = outside.chat), 0)
-             FROM outside WHERE chat = ?1 ON CONFLICT DO NOTHING RETURNING id"
+             FROM outside WHERE chat = ?1 ORDER BY given_at ON CONFLICT DO NOTHING RETURNING id"
         )),
         outgoing(Some((group, came))),
         // What we noted while another one was admin is for us to tell now. That one may never
@@ -629,7 +629,8 @@ fn sort_out(group: &str, came: &[String], behind: &[Behind], now: u64) -> [State
              WHERE (sender != value ->> 0 OR written_at < value ->> 5)
                  AND NOT EXISTS (SELECT 1 FROM unconfirmed WHERE message = m.id AND reader = value ->> 0)
                  AND written_at >= value ->> 1 AND written_at < value ->> 2
-                 AND (value ->> 3 OR m.id IN (SELECT id FROM outside WHERE chat = ?1))
+                 AND (value ->> 3 OR EXISTS (SELECT 1 FROM outside
+                     WHERE id = m.id AND given_by IS m.given_by))
                  AND NOT (", too_old!("m", "value ->> 4", "value ->> 5"), ")
                  -- What its writer sent to them they have, if they were not invited after it.
                  AND (written_at < value ->> 5 OR NOT EXISTS (SELECT 1 FROM older WHERE chat = ?1
@@ -642,8 +643,8 @@ fn sort_out(group: &str, came: &[String], behind: &[Behind], now: u64) -> [State
                 (now as i64).into(),
             ],
         ),
-        new("DELETE FROM outside WHERE chat = ?1
-                 AND EXISTS (SELECT 1 FROM message WHERE message.id = outside.id)"),
+        new("DELETE FROM outside WHERE chat = ?1 AND EXISTS (SELECT 1 FROM message AS m
+                 WHERE m.id = outside.id AND (m.given_by IS NULL OR m.given_by = outside.given_by))"),
         // Nobody waits any more for those who went (GRP-009). What failed has to be with somebody.
         new("UPDATE message SET state = 2 WHERE state < 2 AND chat = ?1
                  AND EXISTS (SELECT 1 FROM unconfirmed WHERE message = id)
@@ -652,8 +653,8 @@ fn sort_out(group: &str, came: &[String], behind: &[Behind], now: u64) -> [State
                      ON member.chat = ?1 AND member.id = reader WHERE message = message.id AND has = 1))"),
         // The newest of each, however much somebody sends.
         Statement::new(
-            "DELETE FROM outside WHERE id IN (SELECT id FROM (
-                 SELECT id, sum(length(text) + 200) OVER (
+            "DELETE FROM outside WHERE rowid IN (SELECT rowid FROM (
+                 SELECT rowid, sum(length(text) + 200) OVER (
                      PARTITION BY coalesce(given_by, sender) ORDER BY written_at DESC, id) AS so_far
                  FROM outside WHERE chat = ?1) WHERE so_far > ?2)",
             [group.into(), OUTSIDE.into()],

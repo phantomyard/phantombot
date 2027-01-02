@@ -340,7 +340,7 @@ impl Message {
                  AND NOT EXISTS (SELECT 1 FROM message WHERE id = ?1 AND chat = ?2 AND sender = ?3
                      AND (text = ?5 OR edited_at IS NOT NULL)), ?11, coalesce(?12,
                  (SELECT given_at FROM message WHERE id = ?1 AND chat = ?2),
-                 (SELECT given_at FROM outside WHERE id = ?1 AND chat = ?2)), ?13
+                 (SELECT max(given_at) FROM outside WHERE id = ?1 AND chat = ?2)), ?13
              WHERE NOT EXISTS (SELECT 1 FROM deleted
                    WHERE what = 'message' AND id = ?1 AND chat = ?2)
                AND NOT EXISTS (SELECT 1 FROM deleted WHERE what = 'chat' AND id = ?2 AND at >= ?10)

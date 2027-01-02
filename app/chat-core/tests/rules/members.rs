@@ -5756,3 +5756,129 @@ fn msg_030_del_065_a_tick_of_who_seems_to_be_out_stays_for_30_days() {
         assert_eq!(state[0].integer(0), Ok(expected as i64), "{days} {before}");
     }
 }
+
+/// The admin sends an older text of Carl to Ben twice, the second time with other words and an edit
+/// time that is not later: the same one, or none at all, as today's app does. Ben thinks at first that
+/// Carl was out when he wrote it, or does not. What he reads may not depend on that.
+#[test]
+fn grp_043_044_what_is_given_again_out_of_sight_follows_the_same_rule() {
+    let (group, now) = (own_id("anna"), World::new().now());
+    let by = |who: &str, what: Value, at: u64| control(who, "ben", &group, what, now + at);
+    let everyone = ["anna", "ben", "carl", "dora"];
+    let number = unwrap_nip17(
+        &text("carl", "ben", &group, "First", now + 3_500),
+        &keys("ben"),
+    )
+    .unwrap()
+    .id;
+    let gives = |words: &str, edited: Option<u64>| {
+        let mut all = history("ben", &[(&number, "carl", now + 3_500, words)]);
+        if let Some(edited) = edited {
+            let words = json!({"type": "text", "content": words, "timestamp": now + 3_500,
+                "editedAt": now + edited});
+            all["historyItems"][0]["payload"] = words.to_string().into();
+        }
+        all
+    };
+    for (name, first, second, next) in [
+        ("same admin, no edit time", None, None, false),
+        (
+            "same admin, equal edit time",
+            Some(3_800),
+            Some(3_800),
+            false,
+        ),
+        (
+            "same admin, later edit time",
+            Some(3_800),
+            Some(3_900),
+            false,
+        ),
+        (
+            "same admin, older edit time",
+            Some(3_800),
+            Some(3_700),
+            false,
+        ),
+        ("next admin, no edit time", None, None, true),
+        (
+            "next admin, equal edit time",
+            Some(3_800),
+            Some(3_800),
+            true,
+        ),
+        (
+            "next admin, later edit time",
+            Some(3_800),
+            Some(3_900),
+            true,
+        ),
+    ] {
+        for restarts in [false, true] {
+            let back = by("anna", added("carl"), 3_000);
+            let one = by("anna", gives("First", first), 4_000);
+            let hand = by("anna", handed("anna", "dora", &group, now + 5_000), 5_000);
+            let two = by(
+                if next { "dora" } else { "anna" },
+                gives("Second", second),
+                8_000,
+            );
+            let mut seen = Vec::new();
+            for place in 0..3 {
+                let mut last = vec![one.clone()];
+                if next {
+                    last.push(hand.clone());
+                }
+                last.push(two.clone());
+                let at = [0, 1, last.len()][place];
+                last.insert(at, back.clone());
+                let mut world = World::new();
+                world.sleep(60_000);
+                let start = [
+                    by("anna", create("Harbour", &everyone), 0),
+                    by("anna", removed("carl"), 1_000),
+                ];
+                let ben = world.device("ben");
+                world.settle();
+                for event in start.into_iter().chain(last) {
+                    world.deliver(event);
+                    world.settle();
+                    if restarts {
+                        world.restart(ben);
+                    }
+                }
+                world.wait(5_000);
+                seen.push(world.stored(ben, &group).join("+"));
+            }
+            let is_same = seen.iter().all(|one| *one == seen[0]);
+            assert!(is_same, "{name}, {restarts}: {seen:?}");
+        }
+    }
+}
+
+/// Ben, the first admin, hands over to Anna and leaves, and she hears of the hand-over last. Until then
+/// Carl seems to be the next admin, also to himself, and sends her the same text as Ben, and later.
+/// When it turns out that he never was admin, what Ben sent still counts.
+#[test]
+fn grp_043_044_what_the_admin_sent_on_counts_also_if_another_one_sent_it_after_that() {
+    let (group, now) = (own_id("ben"), World::new().now());
+    let by = |who: &str, what: Value, at: u64| control(who, "anna", &group, what, now + at);
+    let gives = || history("anna", &[(&"7".repeat(64), "ben", now + 1_000, "Hello")]);
+    let gave = handed("ben", "anna", &group, now + 5_000);
+    let leaves = left_after(&gave, "ben", "carl", &group, now + 7_000);
+    let events = [
+        by("ben", create("Pier", &["anna", "ben", "carl"]), 2_000),
+        by("ben", gives(), 3_000),
+        by("ben", leaves, 7_000),
+        by("carl", gives(), 9_000),
+        by("ben", gave, 5_000),
+    ];
+    for order in orders(&events) {
+        let mut world = World::new();
+        world.sleep(60_000);
+        let anna = hears(&mut world, "anna", &order);
+        let (_, admin, _) = face(&world, anna, &group).unwrap();
+        assert_eq!(admin, id("anna"));
+        assert_eq!(world.stored(anna, &group), ["Hello"]);
+    }
+}

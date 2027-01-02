@@ -125,9 +125,10 @@ CREATE VIEW own_reign (chat, since, until) AS
   SELECT chat, since, until FROM reign WHERE who = (SELECT pubkey FROM account);
 -- What was written by somebody who was away then, or sent on by somebody who was not
 -- admin, or so it seems now: an older change to the group may still come, and then it goes
--- back to `message`. Nothing of it is shown, counted or found.
+-- back to `message`. Nothing of it is shown, counted or found. If more than one sent it on, each
+-- copy has a row: the one in `message` may turn out to be from who was not admin, and another not.
 CREATE TABLE outside (
-  id TEXT PRIMARY KEY,
+  id TEXT NOT NULL,
   chat TEXT NOT NULL,
   sender TEXT NOT NULL,
   written_at INTEGER NOT NULL,
@@ -144,6 +145,7 @@ CREATE TABLE outside (
   kept_since INTEGER -- set at the next start of the app
 ) STRICT;
 CREATE INDEX outside_chat ON outside (chat);
+CREATE UNIQUE INDEX outside_copy ON outside (id, coalesce(given_by, ''));
 CREATE TRIGGER message_outside BEFORE INSERT ON message
 WHEN EXISTS (SELECT 1 FROM away WHERE chat = new.chat AND who = new.sender
     AND new.written_at >= since AND new.written_at < until)
@@ -153,15 +155,18 @@ BEGIN
   INSERT INTO outside (id, chat, sender, written_at, position, text, folded, file,
     reply_to, edited_at, state, unread, given_by, given_at)
   VALUES (new.id, new.chat, new.sender, new.written_at, new.position, new.text, new.folded,
-    new.file, new.reply_to, new.edited_at, new.state, new.unread, new.given_by, new.given_at)
-  -- If it is sent on again, the same goes for it as in `message_given`.
-  ON CONFLICT DO UPDATE SET given_at = excluded.given_at,
-    given_by = iif(given_by IS NULL, NULL, excluded.given_by),
-    text = iif(given_by IS NOT NULL AND excluded.edited_at > coalesce(edited_at, 0), excluded.text, text),
-    folded = iif(given_by IS NOT NULL AND excluded.edited_at > coalesce(edited_at, 0), excluded.folded, folded),
-    edited_at = iif(given_by IS NOT NULL AND excluded.edited_at > coalesce(edited_at, 0), excluded.edited_at, edited_at)
-  WHERE chat = excluded.chat AND coalesce(given_at, 0) < excluded.given_at AND EXISTS (SELECT 1 FROM reign
-    WHERE chat = excluded.chat AND who = excluded.given_by AND excluded.given_at >= since AND excluded.given_at < until);
+    new.file, new.reply_to, new.edited_at, new.state, new.unread, new.given_by, new.given_at);
+  DELETE FROM outside WHERE id = new.id AND new.given_by IS NULL AND given_by IS NOT NULL;
+  SELECT RAISE(IGNORE);
+END;
+-- The same admin sends it on again: what they say last.
+CREATE TRIGGER outside_again BEFORE INSERT ON outside
+WHEN EXISTS (SELECT 1 FROM outside WHERE id = new.id AND given_by IS new.given_by) BEGIN
+  UPDATE outside SET given_at = new.given_at, text = iif(is_newer, new.text, text),
+    folded = iif(is_newer, new.folded, folded), edited_at = iif(is_newer, new.edited_at, edited_at)
+  FROM (SELECT coalesce(new.edited_at, 0) >= coalesce(edited_at, 0) AS is_newer FROM outside
+    WHERE id = new.id AND given_by = new.given_by)
+  WHERE id = new.id AND given_by = new.given_by AND chat = new.chat AND given_at < new.given_at;
   SELECT RAISE(IGNORE);
 END;
 CREATE TRIGGER outside_known BEFORE INSERT ON outside
@@ -172,9 +177,9 @@ BEGIN SELECT RAISE(IGNORE); END;
 -- `message_outside`, and does because it stands below it.
 CREATE TRIGGER message_first_hand BEFORE INSERT ON message WHEN new.given_by IS NULL BEGIN
   DELETE FROM message WHERE id = new.id AND given_by IS NOT NULL;
-  -- What waits about it goes on with the own copy, so this is not for good.
-  UPDATE outside SET given_by = '' WHERE id = new.id AND given_by IS NOT NULL;
-  DELETE FROM outside WHERE id = new.id AND given_by = '';
+END;
+CREATE TRIGGER message_own AFTER INSERT ON message WHEN new.given_by IS NULL BEGIN
+  DELETE FROM outside WHERE id = new.id AND given_by IS NOT NULL;
 END;
 -- The id of what was sent on is only what the sender says, and may be that of a message in
 -- another chat. So it takes the place of none. This too has to run before `message_outside`.
@@ -182,6 +187,15 @@ CREATE TRIGGER message_given BEFORE INSERT ON message WHEN new.given_by IS NOT N
   AND (EXISTS (SELECT 1 FROM message WHERE id = new.id)
     OR EXISTS (SELECT 1 FROM outside WHERE id = new.id AND chat != new.chat))
 BEGIN
+  INSERT INTO outside (id, chat, sender, written_at, position, text, folded, file,
+    reply_to, edited_at, state, unread, given_by, given_at)
+  SELECT id, chat, sender, written_at, position, text, folded, file,
+    reply_to, edited_at, state, unread, given_by, given_at FROM message
+  WHERE id = new.id AND chat = new.chat AND given_by != new.given_by
+  UNION ALL SELECT new.id, new.chat, new.sender, new.written_at, new.position, new.text, new.folded,
+    new.file, new.reply_to, new.edited_at, new.state, new.unread, new.given_by, new.given_at
+  WHERE EXISTS (SELECT 1 FROM message
+    WHERE id = new.id AND chat = new.chat AND given_by != new.given_by);
   -- We may turn out to have been out between the two times at which it was sent on.
   -- And it may have been edited by somebody who did not know us: then it may be a later admin who
   -- says so.
@@ -195,6 +209,8 @@ BEGIN
   -- The writer's own copy stays as it is. It only has to outlast a removal that we hear later.
   UPDATE message SET given_at = max(coalesce(given_at, 0), new.given_at)
   WHERE id = new.id AND chat = new.chat AND given_by IS NULL;
+  DELETE FROM outside WHERE id = new.id
+    AND given_by = (SELECT given_by FROM message WHERE id = new.id);
   SELECT RAISE(IGNORE);
 END;
 
@@ -354,7 +370,8 @@ END;
 -- While a message is in `outside`, what waits about it stays here and is not sent. When
 -- it goes from there for good, and not back to `message`, that goes too.
 CREATE TRIGGER outside_gone AFTER DELETE ON outside
-WHEN old.given_by IS NOT '' AND NOT EXISTS (SELECT 1 FROM message WHERE id = old.id) BEGIN
+WHEN NOT EXISTS (SELECT 1 FROM message WHERE id = old.id)
+  AND NOT EXISTS (SELECT 1 FROM outside WHERE id = old.id) BEGIN
   DELETE FROM outgoing WHERE about = old.id;
   DELETE FROM older WHERE message = old.id AND chat = old.chat;
   DELETE FROM unconfirmed WHERE message = old.id;
