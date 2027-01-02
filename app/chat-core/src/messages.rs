@@ -222,7 +222,7 @@ pub(crate) fn folded(text: &str) -> Value {
     }
 }
 
-fn optional(text: Option<&str>) -> Value {
+pub(crate) fn optional(text: Option<&str>) -> Value {
     text.map_or(Value::Null, Value::from)
 }
 

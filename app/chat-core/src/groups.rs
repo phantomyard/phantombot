@@ -439,6 +439,7 @@ impl Core {
             ));
             let behind = room.state.behind(&before.state, &room.facts, self.began);
             batch.extend(sort_out(id, &came, &behind, now));
+            batch.extend(history::note_deletes(room, now, true));
             // An end that turned out to be false keeps nothing out.
             batch.push(Statement::new(
                 "UPDATE deleted SET at = ?2 WHERE what = 'chat' AND id = ?1 AND at > ?2",
@@ -559,7 +560,7 @@ pub(crate) use columns;
 /// puts back what was taken out and does count, as the changes of the group are now. It is
 /// as read or unread as it was. The second returns the ids that are deleted, the fourth those
 /// that went, the fifth those that are back, and the sixth what waits to be sent about these.
-fn sort_out(group: &str, came: &[String], behind: &[Behind], now: u64) -> [Statement; 10] {
+fn sort_out(group: &str, came: &[String], behind: &[Behind], now: u64) -> [Statement; 11] {
     let id = || Vec::from([group.into()]);
     let new = |sql| Statement::new(sql, id());
     [
@@ -567,8 +568,8 @@ fn sort_out(group: &str, came: &[String], behind: &[Behind], now: u64) -> [State
             "DELETE FROM deleted WHERE chat = ?1 AND by IS NOT NULL AND NOT EXISTS (
                  SELECT 1 FROM deleted_by_admin AS d WHERE d.chat = ?1 AND message = id)",
         ),
-        new("INSERT INTO deleted (what, id, chat, at, by)
-                 SELECT 'message', message, chat, at, who FROM deleted_by_admin AS d
+        new("INSERT INTO deleted (what, id, chat, at, by, made, told)
+                 SELECT 'message', message, chat, at, who, at, told FROM deleted_by_admin AS d
                  WHERE chat = ?1 AND EXISTS (
                      SELECT 1 FROM message WHERE id = d.message AND chat = ?1
                      UNION ALL SELECT 1 FROM outside WHERE id = d.message AND chat = ?1)
@@ -598,6 +599,16 @@ fn sort_out(group: &str, came: &[String], behind: &[Behind], now: u64) -> [State
              FROM outside WHERE chat = ?1 ON CONFLICT DO NOTHING RETURNING id"
         )),
         outgoing(Some((group, came))),
+        // What we noted while another one was admin is for us to tell now. That one may never
+        // have got it. A delete goes also to who was out since: they may have got the message again.
+        Statement::new(
+            "UPDATE older SET at = ?2, kept_since = NULL WHERE chat = ?1 AND at > 0
+                 AND (NOT EXISTS (SELECT 1 FROM away WHERE chat = ?1 AND who = reader AND until > at)
+                     OR EXISTS (SELECT 1 FROM deleted WHERE what = 'message' AND id = message AND chat = ?1))
+                 AND NOT EXISTS (SELECT 1 FROM own_reign WHERE chat = ?1 AND at >= since AND at < until)
+                 AND EXISTS (SELECT 1 FROM own_reign WHERE chat = ?1 AND ?2 >= since AND ?2 < until)",
+            [group.into(), (now as i64).into()],
+        ),
         // What somebody may miss: see [`State::behind`].
         Statement::new(
             concat!("INSERT INTO older (chat, reader, message, at)
@@ -610,7 +621,8 @@ fn sort_out(group: &str, came: &[String], behind: &[Behind], now: u64) -> [State
                  -- What its writer sent to them they have, if they were not invited after it.
                  AND (written_at < value ->> 5 OR NOT EXISTS (SELECT 1 FROM older WHERE chat = ?1
                      AND reader = value ->> 0 AND message = m.id))
-             ON CONFLICT DO UPDATE SET at = excluded.at WHERE at = 0"),
+             ON CONFLICT DO UPDATE SET at = excluded.at, kept_since = NULL WHERE NOT EXISTS (
+                 SELECT 1 FROM own_reign WHERE chat = ?1 AND at > 0 AND at >= since AND at < until)"),
             [
                 group.into(),
                 (&*json!(behind).to_string()).into(),

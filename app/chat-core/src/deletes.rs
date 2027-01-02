@@ -1,11 +1,11 @@
 //! How things go away for good. A record of the delete is written in the same step as
 //! the data goes, and first: so nothing is wiped without one (DEL-004).
-use nostr::PublicKey;
 use phantomyard_chat_protocol::envelope::{parse_envelope, Envelope, MAX_DELETE_IDS};
 use serde_json::json;
 
 use crate::groups::columns;
-use crate::messages::{tag, views_in};
+use crate::history::note_deletes;
+use crate::messages::{optional, tag, views_in};
 use crate::receiving::{chat_of, handled};
 use crate::relays::Packet;
 use crate::room::ALWAYS;
@@ -111,7 +111,7 @@ pub(crate) fn wipe(
 /// What was written outside a group is kept for 30 days after the next start (DEL-065).
 /// The same goes for what waits for somebody who went or is not known yet, or for who is admin,
 /// and for their ticks. And no new member waits for a message that is nowhere any more.
-pub(crate) fn forget_outside(now: u64) -> [Statement; 9] {
+pub(crate) fn forget_outside(now: u64) -> [Statement; 10] {
     let month_ago = now.saturating_sub(30 * 24 * 3_600_000);
     let at = |sql, time: u64| Statement::new(sql, [(time as i64).into()]);
     [
@@ -135,6 +135,11 @@ pub(crate) fn forget_outside(now: u64) -> [Statement; 9] {
                     AND due.reader = older.reader AND due.message = older.message)",
             now,
         ),
+        // So a hand-over gives no more than the deletes of a month.
+        at(
+            "UPDATE deleted SET told = NULL WHERE told IS NOT NULL AND at < ?1",
+            month_ago,
+        ),
         at("DELETE FROM outside WHERE kept_since < ?1", month_ago),
         at("DELETE FROM early WHERE kept_since < ?1", month_ago),
         at("DELETE FROM outgoing WHERE kept_since < ?1", month_ago),
@@ -143,7 +148,9 @@ pub(crate) fn forget_outside(now: u64) -> [Statement; 9] {
             "DELETE FROM older WHERE NOT EXISTS (
                  SELECT 1 FROM message WHERE id = older.message AND chat = older.chat)
                  AND NOT EXISTS (
-                 SELECT 1 FROM outside WHERE id = older.message AND chat = older.chat)",
+                 SELECT 1 FROM outside WHERE id = older.message AND chat = older.chat)
+                 AND NOT EXISTS (SELECT 1 FROM deleted
+                 WHERE what = 'message' AND id = older.message AND chat = older.chat)",
             [],
         ),
     ]
@@ -178,14 +185,24 @@ pub(crate) fn repair() -> [Statement; 2] {
 /// Deletes these messages of a chat: for `who` may delete all of them, if `rank` is 1,
 /// or their own, and in a group, where it is the time of the delete, all if they were
 /// admin then. Keeps what does not count yet. The first statement returns the ids that
-/// were there.
-pub(crate) fn delete(ids: &[String], chat: &str, who: &str, rank: i64, at: u64) -> Vec<Statement> {
+/// were there. `told` is who got it in a group, if it says so.
+pub(crate) fn delete(
+    ids: &[String],
+    chat: &str,
+    (who, told): (&str, Option<&[String]>),
+    rank: i64,
+    at: u64,
+) -> Vec<Statement> {
     let ids = json!(ids).to_string();
-    let values = || Vec::from([(&*ids).into(), chat.into(), who.into(), rank.into()]);
+    let told = told.map(|told| json!(told).to_string());
+    let values = || {
+        let told = optional(told.as_deref());
+        Vec::from([(&*ids).into(), chat.into(), who.into(), rank.into(), told])
+    };
     vec![
         Statement::new(
-            "INSERT INTO deleted (what, id, chat, at, by)
-             SELECT 'message', id, ?2, ?5, iif(?4 = 1 OR sender = ?3, NULL, ?3) FROM
+            "INSERT INTO deleted (what, id, chat, at, by, made, told)
+             SELECT 'message', id, ?2, ?6, iif(?4 = 1 OR sender = ?3, NULL, ?3), ?4, ?5 FROM
                  (SELECT id, chat, sender FROM message UNION ALL SELECT id, chat, sender FROM outside)
              WHERE id IN (SELECT value FROM json_each(?1)) AND chat = ?2
                  AND (?4 = 1 OR sender = ?3 OR EXISTS (SELECT 1 FROM reign
@@ -194,8 +211,8 @@ pub(crate) fn delete(ids: &[String], chat: &str, who: &str, rank: i64, at: u64) 
             [values(), vec![(at as i64).into()]].concat(),
         ),
         Statement::new(
-            "INSERT INTO early (message, what, sender, chat, rank)
-             SELECT value, 'delete', ?3, ?2, ?4 FROM json_each(?1)
+            "INSERT INTO early (message, what, sender, chat, rank, text)
+             SELECT value, 'delete', ?3, ?2, ?4, ?5 FROM json_each(?1)
              WHERE NOT EXISTS (SELECT 1 FROM deleted
                  WHERE what = 'message' AND id = value AND chat = ?2 AND by IS NULL)
              ON CONFLICT DO UPDATE SET rank = max(rank, excluded.rank)",
@@ -262,7 +279,7 @@ impl Core {
             return self.failed("this cannot be deleted for everyone");
         }
         let now = self.next_time(out);
-        let mut batch = delete(&ids, &chat, &me, 1, now);
+        let mut batch = delete(&ids, &chat, (&me, None), 1, now);
         let mut packets = Vec::new();
         if let Some(readers) = readers.filter(|_| for_everyone) {
             // A phantom knows a text that went out in an envelope by the id in there.
@@ -297,44 +314,16 @@ impl Core {
         out: &mut Outside,
     ) {
         let now = self.next_time(out);
-        let mut batch = delete(&ids, chat, who, rank, now);
+        let told = named.map(|named| [named, vec![who.into()]].concat());
+        let mut batch = delete(&ids, chat, (who, told.as_deref()), rank, now);
         batch.push(handled(&envelope));
+        // The admin may delete any message, and so deletes it for who was not told.
+        if let Some(room) = self.rooms.get(chat) {
+            batch.extend(note_deletes(room, now, false));
+        }
         batch.extend(views_in(&ids, chat));
         let mut write = Write::new(envelope, batch);
-        let mut missed = Vec::new();
-        let room = self
-            .rooms
-            .get(chat)
-            .filter(|room| room.admin() == self.me());
-        if let (Some(room), Some(named)) = (room, named) {
-            missed = self.others(room);
-            missed.retain(|one| one.to_hex() != who && !named.contains(&one.to_hex()));
-        }
-        write.then = Then::Deleted(chat.into(), missed);
-        self.keep(write, out);
-    }
-
-    /// As the admin, who may delete any message, deletes these for members of whom the one who
-    /// did it did not know.
-    pub(crate) fn pass_delete(
-        &mut self,
-        chat: &str,
-        missed: &[PublicKey],
-        rows: &[Row],
-        out: &mut Outside,
-    ) {
-        let ids: Vec<&str> = rows.iter().filter_map(|row| row.text(0).ok()).collect();
-        if ids.is_empty() || missed.is_empty() {
-            return;
-        }
-        let now = self.next_time(out);
-        let content = json!({"type": "group_delete_message", "eventIds": ids});
-        let rumor = self.group_control(chat, missed, content, now);
-        let packets = self.packets(rumor, missed, "");
-        let saves = packets.iter().map(|packet| packet.save(None));
-        let batch = saves.chain(views_in(&[], chat)).collect();
-        let mut write = Write::new(format!("deleted {} {now}", ids[0]), batch);
-        write.packets = packets;
+        write.then = Then::Deleted;
         self.keep(write, out);
     }
 

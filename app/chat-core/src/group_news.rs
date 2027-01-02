@@ -279,6 +279,8 @@ impl Core {
         }
         also.into_iter().for_each(|also| room.facts.add(also));
         room.settle(&me, fact.at);
+        // What we tell about it is later, also if this clock is behind: we may be admin by it.
+        self.last_written = self.last_written.max(fact.at);
         let mut packets = Vec::new();
         if room.is_live() && before.is_live() {
             if heard.is_none() {

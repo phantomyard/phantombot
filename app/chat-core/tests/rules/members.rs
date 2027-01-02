@@ -4355,11 +4355,9 @@ fn grp_043_046_del_065_what_waits_for_who_is_out_stays_for_30_days() {
         world.relay_comes_back(0);
         world.wait(1_500_000);
         for kind in ["text", "group_reaction", "group_history_backfill"] {
-            assert_eq!(
-                controls_to(&world, "dora", kind),
-                usize::from(is_kept),
-                "{kind}"
-            );
+            // Who becomes admin again gives the last part again.
+            let wanted = usize::from(is_kept || kind == "group_history_backfill");
+            assert_eq!(controls_to(&world, "dora", kind), wanted, "{kind}");
         }
         if days_out == [0] {
             // He was there all the time, and Carl knew it.

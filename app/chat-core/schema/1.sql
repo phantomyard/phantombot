@@ -121,6 +121,8 @@ CREATE VIEW away (chat, who, since, until) AS
 -- And when somebody was admin.
 CREATE VIEW reign (chat, who, since, until) AS
   SELECT group_chat.id, value ->> 0, value ->> 1, value ->> 2 FROM group_chat, json_each(admins);
+CREATE VIEW own_reign (chat, since, until) AS
+  SELECT chat, since, until FROM reign WHERE who = (SELECT pubkey FROM account);
 -- What was written by somebody who was away then, or sent on by somebody who was not
 -- admin, or so it seems now: an older change to the group may still come, and then it goes
 -- back to `message`. Nothing of it is shown, counted or found.
@@ -220,7 +222,7 @@ CREATE TABLE early (
   -- whoever wrote the message, and in a group its time, for it counts also if they were
   -- admin then.
   rank INTEGER NOT NULL,
-  text TEXT,
+  text TEXT, -- of a delete in a group: who was told, as in `deleted`
   folded TEXT,
   kept_since INTEGER, -- as in `outside`: a tick by somebody whom we do not know now
   PRIMARY KEY (message, chat, what, sender)
@@ -237,8 +239,8 @@ END;
 CREATE INDEX early_chat ON early (chat);
 CREATE INDEX early_ticks ON early (sender) WHERE what = 'tick';
 CREATE INDEX early_kept ON early (sender, kept_since) WHERE kept_since IS NOT NULL;
-CREATE VIEW deleted_by_admin (message, chat, at, who) AS
-  SELECT message, early.chat, rank, sender FROM early JOIN reign ON reign.chat = early.chat
+CREATE VIEW deleted_by_admin (message, chat, at, who, told) AS
+  SELECT message, early.chat, rank, sender, text FROM early JOIN reign ON reign.chat = early.chat
     AND who = sender AND rank >= since AND rank < until WHERE what = 'delete';
 
 -- May be here before its message. One that was taken back stays, so that an older
@@ -279,9 +281,14 @@ CREATE TABLE deleted (
   -- Who deleted it, if they could only as the admin of that time. The row goes if they turn
   -- out not to have been, and comes back if they were.
   by TEXT,
+  -- When somebody else deleted it in a group, and a list of whom they told, or for whom it is in
+  -- `older` since. Nothing if they do not say so, or after 30 days.
+  made INTEGER,
+  told TEXT,
   PRIMARY KEY (what, id, chat)
 ) STRICT, WITHOUT ROWID;
 CREATE INDEX deleted_by ON deleted (chat) WHERE by IS NOT NULL;
+CREATE INDEX deleted_told ON deleted (chat) WHERE told IS NOT NULL;
 -- Whoever deletes does not have to think of these.
 CREATE TRIGGER deleted_message AFTER INSERT ON deleted WHEN new.what = 'message' BEGIN
   DELETE FROM message WHERE id = new.id;
@@ -340,7 +347,8 @@ WHEN old.given_by IS NOT '' AND NOT EXISTS (SELECT 1 FROM message WHERE id = old
   DELETE FROM unconfirmed WHERE message = old.id;
 END;
 
--- The older messages that a new member still has to get from us (GRP-043). Never the text:
+-- The older messages that a new member still has to get from us (GRP-043), and the deletes
+-- that somebody missed: then the message is in `deleted`. Never the text:
 -- that is read from `message` when it goes out. So what was deleted or is out of sight by
 -- then does not go, and what comes back does.
 CREATE TABLE older (
@@ -360,8 +368,12 @@ CREATE VIEW older_due (chat, reader, at, message) AS
   SELECT older.chat, reader, at, message FROM older
   JOIN member ON member.chat = older.chat AND member.id = reader WHERE at > 0
     AND NOT EXISTS (SELECT 1 FROM away WHERE away.chat = older.chat AND who = reader AND until > at)
-    AND EXISTS (SELECT 1 FROM reign WHERE reign.chat = older.chat AND at >= since AND at < until
-      AND who = (SELECT pubkey FROM account));
+    AND EXISTS (SELECT 1 FROM own_reign AS own WHERE own.chat = older.chat
+      AND at >= since AND at < until);
+-- A message that was deleted, and they may not know it.
+CREATE VIEW deletes_ready (chat, reader, at, id) AS
+  SELECT due.chat, reader, due.at, message FROM older_due AS due
+  JOIN deleted ON what = 'message' AND deleted.id = message AND deleted.chat = due.chat;
 -- And which of them can go now. An own message
 -- that failed goes when it is sent: nobody has it. One that is too large for any envelope (it is
 -- a text in a text in a text there) can only be from somebody else's program. It goes when it

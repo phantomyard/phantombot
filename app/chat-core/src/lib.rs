@@ -327,9 +327,8 @@ enum Then {
     Profile,
     /// What waits about a message that is here now.
     Back,
-    /// The ids of messages that are gone. Who deleted them did not know these members of this
-    /// group.
-    Deleted(String, Vec<nostr::PublicKey>),
+    /// The ids of messages that are gone.
+    Deleted,
     Room(Box<groups::After>),
 }
 
@@ -666,10 +665,7 @@ impl Core {
                     Then::Back => self.relays.read_packets(&rows[1], self.now),
                     Then::Open(chat) => self.open_again(chat, &rows[0], out),
                     Then::Profile => self.profile_saved(&rows[0]),
-                    Then::Deleted(chat, missed) => {
-                        self.messages_gone(&rows[0]);
-                        self.pass_delete(&chat, &missed, &rows[0], out);
-                    }
+                    Then::Deleted => self.messages_gone(&rows[0]),
                     _ => {}
                 }
                 if let Some(next) = next {

@@ -1,6 +1,7 @@
 //! What a new member gets to see of the conversation (GRP-043, GRP-044).
 use nostr::PublicKey;
 use phantomyard_chat_protocol::crypto::Rumor;
+use phantomyard_chat_protocol::envelope::MAX_DELETE_IDS;
 use phantomyard_chat_protocol::group_control::rumor_instant;
 use phantomyard_chat_protocol::numbers::message_position;
 use serde_json::{json, Value as Json};
@@ -110,7 +111,8 @@ fn done(chat: &str, reader: &str) -> String {
 /// Who has to get something now: the chat, the person, and the date for it.
 pub(crate) fn waiting() -> Statement {
     Statement::new(
-        "SELECT chat, reader, max(at) FROM older_ready GROUP BY chat, reader",
+        "SELECT chat, reader, max(at) FROM (SELECT chat, reader, at FROM older_ready
+             UNION ALL SELECT chat, reader, at FROM deletes_ready) GROUP BY chat, reader",
         [],
     )
 }
@@ -149,6 +151,38 @@ fn part(rows: &[Row], new: &PublicKey) -> (Json, Vec<String>) {
     (content, ids)
 }
 
+/// Notes which members were not told of a delete: each once, whatever we hear first. Of what was
+/// deleted before they came only what we hear of `now`, if it is for us to give them messages:
+/// then they may have got it from us. If the group `changed`, all of them are looked at.
+pub(crate) fn note_deletes(room: &Room, now: u64, changed: bool) -> [Statement; 2] {
+    let rows = json!(room.came_first(now)).to_string();
+    [
+        Statement::new(
+            "INSERT INTO older (chat, reader, message, at)
+             SELECT ?1, one.value ->> 0, d.id, one.value ->> 3
+             FROM deleted AS d JOIN json_each(?2) AS one
+             WHERE chat = ?1 AND told IS NOT NULL AND (?4 OR at = ?3)
+                 AND (made >= one.value ->> 1 OR one.value ->> 2 AND at = ?3)
+                 AND instr(told, one.value ->> 0) = 0
+             ON CONFLICT DO NOTHING",
+            [
+                (&*room.entry.id).into(),
+                (&*rows).into(),
+                (now as i64).into(),
+                i64::from(changed).into(),
+            ],
+        ),
+        Statement::new(
+            "UPDATE deleted SET told = (SELECT json_group_array(who) FROM (
+                 SELECT value AS who FROM json_each(told) UNION
+                 SELECT reader FROM older WHERE chat = ?1 AND message = deleted.id))
+             WHERE chat = ?1 AND told IS NOT NULL
+                 AND id IN (SELECT message FROM older WHERE chat = ?1)",
+            [(&*room.entry.id).into()],
+        ),
+    ]
+}
+
 impl Core {
     /// Notes which members may miss this message, or this change of one: who wrote it did not
     /// send it to them (GRP-043, GRP-048). The admin sends it on. Today's app does not say who
@@ -169,11 +203,7 @@ impl Core {
             // Who was out after it, or lost the group, does not have it any more.
             let has = named.contains(&who) && at >= invited;
             if who != me && !has && (who != rumor.pubkey || at < invited) {
-                let date = if room.can_only(&who, invited) {
-                    invited
-                } else {
-                    now
-                };
+                let date = room.date_for(&who, now);
                 rows.push((who, date, since, invited));
             }
         }
@@ -256,7 +286,15 @@ impl Core {
                  WHERE chat = ?1 AND reader = ?2 ORDER BY written_at DESC, id DESC",
                 [chat.into(), (&*packet.reader.to_hex()).into()],
             );
-            self.submit(vec![read], After::Older(number, packet), out);
+            let deletes = Statement::new(
+                "SELECT id, at FROM deletes_ready WHERE chat = ?1 AND reader = ?2 LIMIT ?3",
+                [
+                    chat.into(),
+                    (&*packet.reader.to_hex()).into(),
+                    (MAX_DELETE_IDS as i64).into(),
+                ],
+            );
+            self.submit(vec![read, deletes], After::Older(number, packet), out);
         }
     }
 
@@ -269,15 +307,27 @@ impl Core {
     ) {
         // If it failed: at the next attempt.
         let Ok(rows) = answer else { return };
-        let (content, ids) = part(&rows[0], &packet.reader);
-        if content["historyItems"] == json!([]) {
+        let deleted = rows[1].iter().filter_map(|row| row.text(0).ok());
+        let deleted: Vec<String> = deleted.map(str::to_owned).collect();
+        let (content, ids) = if deleted.is_empty() {
+            part(&rows[0], &packet.reader)
+        } else {
+            let content = json!({"type": "group_delete_message", "eventIds": deleted});
+            (content, deleted)
+        };
+        if ids.is_empty() {
             self.relays.withdraw(|n, _| n == number);
             return;
         }
         let chat = tag(&packet.event, "group").unwrap_or_default();
         // What was noted after this packet was made is in it too, and so is done with it.
-        let noted = rows[0].iter().filter_map(|row| row.integer(6).ok());
-        let noted = noted.max().unwrap_or(0) as u64;
+        let dates = |rows: &[Row], column| {
+            rows.iter()
+                .filter_map(move |row| row.integer(column).ok())
+                .max()
+        };
+        let noted = dates(&rows[0], 6).max(dates(&rows[1], 1));
+        let noted = noted.unwrap_or(0) as u64;
         let at = noted.max(rumor_instant(&packet.event));
         let event = self.group_control(chat, &[packet.reader], content, at);
         self.relays.give_older(number, event, ids, self.now, out);

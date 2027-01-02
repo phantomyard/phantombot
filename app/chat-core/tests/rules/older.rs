@@ -7,7 +7,9 @@ use phantomyard_chat_protocol::crypto::unwrap_nip17;
 use serde_json::{json, Value};
 
 use crate::groups::{control, create, text};
-use crate::members::{added, controls_to, handed, history, orders, own_id, removed, writes};
+use crate::members::{
+    added, controls_to, handed, handed_on, history, names, orders, own_id, removed, writes,
+};
 use crate::ticks::by_hand;
 use crate::world::{id, keys, World};
 
@@ -982,6 +984,234 @@ fn grp_043_046_who_made_somebody_admin_gives_them_what_comes_late() {
         assert_eq!(got, 1, "{again} {restarts}");
         let has = "SELECT 1 FROM message WHERE text = 'late'";
         assert_eq!(it.world.sql(dora, has, &[]).len(), 1, "{again} {restarts}");
+    }
+}
+
+/// Anna notes what Dora misses while Ben is still the admin. He gets it only after he has handed
+/// over to her, or never, so she gives it. Each event has the time at which Anna hears it: that
+/// decides the date of the note.
+#[test]
+fn grp_043_046_what_was_noted_before_the_hand_over_is_given_after_it() {
+    let (group, now) = (own_id("ben"), World::new().now());
+    let news = |content: Value, at: u64| control("ben", "anna", &group, content, now + at);
+    let old = ["anna", "ben", "carl"];
+    let all = ["anna", "ben", "carl", "dora"];
+    let said =
+        |heard: u64, to: &[&str], at| (heard, writes("carl", "anna", &group, "late", to, now + at));
+    let hand = |at: u64| (12_500, news(handed("ben", "anna", &group, now + at), at));
+    let start = [
+        (500, news(create("Harbour", &old), 0)),
+        (2_500, news(added("dora"), 2_000)),
+    ];
+    let again = [
+        (6_500, news(removed("dora"), 6_000)),
+        (8_500, news(added("dora"), 8_000)),
+    ];
+    let out = &again[..1];
+    // What is wanted, what Dora does, when Ben hands over, and Carl's text.
+    let none = &again[..0];
+    let cases = [
+        (1, none, 12_000, said(13_000, &old, 4_000)),
+        (1, none, 12_000, said(4_500, &old, 4_000)),
+        // Anna's clock is behind that of Ben.
+        (1, none, 32_000, said(4_500, &old, 4_000)),
+        (1, &again[..], 12_000, said(4_500, &old, 4_000)),
+        (1, &again[..], 12_000, said(9_500, &old, 4_000)),
+        (1, &again[..], 12_000, said(13_000, &old, 4_000)),
+        (1, none, 12_000, said(1_500, &old, 1_000)),
+        (1, none, 12_000, said(4_500, &old, 1_000)),
+        (1, &again[..], 12_000, said(4_500, &old, 1_000)),
+        (1, &again[..], 12_000, said(4_500, &all, 4_000)),
+        // She has it, or nobody hands over and Ben gives it, or she is out.
+        (0, none, 12_000, said(4_500, &all, 4_000)),
+        (0, none, 0, said(4_500, &old, 4_000)),
+        (0, &again[..], 0, said(4_500, &old, 4_000)),
+        (0, out, 12_000, said(4_500, &old, 4_000)),
+        (0, out, 12_000, said(1_500, &old, 1_000)),
+    ];
+    for (n, (wanted, comes, handed_at, text)) in cases.into_iter().enumerate() {
+        for restarts in [false, true] {
+            let mut events = [&start[..], std::slice::from_ref(&text), comes].concat();
+            if handed_at > 0 {
+                events.push(hand(handed_at));
+            }
+            let world = hears_at(events, restarts, now);
+            let got = texts(world.relays[0].events.iter(), "dora");
+            assert_eq!(got.len(), wanted, "{n} {restarts}");
+        }
+    }
+}
+
+/// A device of Anna that hears each of these at its time after `now`.
+fn hears_at(mut events: Vec<(u64, Event)>, restarts: bool, now: u64) -> World {
+    events.sort_by_key(|(heard, _)| *heard);
+    let mut world = World::new();
+    let anna = world.device("anna");
+    world.settle();
+    for (heard, event) in events {
+        world.wait((now + heard).saturating_sub(world.now()));
+        world.deliver(event);
+        world.settle();
+        if restarts {
+            world.restart(anna);
+            world.settle();
+        }
+    }
+    world.wait(LONG);
+    world
+}
+
+/// The same for an edit and a delete by Carl. Dora has the text itself. And Anna may have been the
+/// admin before, and have invited her.
+#[test]
+fn grp_043_046_msg_100_del_082_what_was_noted_about_a_text_goes_too() {
+    let (group, now) = (own_id("anna"), World::new().now());
+    let old = ["anna", "ben", "carl"];
+    let all = ["anna", "ben", "carl", "dora"];
+    let to_ben = handed("anna", "ben", &group, now + 3_000);
+    let back = handed_on(&to_ben, "ben", "anna", &group, now + 12_000);
+    let by = |who: &str, content: Value, at| control(who, "anna", &group, content, now + at);
+    let text = writes("carl", "anna", &group, "first", &all, now + 4_000);
+    let target = rumor(&text);
+    let edit = json!({"type": "group_edit_message", "targetEventId": target,
+        "newText": "changed"});
+    let delete = json!({"type": "group_delete_message", "eventIds": [target]});
+    let start = [
+        (500, by("anna", create("Harbour", &old), 0)),
+        (2_500, by("anna", added("dora"), 2_000)),
+        (3_500, by("anna", to_ben, 3_000)),
+        (4_500, text),
+    ];
+    let change =
+        |what: &Value, to: &[&str]| names("carl", "anna", &group, what.clone(), to, now + 5_000);
+    for restarts in [false, true] {
+        for (what, to, hands_back, wanted) in [
+            (&edit, &old[..], true, [1, 0]),
+            (&edit, &all[..], true, [0, 0]),
+            (&edit, &old[..], false, [0, 0]),
+            (&delete, &old[..], true, [0, 1]),
+            (&delete, &all[..], true, [0, 0]),
+            (&delete, &old[..], false, [0, 0]),
+        ] {
+            let mut events = start.to_vec();
+            events.push((5_500, change(what, to)));
+            if hands_back {
+                events.push((12_500, by("ben", back.clone(), 12_000)));
+            }
+            let world = hears_at(events, restarts, now);
+            let edits = texts(world.relays[0].events.iter(), "dora");
+            assert!(edits.iter().all(|text| text == "changed"), "{edits:?}");
+            let got = [
+                edits.len(),
+                controls_to(&world, "dora", "group_delete_message"),
+            ];
+            assert_eq!(got, wanted, "{what} {to:?} {hands_back} {restarts}");
+        }
+    }
+}
+
+/// Ben leaves with today's app, so the lowest key is next, and that is Dora. Then she hears that
+/// Emil was added before that: he is it, until he leaves too. Nothing could go out to Anna yet. A
+/// hand-over that is signed cannot be undone like this. Dora has two devices, and each gives it.
+#[test]
+fn grp_043_046_who_was_admin_for_a_moment_loses_no_note() {
+    let (group, now) = (own_id("ben"), World::new().now());
+    let by = |who: &str, content: Value, at| control(who, "dora", &group, content, now + at);
+    let left = || json!({"type": "group_leave"});
+    let old = ["ben", "carl", "dora"];
+    let mut world = World::new();
+    world.relays[0].refuses = true;
+    let devices = [world.device("dora"), world.device("dora")];
+    world.settle();
+    for (event, wanted) in [
+        (by("ben", create("Harbour", &old), 0), 0),
+        (by("ben", added("anna"), 2_000), 0),
+        (writes("carl", "dora", &group, "late", &old, now + 4_000), 0),
+        (by("ben", left(), 12_000), 1),
+        (by("ben", added("emil"), 11_000), 0),
+        (by("emil", left(), 24_000), 1),
+    ] {
+        world.wait(5_000);
+        world.deliver(event);
+        world.settle();
+        for device in devices {
+            let ready = "SELECT id FROM older_ready WHERE reader = ?1";
+            let ready = world.sql(device, ready, &[&id("anna")]).len();
+            assert_eq!(ready, wanted);
+        }
+    }
+    world.relay_goes_away(0);
+    world.relays[0].refuses = false;
+    world.relay_comes_back(0);
+    world.wait(LONG);
+    let got = texts(world.relays[0].events.iter(), "anna");
+    assert_eq!(got, ["late", "late"]);
+}
+
+/// Ben adds Dora and gives her Carl's text, which Carl then deletes without knowing her. Ben gets
+/// that only after he has handed over to Anna. So she tells Dora, whatever she hears first, also
+/// if Dora was out for a while around it.
+#[test]
+fn grp_043_046_del_082_a_delete_reaches_who_was_not_told_in_every_order() {
+    let (group, now) = (own_id("ben"), World::new().now() - 20_000);
+    let news = |content: Value, at: u64| control("ben", "anna", &group, content, now + at);
+    let old = ["anna", "ben", "carl"];
+    let all = ["anna", "ben", "carl", "dora"];
+    let text = writes("carl", "anna", &group, "first", &old, now + 1_000);
+    let what = json!({"type": "group_delete_message", "eventIds": [rumor(&text)]});
+    let delete = |to: &[&str], at| names("carl", "anna", &group, what.clone(), to, now + at);
+    let hand = || news(handed("ben", "anna", &group, now + 12_000), 12_000);
+    let start = [
+        news(create("Harbour", &old), 0),
+        text.clone(),
+        news(added("dora"), 2_000),
+    ];
+    let deletes = |order: &[Event], restarts: bool| {
+        let mut world = World::new();
+        let anna = world.device("anna");
+        world.settle();
+        for event in order {
+            world.deliver(event.clone());
+            world.settle();
+            if restarts {
+                world.restart(anna);
+                world.settle();
+            }
+        }
+        world.wait(LONG);
+        controls_to(&world, "dora", "group_delete_message")
+    };
+    for out in [
+        None,
+        Some((3_000, 4_000)),
+        Some((4_000, 6_000)),
+        Some((6_000, 8_000)),
+    ] {
+        let mut events = [&start[..], &[delete(&old, 5_000), hand()]].concat();
+        if let Some((went, back)) = out {
+            events.extend([news(removed("dora"), went), news(added("dora"), back)]);
+        }
+        let some = orders(&events).into_iter().take(40);
+        for (n, order) in [events].into_iter().chain(some).enumerate() {
+            assert_eq!(deletes(&order, n % 2 == 1), 1, "{out:?} {n}");
+        }
+    }
+    // She was told, or it is from before she came, or Ben is still the admin, or nobody knows who
+    // was told: today's app writes it once for each.
+    for (delete, is_handed) in [
+        (delete(&all, 5_000), true),
+        (delete(&old, 1_500), true),
+        (delete(&old, 5_000), false),
+        (
+            control("carl", "anna", &group, what.clone(), now + 5_000),
+            true,
+        ),
+    ] {
+        let mut events = [&start[..], &[delete]].concat();
+        events.extend(is_handed.then(hand));
+        for restarts in [false, true] {
+            assert_eq!(deletes(&events, restarts), 0);
+        }
     }
 }
 

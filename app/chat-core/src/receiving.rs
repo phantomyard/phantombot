@@ -4,6 +4,7 @@ use phantomyard_chat_protocol::crypto::{is_v2, unwrap_nip17, Error, Rumor};
 use phantomyard_chat_protocol::envelope::{parse_envelope, Envelope};
 use phantomyard_chat_protocol::group_control::rumor_instant;
 
+use crate::history::note_deletes;
 use crate::messages::{self, position, tag, views, written_at, Message, State};
 use crate::relays::{Packet, AT_ONCE};
 use crate::requests;
@@ -286,6 +287,23 @@ impl Core {
             1..1,
             self.note_behind(rumor, &message.chat, &message.id, out),
         );
+        let now = self.next_time(out);
+        if let Some(room) = self.rooms.get(&message.chat) {
+            // Its writer deleted it, and we heard that first. Others may have it and not know that.
+            batch.push(Statement::new(
+                "INSERT INTO deleted (what, id, chat, at, made, told)
+                 SELECT 'message', message, chat, ?3, rank, text FROM early
+                 WHERE message = ?1 AND what = 'delete' AND chat = ?2 AND sender = ?4
+                 ON CONFLICT DO NOTHING",
+                [
+                    (&*message.id).into(),
+                    (&*message.chat).into(),
+                    (now as i64).into(),
+                    (&*message.sender).into(),
+                ],
+            ));
+            batch.extend(note_deletes(room, now, false));
+        }
         // It may take the place of one that was out of sight, for which something waits.
         let waits = "SELECT reader, event, about, 0 FROM outgoing WHERE about = ?1
              AND EXISTS (SELECT 1 FROM message WHERE id = ?1 AND state IS NULL)";
