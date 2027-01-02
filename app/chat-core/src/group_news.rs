@@ -459,6 +459,8 @@ impl Core {
 
     /// Notes who may not have heard of a change because its writer did not know them: of this
     /// one, which comes in now, and of older ones if somebody turns out to have been a member then.
+    /// If it is a name from before our last invitation, another device of ours may have thrown it
+    /// away with the group, and who invited us did not know it.
     fn note_missed(&self, before: &Room, room: &mut Room, named: &[String], new: &Fact) {
         let others = self.others(room);
         for fact in room.facts.list.clone() {
@@ -471,8 +473,12 @@ impl Core {
                         false => !before.state.has(who) && then.has(who),
                     }
             });
-            let missed: Vec<String> = missed.collect();
-            if fact.by != self.me() && !missed.is_empty() {
+            let mut missed: Vec<String> = missed.filter(|_| fact.by != self.me()).collect();
+            let is_name = matches!(fact.what, What::Name { .. });
+            if is_new && is_name && fact.at < room.start().0 {
+                missed.push(self.me());
+            }
+            if !missed.is_empty() {
                 let all = room.facts.missed.entry(fact.key()).or_default();
                 all.extend(missed);
             }
@@ -489,16 +495,25 @@ impl Core {
                 What::Leave { proof: None, .. } => left(&by, None),
                 what => what,
             };
-            if room.admin() != self.me() || room.state.has(&by) || !room.still_so(&what) {
+            if room.admin() != self.me() || !room.still_so(&what) {
                 continue;
             }
-            let mut missed = room.facts.missed.remove(&key).unwrap_or_default();
+            // Another device of ours hears it from us, and the others from its writer.
+            let me = self.me();
+            let (mut missed, later): (Vec<_>, Vec<_>) = (room.facts.missed.remove(&key))
+                .unwrap_or_default()
+                .into_iter()
+                .partition(|who| *who == me || !room.state.has(&by));
+            if !later.is_empty() {
+                room.facts.missed.insert(key, later);
+            }
+            let is_own = missed.contains(&me);
             missed.retain(|who| room.state.has(who));
             if let What::Add { target_pubkey, .. } = &what {
                 missed.retain(|who| who != target_pubkey);
             }
             let missed: Vec<PublicKey> = missed.iter().filter_map(|who| self.reader(who)).collect();
-            if !missed.is_empty() {
+            if is_own || !missed.is_empty() {
                 let now = self.next_time(out);
                 packets.extend(self.say(room, &passed(what, at), (&missed, &missed), now));
             }

@@ -6224,3 +6224,57 @@ fn grp_043_046_an_older_text_does_not_go_round_among_three() {
         }
     }
 }
+
+/// Carl gives the group a new name, takes Anna out, and his other device, which does not know that
+/// name, invites her again, makes her admin and leaves. So Anna's first device had the name and has thrown
+/// it away with the group. Her second one is new and hears the last news first. Nobody else is there to
+/// tell the first one, so the second one does, also if it hears only later that Anna is the admin.
+#[test]
+fn grp_046_del_060_our_own_device_tells_a_name_that_the_other_one_lost() {
+    let (group, now) = (own_id("carl"), World::new().now());
+    let by = |what: Value, at: u64| control("carl", "anna", &group, what, now + at);
+    let everyone = ["anna", "carl", "dora"];
+    let hand = handed("carl", "anna", &group, now + 4_000);
+    let gone = left_after(&hand, "carl", "anna", &group, now + 5_000);
+    for admin_last in [false, true] {
+        let mut world = World::new();
+        world.sleep(60_000);
+        let mut events = vec![
+            by(create("Harbour", &everyone), 0),
+            by(named("Quay"), 1_000),
+            by(removed("anna"), 2_000),
+            by(create("Harbour", &everyone), 3_000),
+        ];
+        events[3] = by(
+            {
+                let mut again = create("Harbour", &everyone);
+                again["groupNameAt"] = now.into();
+                again
+            },
+            3_000,
+        );
+        let last = [by(hand.clone(), 4_000), by(gone.clone(), 5_000)];
+        if !admin_last {
+            events.extend(last.clone());
+        }
+        let first = hears(&mut world, "anna", &events);
+        let second = world.device("anna");
+        world.settle();
+        if admin_last {
+            for event in last {
+                world.deliver(event);
+                world.settle();
+            }
+        }
+        world.wait(600_000);
+        let sent = controls_to(&world, "anna", "group_info_update");
+        for device in [first, second] {
+            let (name, admin, _) = face(&world, device, &group).unwrap();
+            assert_eq!((&*name, admin), ("Quay", id("anna")), "{admin_last}");
+        }
+        world.restart(second);
+        world.wait(600_000);
+        let again = controls_to(&world, "anna", "group_info_update");
+        assert_eq!((sent, again), (2, 2), "{admin_last}");
+    }
+}
