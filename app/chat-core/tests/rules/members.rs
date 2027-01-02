@@ -5010,6 +5010,57 @@ fn grp_043_044_what_the_next_admin_gives_again_outlasts_an_older_removal() {
     }
 }
 
+/// The same for a text that is out of sight at that moment, because Ben thinks that Carl was out when
+/// he wrote it: from Carl himself, or sent on. It was seed 11620 of the storm.
+#[test]
+fn grp_043_044_what_is_given_again_out_of_sight_outlasts_an_older_removal() {
+    let (group, now) = (own_id("anna"), World::new().now());
+    let to = |what: Value, at: u64| control("anna", "ben", &group, what, now + at);
+    let everyone = ["anna", "ben", "carl"];
+    let own = text("carl", "ben", &group, "Hello", now + 3_500);
+    let number = unwrap_nip17(&own, &keys("ben")).unwrap().id;
+    let gives = |words: &str, edited: bool| {
+        let mut all = history("ben", &[(&number, "carl", now + 3_500, words)]);
+        if edited {
+            let words = json!({"type": "text", "content": words, "timestamp": now + 3_500,
+                "editedAt": now + 3_800});
+            all["historyItems"][0]["payload"] = words.to_string().into();
+        }
+        all
+    };
+    let mut again = create("Harbour", &everyone);
+    again["addedAt"] = json!({ id("anna"): now, id("ben"): now + 7_000, id("carl"): now + 3_000 });
+    for (first, edited) in [
+        (own, false),
+        (to(gives("Hello", false), 4_000), false),
+        (to(gives("Hello", false), 4_000), true),
+    ] {
+        let words = if edited { "Changed" } else { "Hello" };
+        let last = [
+            to(added("carl"), 3_000),
+            to(removed("ben"), 5_000),
+            to(again.clone(), 7_000),
+            to(gives(words, edited), 8_000),
+        ];
+        let place = |order: &[Event], n: usize| order.iter().position(|one| *one == last[n]);
+        for order in orders(&last) {
+            // He hears that Carl was back before he goes out himself.
+            if place(&order, 0) > place(&order, 1) {
+                continue;
+            }
+            let mut world = World::new();
+            world.sleep(60_000);
+            let start = [
+                to(create("Harbour", &everyone), 0),
+                to(removed("carl"), 1_000),
+                first.clone(),
+            ];
+            let ben = hears(&mut world, "ben", &[&start[..], &order].concat());
+            assert_eq!(world.stored(ben, &group), [words]);
+        }
+    }
+}
+
 /// Carl writes, changes and deletes something before he hears that Dora is there. The admin
 /// sends all of it on to her, and nothing that she has already.
 #[test]

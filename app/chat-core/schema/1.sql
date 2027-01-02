@@ -153,7 +153,15 @@ BEGIN
   INSERT INTO outside (id, chat, sender, written_at, position, text, folded, file,
     reply_to, edited_at, state, unread, given_by, given_at)
   VALUES (new.id, new.chat, new.sender, new.written_at, new.position, new.text, new.folded,
-    new.file, new.reply_to, new.edited_at, new.state, new.unread, new.given_by, new.given_at) ON CONFLICT DO NOTHING;
+    new.file, new.reply_to, new.edited_at, new.state, new.unread, new.given_by, new.given_at)
+  -- If it is sent on again, the same goes for it as in `message_given`.
+  ON CONFLICT DO UPDATE SET given_at = excluded.given_at,
+    given_by = iif(given_by IS NULL, NULL, excluded.given_by),
+    text = iif(given_by IS NOT NULL AND excluded.edited_at > coalesce(edited_at, 0), excluded.text, text),
+    folded = iif(given_by IS NOT NULL AND excluded.edited_at > coalesce(edited_at, 0), excluded.folded, folded),
+    edited_at = iif(given_by IS NOT NULL AND excluded.edited_at > coalesce(edited_at, 0), excluded.edited_at, edited_at)
+  WHERE chat = excluded.chat AND coalesce(given_at, 0) < excluded.given_at AND EXISTS (SELECT 1 FROM reign
+    WHERE chat = excluded.chat AND who = excluded.given_by AND excluded.given_at >= since AND excluded.given_at < until);
   SELECT RAISE(IGNORE);
 END;
 CREATE TRIGGER outside_known BEFORE INSERT ON outside
