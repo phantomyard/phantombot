@@ -276,6 +276,9 @@ impl Core {
 
     /// Takes over what [`waiting`] found.
     pub(crate) fn older_waits(&mut self, rows: &[Row]) {
+        // A hand-over is later than what it has to leave behind, also by another clock.
+        let dates = rows.iter().filter_map(|row| row.integer(2).ok());
+        self.last_written = dates.fold(self.last_written, |last, at| last.max(at as u64));
         let packets = rows.iter().filter_map(|row| {
             let (chat, reader) = (row.text(0).ok()?, row.text(1).ok()?);
             // Some of these are done. That write looks again when the store has it.

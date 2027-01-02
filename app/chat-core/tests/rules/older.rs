@@ -424,7 +424,7 @@ fn grp_043_del_080_it_says_what_is_there_when_it_goes_out() {
                 let group = it.groups[0].clone();
                 it.command(Command::LeaveGroup { group });
             },
-            &[],
+            &["after 0", "before 0", "hidden 0"],
         ),
         (
             "the group",
