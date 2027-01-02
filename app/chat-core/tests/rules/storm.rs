@@ -26,8 +26,8 @@ const FOUND: [u64; 53] = [
     12319, 12365, 12473, 13043, 13063, 13180, 13227,
 ];
 
-/// Which device had which text while this one was admin: itself, or one to whom it can give it.
-type Givers = BTreeSet<(usize, String, String)>;
+/// Who was admin, by group, and which device of them had which text.
+type Admins = (BTreeSet<(String, String)>, BTreeSet<(usize, String)>);
 
 struct Sent {
     text: String,
@@ -120,22 +120,23 @@ fn last_came(facts: &[Value], who: &str) -> i64 {
 
 /// Whether they were in the group at this time, and have been since then.
 fn has_stayed(facts: &[Value], who: &str, at: i64) -> bool {
-    // Who was invited after that may only know that they left, and not that they had been there.
-    let comes = |fact: &&Value| is_about(fact, who) && fact["asOf"].is_null();
-    let first = facts.iter().find(comes).map(|fact| &fact["at"]);
-    let first = first.and_then(Value::as_i64).unwrap_or(i64::MAX);
-    let left = |fact: &Value| {
-        let went = fact["type"] == "group_remove_member" && fact["targetPubkey"] == *who;
-        went && fact["asOf"]
-            .as_i64()
-            .is_some_and(|left| (at..first).contains(&left))
-    };
-    if facts.iter().any(left) {
-        return false;
-    }
     let times = facts.iter().map(|fact| fact["at"].as_i64().unwrap());
     let mut later = times.filter(|time| *time >= at);
     was_in(facts, who, at) && later.all(|time| was_in(facts, who, time))
+}
+
+/// Whether this list only says that they left after this time, and then that they came: whoever has it
+/// was invited in between, and so without what they had written (GRP-043).
+fn had_left(facts: &[Value], who: &str, at: i64) -> bool {
+    let knows = |fact: &&Value| is_about(fact, who) && fact["asOf"].is_null();
+    let first = facts.iter().find(knows).map(|fact| &fact["at"]);
+    let first = first.and_then(Value::as_i64).unwrap_or(i64::MAX);
+    let mut all = facts.iter().filter(|fact| fact["targetPubkey"] == *who);
+    all.any(|fact| {
+        fact["asOf"]
+            .as_i64()
+            .is_some_and(|left| (at..first).contains(&left))
+    })
 }
 
 /// The invitation that the admin of this time sends to `new`.
@@ -164,18 +165,20 @@ fn whole(facts: &[Value], at: u64, new: &str) -> Value {
     whole
 }
 
-/// Notes who has which texts and is admin, or made somebody else that whom they had invited.
-/// Nobody else may send them on, so who is admin may miss them (../../README.md).
-fn note_givers(world: &mut World, devices: &[usize], groups: &[String], givers: &mut Givers) {
+/// Notes who was admin of a group so far, and which texts those have or had.
+fn note_admins(world: &mut World, devices: &[usize], groups: &[String], admins: &mut Admins) {
     for group in groups {
+        let all = devices
+            .iter()
+            .filter_map(|device| face(world, *device, group));
+        let all: Vec<String> = all.map(|(_, admin, _)| admin).collect();
+        admins
+            .0
+            .extend(all.into_iter().map(|who| (group.clone(), who)));
         for (device, number) in devices.iter().zip([0, 1, 2, 3, 0]) {
-            let Some((_, admin, _)) = face(world, *device, group) else {
-                continue;
-            };
-            let (facts, me) = (facts(world, *device, group), id(NAMES[number]));
-            if admin == me || admin_then(&facts, last_came(&facts, &admin)) == me {
+            if admins.0.contains(&(group.clone(), id(NAMES[number]))) {
                 let texts = world.stored(*device, group).into_iter();
-                givers.extend(texts.map(|text| (*device, text, admin.clone())));
+                admins.1.extend(texts.map(|text| (*device, text)));
             }
         }
     }
@@ -329,9 +332,9 @@ fn storm(seed: u64) {
     let mut early: Vec<String> = Vec::new();
     // What they wrote after it, and when they had left.
     let mut late: BTreeMap<String, u64> = BTreeMap::new();
-    let mut givers = Givers::default();
+    let mut admins = Admins::default();
     for n in 0..70 {
-        note_givers(&mut world, &devices, &groups, &mut givers);
+        note_admins(&mut world, &devices, &groups, &mut admins);
         let who = random.gen_range(0..4);
         let device = devices[who];
         let here: Vec<String> = groups
@@ -452,8 +455,13 @@ fn storm(seed: u64) {
                 let facts = facts(&mut world, device, &group);
                 // Not if the admin has added them since: then what the other one says is from before that.
                 let came = last_came(&facts, &id(NAMES[who]));
-                let gave = facts.iter().rfind(|fact| {
-                    fact["adminPubkey"] == *admin && fact["at"].as_i64() >= Some(came)
+                let gave = facts.iter().rfind(|fact| fact["adminPubkey"] == *admin);
+                let gave = gave.filter(|fact| {
+                    let is_later = fact["at"].as_i64() >= Some(came);
+                    if n % 4 == 1 && !is_later {
+                        println!("seed {seed}, not asked: {} leaves unheard", NAMES[who]);
+                    }
+                    is_later
                 });
                 let gave = gave.map(|fact| fact["by"].as_str().unwrap().to_owned());
                 let gave = gave.filter(|gave| all.contains(gave) && *gave != id(NAMES[who]));
@@ -828,7 +836,7 @@ fn storm(seed: u64) {
         world.replay(relay);
     }
     world.wait(1_800_000);
-    note_givers(&mut world, &devices, &groups, &mut givers);
+    note_admins(&mut world, &devices, &groups, &mut admins);
     for round in 0..2 {
         for group in &groups {
             let admin = |device| face(&world, device, group).map(|(_, admin, _)| admin);
@@ -884,15 +892,31 @@ fn storm(seed: u64) {
                 let others = (0..devices.len()).filter(|n| own(*n) && devices[*n] != *device);
                 let others = others.flat_map(|n| world.stored(devices[n], group));
                 let others: Vec<String> = others.collect();
-                let has_giver = |text: &String| {
-                    let gave = |(other, one, admin): &(usize, String, String)| {
-                        let other = devices.iter().position(|d| d == other).unwrap();
-                        let to = [id(NAMES[other % 4]), id(NAMES[number])];
-                        one == text && !own(other) && to.contains(admin)
-                    };
-                    !is_admin || others.contains(text) || givers.iter().any(gave)
-                };
                 let came = last_came(&facts, &id(NAMES[number]));
+                let (_, _, here) = face(&world, *device, group).unwrap();
+                let invited_by = admin_then(&facts, came);
+                let has_giver = |text: &String, at: i64| {
+                    let who = |device: &usize| {
+                        let number = devices.iter().position(|d| d == device).unwrap() % 4;
+                        id(NAMES[number])
+                    };
+                    let mut had = admins.1.iter().filter(|(_, one)| one == text);
+                    let gave = had
+                        .clone()
+                        .any(|(other, _)| who(other) != id(NAMES[number]));
+                    // Who invited them has left and never had it. If nobody who was admin when it was
+                    // written is there with it either, they may miss it (../../README.md).
+                    let wrote_then = admin_then(&facts, at);
+                    let is_lost = !here.contains(&invited_by)
+                        && !had.any(|(other, _)| {
+                            let other = who(other);
+                            other == invited_by || other == wrote_then && here.contains(&other)
+                        });
+                    if is_admin && gave && is_lost && !stored.contains(text) {
+                        println!("seed {seed}, let go: {} misses {text}", NAMES[number]);
+                    }
+                    !is_admin || others.contains(text) || gave && !is_lost
+                };
                 // Who lost the group and was invited again has what fits in an invitation.
                 let start = facts.iter().find(|fact| fact["type"] == "group_create");
                 let is_first = start.is_some_and(|start| start["groupNameAt"] == start["at"]);
@@ -909,7 +933,7 @@ fn storm(seed: u64) {
                                 && has_stayed(facts, &writer, claim.at - 500)
                         };
                         let gives = !claim.deletes && known[group].iter().all(gives);
-                        let gives = gives && has_giver(&claim.text);
+                        let gives = gives && has_giver(&claim.text, claim.at - 500);
                         assert!(
                             !gives || stored.contains(&claim.text),
                             "seed {seed}: {} misses {}",
@@ -961,15 +985,23 @@ fn storm(seed: u64) {
                         || world.stored(devices[sent.by], group).contains(&sent.text);
                     // An invitation has what is from who is still there. Who came back does
                     // not know that somebody was out before that, but others do.
-                    let stayed = |facts: &Vec<Value>| has_stayed(facts, &id(NAMES[sent.by]), *at);
-                    let fits = known[group].iter().all(stayed) && has_giver(&sent.text);
-                    let fits = !went(number) || *at >= came || fits;
-                    let gets = went_out && sent.members.contains(&number) && fits;
-                    assert!(
-                        has || !counts || !gets || over.contains(group),
-                        "seed {seed}: {name} misses {}",
-                        sent.text
-                    );
+                    let by = id(NAMES[sent.by]);
+                    let stayed = |facts: &Vec<Value>| has_stayed(facts, &by, *at);
+                    let nobody_has = !devices
+                        .iter()
+                        .any(|device| world.stored(*device, group).contains(&sent.text));
+                    let left = known[group].iter().any(|facts| had_left(facts, &by, *at));
+                    let fits = || {
+                        let is_left = left && nobody_has;
+                        if is_left && known[group].iter().all(stayed) {
+                            println!("seed {seed}, had left: {name} misses {}", sent.text);
+                        }
+                        known[group].iter().all(stayed) && !is_left && has_giver(&sent.text, *at)
+                    };
+                    let gets = went_out && sent.members.contains(&number) && counts;
+                    let gets = gets && !has && !over.contains(group);
+                    let is_missed = gets && (!went(number) || *at >= came || fits());
+                    assert!(!is_missed, "seed {seed}: {name} misses {}", sent.text);
                 }
             }
         }
