@@ -6162,3 +6162,65 @@ fn grp_043_044_what_is_kept_out_of_sight_of_one_text() {
     let ben = hears(&mut world, "ben", &events);
     assert_eq!(world.stored(ben, &group), ["First"]);
 }
+
+/// Anna, Ben and Carl are admin one after the other, and each takes the next one out, invites them
+/// again and hands over to them. They hear it in such an order that nobody loses the group, so each
+/// thinks that the two others came later. An older text that one of them gives to another goes to who
+/// misses it, and does not go round.
+#[test]
+fn grp_043_046_an_older_text_does_not_go_round_among_three() {
+    let (group, now) = (own_id("anna"), World::new().now());
+    let names = ["anna", "ben", "carl"];
+    let number = "7".repeat(64);
+    let mut said = vec![(
+        "anna",
+        create("Harbour", &["anna", "ben", "carl", "dora"]),
+        0,
+    )];
+    let mut hand = json!(null);
+    for (n, by) in names.into_iter().enumerate() {
+        let (next, at) = (names[(n + 1) % 3], n as u64 * 3_000);
+        hand = handed_on(&hand, by, next, &group, now + at + 3_000);
+        said.push((by, removed(next), at + 1_000));
+        said.push((by, added(next), at + 2_000));
+        said.push((by, hand.clone(), at + 3_000));
+    }
+    for (by, at, expected) in [
+        ("anna", 2_500, [1, 3]),
+        ("ben", 5_500, [2, 3]),
+        ("carl", 8_500, [2, 1]),
+        ("anna", 9_500, [1, 1]),
+    ] {
+        let others = names.into_iter().filter(|to| *to != by);
+        for (to, expected) in others.zip(expected) {
+            let mut world = World::new();
+            world.sleep(60_000);
+            let devices = names.map(|name| world.device(name));
+            world.settle();
+            for name in names {
+                // The removal last.
+                let mut all = said.clone();
+                all.sort_by_key(|(_, what, _)| *what == removed(name));
+                for (by, what, at) in all {
+                    world.deliver(control(by, name, &group, what, now + at));
+                    world.settle();
+                }
+            }
+            world.wait(600_000);
+            let text = history(to, &[(&number, "dora", now + 500, "Hello")]);
+            world.deliver(control(by, to, &group, text, now + at));
+            world.wait(600_000);
+            let count = |world: &World| {
+                let all = names.map(|name| controls_to(world, name, "group_history_backfill"));
+                all.into_iter().sum::<usize>()
+            };
+            let (sent, when) = (count(&world), format!("{by} {at} {to}"));
+            assert_eq!(sent, expected, "{when}");
+            for device in devices {
+                world.restart(device);
+            }
+            world.wait(600_000);
+            assert_eq!(count(&world), sent, "{when}");
+        }
+    }
+}
