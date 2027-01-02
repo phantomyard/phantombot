@@ -175,7 +175,7 @@ impl Harbour {
 
     /// How often the store looked for the texts of older messages.
     fn reads(&self) -> usize {
-        let text = "reply_to, edited_at, at FROM older";
+        let text = "reply_to, edited_at, at, number FROM older";
         let all = self.world.ran.iter();
         all.filter(|statement| statement.sql.contains(text)).count()
     }
