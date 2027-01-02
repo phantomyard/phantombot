@@ -4701,12 +4701,13 @@ fn grp_046_who_lost_the_group_to_an_earlier_admin_is_invited_again() {
 }
 
 /// The same if Gus was out himself for a while after the delete, also if he hears of it before he
-/// knows that he is admin, or is back. Those were the seeds 10237 and 10536 of the storm.
+/// knows that he is admin, or is back, and if he lost the group to it himself. Those were the seeds
+/// 10237, 10536 and 15466 of the storm.
 #[test]
 fn grp_046_a_delete_from_before_our_second_invitation_is_answered_too() {
     for (restarts, known) in [false, true]
         .into_iter()
-        .flat_map(|r| [2, 3, 4].map(|n| (r, n)))
+        .flat_map(|r| [1, 2, 3, 4].map(|n| (r, n)))
     {
         let (group, now) = (own_id("anna"), World::new().now());
         let to = |what: Value, at: u64| control("anna", "gus", &group, what, now + at);

@@ -527,6 +527,11 @@ impl Core {
             How::Asked | How::Again(_) | How::Heard { .. } => {}
         }
         self.free(&id, out);
+        // Others may have lost it to the same delete. If what waited changes the group, we look after that.
+        let room = self.rooms[&id].clone();
+        if let Some(end) = room.lost_to().filter(|_| !self.changing.contains(&id)) {
+            self.invite_again(&room, &end, out);
+        }
     }
 
     fn not_changed(&mut self, how: How, why: &str, out: &mut Outside) {

@@ -1012,6 +1012,17 @@ impl Room {
             if !self.is_live() && new.len() > old.len() && proofs::alike(new, old) == old.len())
     }
 
+    /// The delete by somebody else to which we lost the group, if we are back since.
+    pub(crate) fn lost_to(&self) -> Option<Fact> {
+        let was_deleted = self.facts.gone_by.is_some() && !self.facts.removed;
+        let (_, by) = self.state.admins.first()?;
+        was_deleted.then(|| Fact {
+            at: self.facts.gone,
+            by: by.clone(),
+            what: What::End,
+        })
+    }
+
     /// When we left, or lost it.
     pub(crate) fn end(&self) -> u64 {
         let said = self.state.is_said.then_some(self.facts.said_gone);

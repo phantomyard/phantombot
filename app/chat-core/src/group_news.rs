@@ -354,7 +354,7 @@ impl Core {
     /// admin invites them again (GRP-046), once for each such change, and for ten of them at most:
     /// anybody who was admin could go on with it. That may also be another device of the admin, or
     /// of who deleted it.
-    fn invite_again(&mut self, room: &Room, fact: &Fact, out: &mut Outside) {
+    pub(crate) fn invite_again(&mut self, room: &Room, fact: &Fact, out: &mut Outside) {
         let me = self.me();
         let mut lost = match &fact.what {
             What::End => room.members(),
