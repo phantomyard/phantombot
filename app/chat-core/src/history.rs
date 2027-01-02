@@ -1,6 +1,6 @@
 //! What a new member gets to see of the conversation (GRP-043, GRP-044).
 use nostr::PublicKey;
-use phantomyard_chat_protocol::crypto::{envelope, Rumor};
+use phantomyard_chat_protocol::crypto::{envelopes, Rumor};
 use phantomyard_chat_protocol::envelope::MAX_DELETE_IDS;
 use phantomyard_chat_protocol::group_control::rumor_instant;
 use phantomyard_chat_protocol::numbers::message_position;
@@ -8,7 +8,7 @@ use serde_json::{json, Value as Json};
 
 use crate::groups::{text, AHEAD_MS};
 use crate::messages::{folded, named, tag, views, Message, State};
-use crate::relays::Packet;
+use crate::relays::{Packet, DAY};
 use crate::room::{key, Room, ALWAYS};
 use crate::sending::early;
 use crate::store::{Answer, Row, Statement};
@@ -17,6 +17,8 @@ use crate::{After, Core, Outside, Write};
 /// Who was invited so long after a message gets it too, if it reaches us later. That is for a
 /// device that is newer than the message.
 pub(crate) const LATE_MS: u64 = 24 * 3_600_000;
+/// For how many days after we left a group what we still had to give goes out.
+const CLOSED_DAYS: u64 = 30;
 const MOST: usize = 400;
 const MOST_TEXT: usize = 32 * 1024;
 /// In bytes, as it stands in the event. An envelope takes an event of 40,960. So everything
@@ -363,13 +365,14 @@ impl Core {
         out: &mut Outside,
     ) -> Vec<Packet> {
         let (mut packets, now) = (Vec::new(), out.clock.now_ms());
+        let dates: Vec<u64> = (0..=CLOSED_DAYS).map(|n| now + n * DAY * 1000).collect();
         for (reader, rows) in readers.iter().zip(rows.chunks(2)) {
             let mut rows = [&*rows[0], &*rows[1]];
             while let Some((event, notes)) = self.next_older(group, reader, rows, 0) {
                 let from = usize::from(!rows[1].is_empty());
                 rows[from] = &rows[from][notes.len()..];
-                let event = envelope(&mut out.random, &event, &self.keys, reader, now);
-                packets.extend(event.ok().and_then(|event| Packet::sealed(event, *reader)));
+                let closed = envelopes(&mut out.random, &event, &self.keys, reader, &dates);
+                packets.extend(closed.ok().and_then(|all| Packet::sealed(&all, *reader)));
             }
         }
         packets

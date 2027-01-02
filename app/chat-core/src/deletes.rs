@@ -8,7 +8,7 @@ use crate::groups::columns;
 use crate::history::note_deletes;
 use crate::messages::{optional, tag, views_in};
 use crate::receiving::{chat_of, handled};
-use crate::relays::Packet;
+use crate::relays::{Packet, DAY};
 use crate::room::ALWAYS;
 use crate::store::{Answer, Row, Statement};
 use crate::{requests, Change, Core, Outside, Then, Write};
@@ -112,7 +112,7 @@ pub(crate) fn wipe(
 /// What was written outside a group is kept for 30 days after the next start (DEL-065).
 /// The same goes for what waits for somebody who went or is not known yet, or for who is admin,
 /// and for their ticks. And no new member waits for a message that is nowhere any more.
-pub(crate) fn forget_outside(now: u64) -> [Statement; 10] {
+pub(crate) fn forget_outside(now: u64) -> [Statement; 11] {
     let month_ago = now.saturating_sub(30 * 24 * 3_600_000);
     let at = |sql, time: u64| Statement::new(sql, [(time as i64).into()]);
     [
@@ -145,6 +145,11 @@ pub(crate) fn forget_outside(now: u64) -> [Statement; 10] {
         at("DELETE FROM early WHERE kept_since < ?1", month_ago),
         at("DELETE FROM outgoing WHERE kept_since < ?1", month_ago),
         at("DELETE FROM older WHERE kept_since < ?1", month_ago),
+        // What was closed when we left a group, once its last date is a day ago.
+        at(
+            "DELETE FROM outgoing WHERE event ->> '$.sealed[#-1][0]' < ?1",
+            (now / 1000).saturating_sub(DAY),
+        ),
         Statement::new(
             "DELETE FROM older WHERE NOT EXISTS (
                  SELECT 1 FROM message WHERE id = older.message AND chat = older.chat)

@@ -38,6 +38,8 @@ const THEN_AFTER_MS: &[u64] = &[12_000, 25_000];
 /// How long a relay gets to store what it took before we ask for it.
 const CHECK_AFTER: u64 = 2_000;
 const HOUR: u64 = 3_600_000;
+/// In seconds, as the dates of envelopes are.
+pub(crate) const DAY: u64 = 24 * 3_600;
 
 /// The names of our subscriptions. Only the first two stay open.
 const INBOX: &str = "inbox";
@@ -62,8 +64,10 @@ pub(crate) struct Packet {
     /// Older messages for a new member: which. It is in the store as that, and `event`
     /// says nothing until it goes out ([`crate::Core::read_older`]).
     older: Option<Vec<String>>,
-    /// Closed already, so that not even this device can read it: `event` is then the envelope too.
-    sealed: Option<Event>,
+    /// Closed already, so that not even this device can read it: `event` is then the envelope. It was
+    /// signed for some days, because who was offline asks only for what has a date of these days:
+    /// each date in seconds, with its id and signature.
+    sealed: Vec<(u64, String, String)>,
     /// The notes (`older.number`) that this attempt is about.
     pub(crate) notes: Vec<i64>,
     course: Course,
@@ -89,7 +93,7 @@ impl Packet {
             reader,
             about: about.into(),
             older: None,
-            sealed: None,
+            sealed: Vec::new(),
             notes: Vec::new(),
             course: Course::Stored,
             attempts: 0,
@@ -102,14 +106,29 @@ impl Packet {
         Self { older, ..self }
     }
 
-    /// An envelope that goes out as it is.
-    pub(crate) fn sealed(event: Event, reader: PublicKey) -> Option<Self> {
-        let same = serde_json::from_str(&serde_json::to_string(&event).ok()?).ok()?;
-        let sealed = Some(event);
+    /// An envelope that goes out as it is, in the one of these that has the date of then.
+    pub(crate) fn sealed(events: &[Event], reader: PublicKey) -> Option<Self> {
+        let first = serde_json::to_value(events.first()?).ok()?;
+        let signed = events.iter().map(|event| {
+            let at = event.created_at.as_secs();
+            (at, event.id.to_hex(), event.sig.to_string())
+        });
         Some(Self {
-            sealed,
-            ..Self::new(same, reader, "")
+            sealed: signed.collect(),
+            ..Self::new(serde_json::from_value(first).ok()?, reader, "")
         })
+    }
+
+    /// The closed envelope with the last date that is not after this, in milliseconds. None if that
+    /// is over: see [`crate::deletes::forget_outside`].
+    fn closed(&self, now: u64) -> Option<Event> {
+        let now = now / 1000;
+        let last = self.sealed.iter().rfind(|(at, ..)| *at <= now);
+        let (at, id, sig) = last.or(self.sealed.first())?;
+        let mut event = json!(self.event);
+        (event["created_at"], event["id"], event["sig"]) = (json!(at), json!(id), json!(sig));
+        let is_old = at + DAY < now;
+        serde_json::from_value(event).ok().filter(|_| !is_old)
     }
 
     pub(crate) fn is_older(&self) -> bool {
@@ -181,11 +200,11 @@ impl Packet {
                 ],
             );
         }
-        let event = match &self.sealed {
-            Some(event) => serde_json::to_string(event),
-            None => serde_json::to_string(&self.event),
-        };
-        let event = event.expect("an event is always JSON");
+        let mut event = json!(self.event);
+        if !self.sealed.is_empty() {
+            event["sealed"] = json!(self.sealed);
+        }
+        let event = event.to_string();
         Statement::new(
             "INSERT INTO outgoing (id, reader, event, about)
              SELECT ?1, ?2, ?3, ?4 WHERE ?4 = '' OR EXISTS (
@@ -234,12 +253,13 @@ impl Packet {
 
     fn read(row: &Row, now: u64) -> Result<Self, StoreError> {
         let damaged = |_| StoreError("a waiting event cannot be read".into());
-        let event = serde_json::from_str(row.text(1)?).map_err(damaged)?;
+        let event: Json = serde_json::from_str(row.text(1)?).map_err(damaged)?;
+        let sealed = serde_json::from_value(event["sealed"].clone()).unwrap_or_default();
+        let event = serde_json::from_value(event).map_err(damaged)?;
         let reader = PublicKey::from_hex(row.text(0)?);
         let reader = reader.map_err(|_| StoreError("a waiting event has no reader".into()))?;
         let packet = Self {
-            // Only an envelope has a signature.
-            sealed: serde_json::from_str(row.text(1)?).ok(),
+            sealed,
             ..Self::new(event, reader, row.text(2)?)
         };
         Ok(match row.integer(3)? {
@@ -888,12 +908,13 @@ impl Relays {
 
     fn give(&mut self, number: u64, packet: &Packet, now: u64, out: &mut Outside) {
         let (keys, date) = (&self.keys, out.clock.now_ms());
-        let made = match &packet.sealed {
-            Some(event) => Ok(event.clone()),
-            None => envelope(&mut out.random, &packet.event, keys, &packet.reader, date),
+        let made = if packet.sealed.is_empty() {
+            envelope(&mut out.random, &packet.event, keys, &packet.reader, date).ok()
+        } else {
+            packet.closed(date)
         };
         // It fails for a text that is too long, and `send` keeps those out.
-        let Ok(event) = made else {
+        let Some(event) = made else {
             return;
         };
         // Relays that throw messages away get none, if three others do.

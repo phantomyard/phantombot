@@ -1,9 +1,10 @@
 //! Who leaves a group before a relay takes what they still have to give (GRP-043, GRP-044). It goes
 //! out after that, closed. Ben has made the group, and hands it over to Anna.
 use nostr::Event;
+use phantomyard_chat_core::store::Row;
 use phantomyard_chat_core::Command;
 use phantomyard_chat_protocol::crypto::unwrap_nip17;
-use serde_json::json;
+use serde_json::{json, Value};
 
 use crate::groups::face;
 use crate::members::{names, orders, writes};
@@ -87,14 +88,22 @@ impl Pier {
         assert!(self.world.failures(self.ben).is_empty());
     }
 
-    /// What waits at Ben that is closed already.
-    fn closed(&mut self) -> Vec<Event> {
-        let all = "SELECT event FROM outgoing WHERE event ->> '$.sig' IS NOT NULL";
+    /// The envelopes that wait at Ben and are closed already, each with all its dates.
+    fn closed(&mut self) -> Vec<Vec<Event>> {
+        let all = "SELECT event FROM outgoing WHERE event ->> '$.sealed' IS NOT NULL";
         let rows = self.world.sql(self.ben, all, &[]);
-        let events = rows
-            .iter()
-            .map(|row| serde_json::from_str(row.text(0).unwrap()).unwrap());
-        events.collect()
+        let dated = |row: &Row| {
+            let mut event: Value = serde_json::from_str(row.text(0).unwrap()).unwrap();
+            let sealed = event["sealed"].take();
+            let with = |one: &Value| {
+                let mut event = event.clone();
+                (event["created_at"], event["id"], event["sig"]) =
+                    (one[0].clone(), one[1].clone(), one[2].clone());
+                serde_json::from_value(event).unwrap()
+            };
+            sealed.as_array().unwrap().iter().map(with).collect()
+        };
+        rows.iter().map(dated).collect()
     }
 
     fn relay_takes_it(&mut self) {
@@ -126,7 +135,7 @@ fn grp_043_044_del_082_who_leaves_still_gives_what_waited_for_a_relay() {
         // Nothing of it can be read on this device any more, also not with the key of the account.
         let closed = it.closed();
         assert_eq!(closed.len(), 2, "the texts and the delete");
-        for event in &closed {
+        for event in closed.iter().flatten() {
             assert!(unwrap_nip17(event, &keys("ben")).is_err());
             assert!(unwrap_nip17(event, &keys("anna")).is_ok());
         }
@@ -278,10 +287,87 @@ fn grp_043_del_065_what_no_relay_takes_is_kept_for_a_month() {
     let mut it = pier();
     it.hands_over();
     it.leaves();
-    for (days, waits) in [(0, true), (29, true), (2, false)] {
+    for (days, waits) in [(0, true), (30, true), (2, false)] {
         it.world.sleep(days * DAY);
         it.world.restart(it.ben);
         it.world.settle();
         assert_eq!(!it.closed().is_empty(), waits, "{days}");
     }
+}
+
+/// Meanwhile Anna opens her app, which gets all that is there until then. When a relay takes what Ben
+/// has, her app is closed, and after that she opens it again. It asks only for the dates of these days.
+#[test]
+fn grp_043_what_was_closed_arrives_as_long_as_it_is_kept() {
+    for hours in [0, 24, 47, 52, 72, 24 * 10, 24 * 30] {
+        for is_open in [true, false] {
+            let mut it = pier();
+            it.hands_over();
+            it.leaves();
+            it.world.sleep(hours * 3_600_000);
+            it.world.restart(it.anna);
+            it.world.restart(it.ben);
+            it.world.wait(1_200_000);
+            it.world.relays[0].announces_nothing = !is_open;
+            it.world.relays[0].refuses = false;
+            it.world.wait(3_000_000);
+            // No relay is given a date that is still to come.
+            let now = it.world.now() / 1000;
+            let dates = it.world.relays[0].events.iter();
+            assert!(dates
+                .map(|event| event.created_at.as_secs())
+                .all(|at| at <= now));
+            it.world.relays[0].announces_nothing = false;
+            it.world.restart(it.anna);
+            it.world.wait(600_000);
+            let case = format!("{hours} hours, {is_open}");
+            assert_eq!(it.annas(), ["changed", "last", "new"], "{case}");
+            assert!(it.closed().is_empty(), "{case}");
+        }
+    }
+}
+
+/// The relay says yes to the one of yesterday when the next one is on its way already. Anna may get both.
+#[test]
+fn grp_043_msg_020_a_late_yes_to_another_date_counts() {
+    let mut it = pier();
+    it.hands_over();
+    it.leaves();
+    let closed = it.closed();
+    it.world.sleep(DAY - 600_000);
+    it.world.restart(it.ben);
+    it.world.relays[0].slow_yes_ms = 1_500_000;
+    it.relay_takes_it();
+    it.world.wait(300_000);
+    let sent = it.since();
+    for dates in closed {
+        assert!(sent.contains(&dates[0]) && sent.contains(&dates[1]));
+    }
+    assert!(it.closed().is_empty());
+    assert_eq!(it.annas(), ["changed", "last", "new"]);
+}
+
+/// Of two dates of one envelope the second says nothing new. And a clock that was put back has the first.
+#[test]
+fn grp_043_two_dates_of_one_envelope_are_one() {
+    let mut it = pier();
+    it.hands_over();
+    it.leaves();
+    let closed = it.closed();
+    it.world.clock_is_off(it.ben, -3_600_000);
+    it.world.restart(it.ben);
+    it.relay_takes_it();
+    let sent = it.since();
+    for dates in &closed {
+        assert!(sent.contains(&dates[0]) && !sent.contains(&dates[1]));
+    }
+    assert_eq!(it.annas(), ["changed", "last", "new"]);
+    it.world.wait(2 * DAY);
+    let count = it.world.relays[0].events.len();
+    for dates in closed {
+        it.world.deliver(dates[1].clone());
+    }
+    it.world.wait(1_500_000);
+    assert_eq!(it.annas(), ["changed", "last", "new"]);
+    assert_eq!(it.world.relays[0].events.len(), count + 2);
 }

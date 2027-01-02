@@ -361,9 +361,7 @@ CREATE INDEX outgoing_about ON outgoing (about);
 -- What waits for somebody who is not in the group now.
 CREATE VIEW outgoing_stuck (number) AS
   SELECT number FROM outgoing JOIN message AS m ON m.id = about WHERE length(m.chat) != 64
-    AND NOT EXISTS (SELECT 1 FROM member WHERE chat = m.chat AND id = reader)
-  -- And what was closed when we left a group: only that has a signature.
-  UNION ALL SELECT number FROM outgoing WHERE event ->> '$.sig' IS NOT NULL;
+    AND NOT EXISTS (SELECT 1 FROM member WHERE chat = m.chat AND id = reader);
 CREATE TRIGGER message_has AFTER UPDATE OF state ON message WHEN new.state >= 2 BEGIN
   DELETE FROM outgoing WHERE id = new.id AND reader = new.chat;
 END;

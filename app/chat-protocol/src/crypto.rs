@@ -269,15 +269,16 @@ fn seal<R: Rng + CryptoRng>(
 }
 
 pub fn create_gift_wrap(seal: &Event, recipient: &PublicKey, now_ms: u64) -> Result<Event> {
-    gift_wrap(&mut OsRng, seal, recipient, now_ms)
+    gift_wraps(&mut OsRng, seal, recipient, &[now_ms]).map(|mut all| all.remove(0))
 }
 
-fn gift_wrap<R: Rng + CryptoRng>(
+/// The same one with each of these dates. Its key is gone after this.
+fn gift_wraps<R: Rng + CryptoRng>(
     random: &mut R,
     seal: &Event,
     recipient: &PublicKey,
-    now_ms: u64,
-) -> Result<Event> {
+    dates_ms: &[u64],
+) -> Result<Vec<Event>> {
     let ephemeral = Keys::generate_with_rng(random);
     let plaintext = serde_json::to_string(seal).map_err(|_| Error::InvalidEvent)?;
     let encrypted = nip44::encrypt_with_rng(
@@ -288,14 +289,12 @@ fn gift_wrap<R: Rng + CryptoRng>(
         nip44::Version::V2,
     )
     .map_err(|_| Error::Encryption)?;
-    signed(
-        random,
-        &ephemeral,
-        1059,
-        encrypted,
-        vec![vec!["p".into(), recipient.to_hex()]],
-        now_ms,
-    )
+    let tags = vec![vec!["p".into(), recipient.to_hex()]];
+    let wraps = dates_ms.iter().map(|at| {
+        let (content, tags) = (encrypted.clone(), tags.clone());
+        signed(random, &ephemeral, 1059, content, tags, *at)
+    });
+    wraps.collect()
 }
 
 /// One reader's envelope around a message, with the caller's random numbers:
@@ -307,8 +306,20 @@ pub fn envelope<R: Rng + CryptoRng>(
     reader: &PublicKey,
     now_ms: u64,
 ) -> Result<Event> {
-    let seal = seal(random, rumor, sender, reader, now_ms)?;
-    gift_wrap(random, &seal, reader, now_ms)
+    envelopes(random, rumor, sender, reader, &[now_ms]).map(|mut all| all.remove(0))
+}
+
+/// One envelope with each of these dates, the first of which is now: only the id and the signature
+/// differ. It is for what goes out later and cannot be made again then.
+pub fn envelopes<R: Rng + CryptoRng>(
+    random: &mut R,
+    rumor: &Rumor,
+    sender: &Keys,
+    reader: &PublicKey,
+    dates_ms: &[u64],
+) -> Result<Vec<Event>> {
+    let seal = seal(random, rumor, sender, reader, dates_ms[0])?;
+    gift_wraps(random, &seal, reader, dates_ms)
 }
 
 /// Recipient and self wraps share one rumor id for multi-device recovery.
