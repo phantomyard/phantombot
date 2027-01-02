@@ -19,10 +19,13 @@ const SEEDS: u64 = 120;
 /// From this seed on, somebody also leaves while the admin takes another one out and back in.
 const AND_BACK: u64 = 10_000;
 /// They found a fault once. (Those below `SEEDS` too: 7, 28, 52, 55, 75, 82 and 111.)
-const FOUND: [u64; 26] = [
+const FOUND: [u64; 28] = [
     194, 199, 342, 395, 445, 495, 524, 561, 603, 675, 833, 936, 1151, 1169, 1243, 1397, 1420, 1551,
-    1572, 1741, 1967, 2214, 2907, 10237, 10353, 10536,
+    1572, 1741, 1967, 2214, 2907, 10237, 10353, 10536, 10740, 11172,
 ];
+
+/// Who was admin, by group, and who of them had which text.
+type Admins = (BTreeSet<(String, String)>, BTreeSet<(usize, String)>);
 
 struct Sent {
     text: String,
@@ -144,6 +147,25 @@ fn whole(facts: &[Value], at: u64, new: &str) -> Value {
     }
     whole["adminProofs"] = proofs.into();
     whole
+}
+
+/// Notes who was admin of a group so far, and which texts those have or had.
+fn note_admins(world: &mut World, devices: &[usize], groups: &[String], admins: &mut Admins) {
+    for group in groups {
+        let all = devices
+            .iter()
+            .filter_map(|device| face(world, *device, group));
+        let all: Vec<String> = all.map(|(_, admin, _)| admin).collect();
+        admins
+            .0
+            .extend(all.into_iter().map(|who| (group.clone(), who)));
+        for (device, number) in devices.iter().zip([0, 1, 2, 3, 0]) {
+            if admins.0.contains(&(group.clone(), id(NAMES[number]))) {
+                let texts = world.stored(*device, group).into_iter();
+                admins.1.extend(texts.map(|text| (number, text)));
+            }
+        }
+    }
 }
 
 /// Whether something that is delivered is not heard at once.
@@ -289,7 +311,9 @@ fn storm(seed: u64) {
     let mut early: Vec<String> = Vec::new();
     // What they wrote after it, and when they had left.
     let mut late: BTreeMap<String, u64> = BTreeMap::new();
+    let mut admins = Admins::default();
     for n in 0..70 {
+        note_admins(&mut world, &devices, &groups, &mut admins);
         let who = random.gen_range(0..4);
         let device = devices[who];
         let here: Vec<String> = groups
@@ -782,6 +806,7 @@ fn storm(seed: u64) {
         world.replay(relay);
     }
     world.wait(1_800_000);
+    note_admins(&mut world, &devices, &groups, &mut admins);
     for round in 0..2 {
         for group in &groups {
             let admin = |device| face(&world, device, group).map(|(_, admin, _)| admin);
@@ -829,6 +854,13 @@ fn storm(seed: u64) {
                 }
                 let facts = facts(&mut world, *device, group);
                 let went = |who| went.contains(&(group.clone(), who));
+                // What is from before their invitation counts only from who was admin (GRP-044). So
+                // who is admin now has it from an earlier one, if it reached one of those.
+                let is_admin = face(&world, *device, group).unwrap().1 == id(NAMES[number]);
+                let has_giver = |text: &String| {
+                    let mut all = admins.1.iter();
+                    !is_admin || all.any(|(who, one)| *who != number && one == text)
+                };
                 let came = last_came(&facts, &id(NAMES[number]));
                 // Who lost the group and was invited again has what fits in an invitation.
                 let start = facts.iter().find(|fact| fact["type"] == "group_create");
@@ -846,6 +878,7 @@ fn storm(seed: u64) {
                                 && has_stayed(facts, &writer, claim.at - 500)
                         };
                         let gives = !claim.deletes && known[group].iter().all(gives);
+                        let gives = gives && has_giver(&claim.text);
                         assert!(
                             !gives || stored.contains(&claim.text),
                             "seed {seed}: {} misses {}",
@@ -898,7 +931,8 @@ fn storm(seed: u64) {
                     // An invitation has what is from who is still there. Who came back does
                     // not know that somebody was out before that, but others do.
                     let stayed = |facts: &Vec<Value>| has_stayed(facts, &id(NAMES[sent.by]), *at);
-                    let fits = !went(number) || *at >= came || known[group].iter().all(stayed);
+                    let fits = known[group].iter().all(stayed) && has_giver(&sent.text);
+                    let fits = !went(number) || *at >= came || fits;
                     let gets = went_out && sent.members.contains(&number) && fits;
                     assert!(
                         has || !counts || !gets || over.contains(group),
