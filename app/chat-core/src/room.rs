@@ -712,8 +712,19 @@ impl Facts {
                     (is_same && is_next, false)
                 }
                 (What::Add { target_pubkey, .. }, Some(out)) => (false, target_pubkey == out),
-                (What::Start { member_pubkeys, .. }, Some(out)) => {
-                    (false, member_pubkeys.contains(out))
+                (
+                    What::Start {
+                        member_pubkeys,
+                        admin_proofs,
+                        ..
+                    },
+                    Some(out),
+                ) => {
+                    // From before we were invited, by who was not admin then.
+                    let is_first = !self.list[..since].iter().any(Fact::is_start);
+                    let admin = proofs::admin_at(admin_proofs, &later.by, fact.at);
+                    let denies = is_first && by != out && admin != Some(by);
+                    (denies, member_pubkeys.contains(out))
                 }
                 _ => (false, false),
             };
@@ -726,8 +737,11 @@ impl Facts {
 
     /// Whether whoever made this change could make it at that time.
     pub(crate) fn allows(&self, fact: &Fact) -> bool {
-        let is_start = |fact: &Fact| matches!(fact.what, What::Start { .. });
-        let start = self.list.iter().position(is_start).map_or(0, |n| n + 1);
+        let start = self
+            .list
+            .iter()
+            .position(Fact::is_start)
+            .map_or(0, |n| n + 1);
         let place = self.list.partition_point(|one| one.order() < fact.order());
         let state = self.first(place.max(start));
         let at = fact
@@ -800,8 +814,11 @@ pub(crate) fn key(text: &str) -> Option<PublicKey> {
 impl Fact {
     /// By date. A list of all members first: the rest of that moment changes it.
     fn order(&self) -> (u64, bool, String) {
-        let is_start = matches!(self.what, What::Start { .. });
-        (self.at, !is_start, json(&self.what))
+        (self.at, !self.is_start(), json(&self.what))
+    }
+
+    fn is_start(&self) -> bool {
+        matches!(self.what, What::Start { .. })
     }
 
     /// Whom it takes out, and when they went.

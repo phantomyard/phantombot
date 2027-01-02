@@ -4536,25 +4536,30 @@ fn grp_045_046_who_left_before_the_second_invitation_is_out() {
 
 /// Carl removes Dora and Anna on a device that does not know that he hands over to Dora. Dora invites
 /// Anna again, and that Carl handed over to her proves that she was in the group after all. It was
-/// seed 1151 of the storm.
+/// seed 1151 of the storm. The same for Ben, if Carl was not admin any more when he removed him.
 #[test]
 fn grp_046_who_became_admin_after_a_removal_is_not_out() {
-    for restarts in [false, true] {
+    for (restarts, who, at) in [
+        (false, "dora", 3_000),
+        (true, "dora", 3_000),
+        (false, "ben", 5_200),
+        (true, "ben", 5_200),
+    ] {
         let mut world = World::new();
         let (group, now) = (own_id("carl"), world.now());
         let anna = world.device("anna");
         world.settle();
         let say = |from: &str, what: Value, at| control(from, "anna", &group, what, now + at);
         let mut whole = create("Harbour", &["anna", "ben", "carl", "dora"]);
-        whole["addedAt"] = json!({ id("carl"): now, id("dora"): now });
+        whole["addedAt"] = json!({ id("ben"): now, id("carl"): now, id("dora"): now });
         let first = say("carl", whole.clone(), 0);
         let over = handed("carl", "dora", &group, now + 5_000);
         whole["adminProofs"] = json!([over["proof"]]);
         world.wait(10_000);
         for event in [
             first,
-            say("carl", removed("dora"), 3_000),
-            say("carl", removed("anna"), 4_000),
+            say("carl", removed(who), at),
+            say("carl", removed("anna"), at + 200),
             say("dora", whole, 6_000),
         ] {
             world.deliver(event);
@@ -4565,7 +4570,7 @@ fn grp_046_who_became_admin_after_a_removal_is_not_out() {
             }
         }
         let expected = faced("Harbour", "dora", &["anna", "ben", "carl", "dora"]);
-        assert_eq!(face(&world, anna, &group), expected, "{restarts}");
+        assert_eq!(face(&world, anna, &group), expected, "{who} {restarts}");
     }
 }
 

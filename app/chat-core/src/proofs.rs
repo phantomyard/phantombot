@@ -23,6 +23,12 @@ pub(crate) fn last(chain: &[Json]) -> Option<&str> {
     chain.last()?["id"].as_str()
 }
 
+/// Who was admin at that time, if `now` is, in milliseconds.
+pub(crate) fn admin_at<'a>(chain: &'a [Json], now: &'a str, time: u64) -> Option<&'a str> {
+    let next = chain.iter().find(|proof| at(proof) > Some(time));
+    next.map_or(Some(now), |proof| proof["pubkey"].as_str())
+}
+
 /// Whether this hand-over or leaving of this group is signed by `by`.
 pub(crate) fn is_signed(group: &str, by: &str, proof: &Json) -> bool {
     Event::from_json(proof.to_string()).is_ok_and(|proof| {
