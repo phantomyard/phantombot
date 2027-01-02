@@ -75,7 +75,8 @@ impl Core {
             return self.take_in_fact(event, rumor, (group, Fact { at, by, what }), out);
         }
         let room = self.rooms.get(&group);
-        if self.people.is_blocked(by) || room.is_some_and(|room| room.is_over(at)) {
+        // In `early` the date 1 says that the writer deleted it.
+        if self.people.is_blocked(by) || room.is_some_and(|room| at <= room.end().max(1)) {
             return self.ignore(envelope, out);
         }
         let Some(room) = room.filter(|r| r.is_live() && r.state.had(by, at)) else {
@@ -112,6 +113,7 @@ impl Core {
                 }
                 let (ids, mut batch, all_known) =
                     history::take_in(room, &said, (by, at as i64), &self.me(), out.clock.now_ms());
+                batch.extend(self.note_given(&group, (by, at), out));
                 if all_known {
                     batch.push(handled(&envelope));
                 }

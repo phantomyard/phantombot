@@ -887,14 +887,15 @@ impl Room {
             if !self.is_live() && new.len() > old.len() && proofs::alike(new, old) == old.len())
     }
 
-    /// Whether this moment was before we left, or lost it.
+    /// When we left, or lost it.
+    pub(crate) fn end(&self) -> u64 {
+        let said = self.state.is_said.then_some(self.facts.said_gone);
+        self.facts.gone.max(said.unwrap_or_default())
+    }
+
+    /// Whether a change is from before that. In the same second the end wins.
     pub(crate) fn is_over(&self, at: u64) -> bool {
-        let gone = self.facts.gone.max(if self.state.is_said {
-            self.facts.said_gone
-        } else {
-            0
-        });
-        at / 1000 <= gone / 1000
+        at / 1000 <= self.end() / 1000
     }
 
     pub(crate) fn is_old(&self) -> bool {
@@ -938,6 +939,20 @@ impl Room {
     /// Nobody, once it is gone.
     pub(crate) fn members(&self) -> Vec<String> {
         self.state.members().collect()
+    }
+
+    /// Who was invited after us. For each from when late messages go to them, when they came, and
+    /// when we last invited them.
+    pub(crate) fn came_later(&self, began: u64) -> Vec<(String, u64, u64, u64)> {
+        let all = self.state.members().filter(|who| *who != self.facts.me);
+        let times = all.map(|who| {
+            let since = self.state.since(&who).unwrap_or_default();
+            let invited = self.facts.invited(&who, since);
+            (who, reaches(since, began), since, invited)
+        });
+        times
+            .filter(|(.., invited)| *invited > self.start().0)
+            .collect()
     }
 
     /// Whoever should have what was written at this time, when they came, and when we last

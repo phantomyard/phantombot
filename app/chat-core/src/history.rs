@@ -166,7 +166,9 @@ impl Core {
         let named = named(rumor)?;
         let mut rows = Vec::new();
         for (who, since, invited) in room.readers(at, self.began) {
-            if who != me && who != rumor.pubkey && !named.contains(&who) {
+            // Who was out after it, or lost the group, does not have it any more.
+            let has = named.contains(&who) && at >= invited;
+            if who != me && !has && (who != rumor.pubkey || at < invited) {
                 rows.push((who, true, since, invited));
             }
         }
@@ -189,6 +191,37 @@ impl Core {
                 id.into(),
                 (self.next_time(out) as i64).into(),
                 (&*json!(rows).to_string()).into(),
+            ],
+        ))
+    }
+
+    /// The same for older messages that `by` sent on to us `at` this time. It was for them to tell
+    /// everybody else, but they may not know who came after us, or came back.
+    pub(crate) fn note_given(
+        &mut self,
+        chat: &str,
+        (by, at): (&str, u64),
+        out: &Outside,
+    ) -> Option<Statement> {
+        let rows = self.rooms.get(chat)?.came_later(self.began);
+        if rows.is_empty() {
+            return None;
+        }
+        Some(Statement::new(
+            concat!(
+                "INSERT INTO older (chat, reader, message, at)
+                 SELECT ?1, value ->> 0, m.id, ?3 FROM json_each(?2) JOIN message AS m
+                     ON m.chat = ?1 AND given_by = ?4 AND given_at = ?5
+                 WHERE written_at >= value ->> 1 AND written_at < value ->> 3 AND NOT (",
+                too_old!("m", "value ->> 2", "value ->> 3"),
+                ") ON CONFLICT DO NOTHING"
+            ),
+            [
+                chat.into(),
+                (&*json!(rows).to_string()).into(),
+                (self.next_time(out) as i64).into(),
+                by.into(),
+                (at as i64).into(),
             ],
         ))
     }
@@ -219,7 +252,7 @@ impl Core {
         for (number, packet) in std::mem::take(&mut self.relays.to_read) {
             let chat = tag(&packet.event, "group").unwrap_or_default();
             let read = Statement::new(
-                "SELECT id, sender, text, written_at, reply_to, edited_at FROM older_ready
+                "SELECT id, sender, text, written_at, reply_to, edited_at, at FROM older_ready
                  WHERE chat = ?1 AND reader = ?2 ORDER BY written_at DESC, id DESC",
                 [chat.into(), (&*packet.reader.to_hex()).into()],
             );
@@ -242,7 +275,10 @@ impl Core {
             return;
         }
         let chat = tag(&packet.event, "group").unwrap_or_default();
-        let at = rumor_instant(&packet.event);
+        // What was noted after this packet was made is in it too, and so is done with it.
+        let noted = rows[0].iter().filter_map(|row| row.integer(6).ok());
+        let noted = noted.max().unwrap_or(0) as u64;
+        let at = noted.max(rumor_instant(&packet.event));
         let event = self.group_control(chat, &[packet.reader], content, at);
         self.relays.give_older(number, event, ids, self.now, out);
     }

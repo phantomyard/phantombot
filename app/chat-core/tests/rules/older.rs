@@ -173,7 +173,7 @@ impl Harbour {
 
     /// How often the store looked for the texts of older messages.
     fn reads(&self) -> usize {
-        let text = "reply_to, edited_at FROM older";
+        let text = "reply_to, edited_at, at FROM older";
         let all = self.world.ran.iter();
         all.filter(|statement| statement.sql.contains(text)).count()
     }
@@ -801,6 +801,43 @@ fn grp_043_046_a_late_message_fits_in_the_last_invitation() {
     }
 }
 
+/// Carl sent Dora a text while she was a member, and Anna gets it only after she took Dora out
+/// and added her again. Dora's app has thrown it away since, and Anna could not send it with
+/// the invitation. So she does it now (storm seed 199).
+#[test]
+fn grp_043_045_what_reaches_the_admin_after_somebody_is_back_goes_to_them() {
+    for restarts in [false, true] {
+        let mut it = harbour(1);
+        it.adds(0, &["dora"]);
+        it.world.wait(5_000);
+        let (group, at) = (it.groups[0].clone(), it.world.now());
+        it.world.wait(5_000);
+        let (chat, member) = (group.clone(), id("dora"));
+        it.command(Command::RemoveMember {
+            group: chat,
+            member,
+        });
+        it.world.wait(5_000);
+        it.adds(0, &["dora"]);
+        it.world.wait(LONG);
+        it.restart_if(restarts);
+        let others = ["anna", "ben", "dora"];
+        it.hears(writes("carl", "anna", &group, "late", &others, at));
+        // Ben was admin before, and sends on what Anna may not have.
+        let sent = [(&*"b".repeat(64), "carl", at, "sent on")];
+        let older = history("anna", &sent);
+        it.hears(control("ben", "anna", &group, older, it.start + 6_900));
+        // What is from after she came back she has.
+        let at = it.world.now();
+        it.hears(writes("carl", "anna", &group, "new", &others, at));
+        it.world.wait(LONG);
+        let got = it.got("dora");
+        let count = |words: &str| got.iter().filter(|text| *text == words).count();
+        let counts = ["late", "sent on", "new"].map(count);
+        assert_eq!(counts, [1, 1, 0], "{restarts}");
+    }
+}
+
 #[test]
 fn grp_043_what_is_too_large_comes_after_full_envelopes() {
     for restarts in [false, true] {
@@ -1180,8 +1217,8 @@ fn grp_043_msg_020_what_is_being_noted_as_done_is_not_read_again() {
     assert_eq!(it.rows(), [""; 0]);
 }
 
-/// Anna keeps 400 messages from before her time. One that has to go for newer ones does not
-/// wait for Dora any more.
+/// Anna keeps 400 messages from before her time, and Dora gets those that Ben sends on to Anna
+/// later. One that has to go for newer ones does not wait for her any more.
 #[test]
 fn grp_043_044_what_the_limit_takes_does_not_wait() {
     let mut it = harbour(1);
@@ -1205,7 +1242,10 @@ fn grp_043_044_what_the_limit_takes_does_not_wait() {
     let gone = "SELECT 1 FROM message WHERE id = printf('%064d', 0)";
     assert_eq!(it.count(gone), 0);
     it.connects();
-    assert_eq!(it.got("dora"), ["after 0", "before 0", "hidden 0"]);
+    // All that Anna has now, each of them once.
+    let got = it.got("dora");
+    assert_eq!(&got[..3], ["after 0", "before 0", "hidden 0"]);
+    assert_eq!(got.len(), 403);
     // Nothing is left that could go. At the next start the row goes too.
     it.restart_if(true);
     assert_eq!(it.rows(), [""; 0]);

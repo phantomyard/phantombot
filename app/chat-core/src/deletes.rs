@@ -26,7 +26,7 @@ pub(crate) enum After {
 /// ourselves and about which something still has to go out.
 macro_rules! stays {
     () => {
-        "coalesce(given_at, written_at) / 1000 > ?2
+        "coalesce(given_at, written_at) > ?2
              OR ?3 AND sender = (SELECT pubkey FROM account) AND id IN (SELECT about FROM outgoing)"
     };
 }
@@ -43,7 +43,7 @@ pub(crate) fn wipe(
     (only_if_there, keeps_unsent): (bool, bool),
 ) -> Vec<Statement> {
     let id = || Vec::from([chat.into()]);
-    let upto = || Vec::from([chat.into(), ((until / 1000) as i64).into()]);
+    let upto = || Vec::from([chat.into(), (until as i64).into()]);
     let upto_or_unsent = || [upto(), vec![i64::from(keeps_unsent).into()]].concat();
     vec![
         Statement::new(
@@ -60,13 +60,10 @@ pub(crate) fn wipe(
         Statement::new(
             // Who deleted something in a group that we had only by word may have been its admin.
             "DELETE FROM early WHERE chat = ?1
-                 AND (what = 'tick' OR rank / 1000 <= iif(what = 'delete', ?3, ?2))",
-            [upto(), vec![((at / 1000) as i64).into()]].concat(),
+                 AND (what = 'tick' OR rank <= iif(what = 'delete', ?3, ?2))",
+            [upto(), vec![(at as i64).into()]].concat(),
         ),
-        Statement::new(
-            "DELETE FROM reaction WHERE chat = ?1 AND at / 1000 <= ?2",
-            upto(),
-        ),
+        Statement::new("DELETE FROM reaction WHERE chat = ?1 AND at <= ?2", upto()),
         Statement::new(
             concat!(
                 "DELETE FROM outside WHERE chat = ?1 AND NOT (",

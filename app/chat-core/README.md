@@ -124,7 +124,7 @@ up with the same group, and a change from someone who was not admin at that mome
   batch that changes a message, looks there, so whatever makes one ready also sends it. If no relay takes them, they do not fail: while the app is visible there is, after ten attempts,
   one each hour and one when a relay connects. What is too large for any envelope (only from somebody else's program, see "Known limits") stays until it is edited to a shorter one. Taken out of `older` is, at a start, what is neither in `message` nor in `outside` any more.
 - **What a member missed** because its writer, or the admin, did not know then that they are a member goes the same way, by `older`. The tags of a message say who got it (`messages::named`; of a change by today's app nobody knows): `Core::note_behind`
-  notes the others when it comes in, and `State::behind` those who turn out to have been members, or back, when something was written. The admin also notes what was written before somebody was added and comes in after that, as long as it is among the newest 400
+  notes the others when it comes in, and also who got it and was invited again after that: their app has thrown it away. `Core::note_given` does that for what an earlier admin sent on. `State::behind` finds those who turn out to have been members, or back, when something was written. The admin also notes what was written before somebody was added and comes in after that, as long as it is among the newest 400
   messages and 32 KB of then (GRP-043). `history::counts` says for both which messages take part in that: not one that failed and nobody has, until it goes out, and not one by
   somebody who was out when the new member came. Who was invited again after losing the group gets what would fit in either of the two invitations. A new device of the admin finds old messages on the relays that another one dealt with long ago: so of what is from before its own first start (`account.began`) it notes only the last 24 hours.
   Every member notes it, because they may turn out to be admin, and only who was admin at that time sends it. A delete for everyone is passed on by the admin in the same step (`Core::pass_delete`).
@@ -136,10 +136,11 @@ up with the same group, and a change from someone who was not admin at that mome
   edit is there for the writer's own copy too. An edit or a tick for such a one is carried out and also stays in `early`, for the writer's own copy: so an edit by the writer survives, and a false
   text does not. Reactions and answers hang on the id and stay. The own copy counts as read if the same text, or one that its writer had changed, was there. A delete by
   somebody who was not admin then, as far as we know, waits in `early` and is carried out when that changes.
-- When we leave, are removed, or the group is deleted, the changes go and only their date stays, in `facts.gone`. What is not later
-  than that second is old. An invitation that is later brings the group back, whatever came first: what waits for the group is opened again when it goes, and
+- When we leave, are removed, or the group is deleted, the changes go and only their date stays, in `facts.gone`. A change that is not later
+  than that second is old, and a message that is not later than that millisecond. An invitation that is later brings the group back, whatever came first: what waits for the group is opened again when it goes, and
   messages from after that second go into `outside`, where they count again with the invitation (DEL-061). The earlier conversation comes from the admin again, as for any new member: what counts
-  against the record of the chat is when it was sent on, and not when it was written (GRP-043).
+  against the record of the chat is when it was sent on, and not when it was written (GRP-043). It may come before we hear of the removal, and bring what we have from the writer already. Then that copy gets
+  the date (`given_at`), so it outlasts the removal.
 - **Who is admin is proven by signatures** (`proofs.rs`, GRP-046, GRP-047). The key in the group's id says who the first one was. Each hand-over and each leaving has an event, signed by who
   does it (kind 78, never sent by itself), and an invitation has those that made somebody admin. The form is in `../behaviour/sync-format.md`.
   - Each names the one before it, so a hand-over that comes before the one it follows waits, and no date can put another one in its place. Whoever knows one keeps to it (`proofs::is_taken`).

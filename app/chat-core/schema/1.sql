@@ -181,6 +181,9 @@ BEGIN
   WHERE id = new.id AND chat = new.chat
     AND given_by = new.given_by AND given_at < new.given_at AND EXISTS (SELECT 1 FROM reign
       WHERE chat = new.chat AND who = new.given_by AND new.given_at >= since AND new.given_at < until);
+  -- The writer's own copy stays as it is. It only has to outlast a removal that we hear later.
+  UPDATE message SET given_at = max(coalesce(given_at, 0), new.given_at)
+  WHERE id = new.id AND chat = new.chat AND given_by IS NULL;
   SELECT RAISE(IGNORE);
 END;
 

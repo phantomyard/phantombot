@@ -16,9 +16,10 @@ use crate::world::{id, keys, World};
 
 const NAMES: [&str; 4] = ["anna", "ben", "carl", "dora"];
 const SEEDS: u64 = 120;
-/// They found a fault once. (Those below `SEEDS` too: 7, 75 and 111.)
-const FOUND: [u64; 16] = [
-    342, 445, 495, 524, 603, 675, 833, 1151, 1169, 1243, 1397, 1420, 1551, 1572, 1741, 1967,
+/// They found a fault once. (Those below `SEEDS` too: 7, 28, 52, 55, 75, 82 and 111.)
+const FOUND: [u64; 19] = [
+    194, 199, 342, 395, 445, 495, 524, 603, 675, 833, 1151, 1169, 1243, 1397, 1420, 1551, 1572,
+    1741, 1967,
 ];
 
 struct Sent {
@@ -74,6 +75,24 @@ fn is_about(fact: &Value, who: &str) -> bool {
     fact["by"] == *who
         || fact["targetPubkey"] == *who
         || listed.is_some_and(|all| all.contains(&json!(who)))
+}
+
+/// When the last invitation was from with which `who` has the group, by what they know.
+fn last_came(facts: &[Value], who: &str) -> i64 {
+    let comes = |fact: &&Value| match fact["type"].as_str().unwrap() {
+        "group_create" => true,
+        "group_add_member" => fact["targetPubkey"] == *who,
+        _ => false,
+    };
+    let all = facts.iter().filter(comes);
+    all.map(|fact| fact["at"].as_i64().unwrap()).max().unwrap()
+}
+
+/// Whether they were in the group at this time, and have been since then.
+fn has_stayed(facts: &[Value], who: &str, at: i64) -> bool {
+    let times = facts.iter().map(|fact| fact["at"].as_i64().unwrap());
+    let mut later = times.filter(|time| *time >= at);
+    was_in(facts, who, at) && later.all(|time| was_in(facts, who, time))
 }
 
 /// The invitation that the admin of this time sends to `new`.
@@ -695,6 +714,16 @@ fn storm(seed: u64) {
             let back = over.contains(group) && devices.iter().copied().any(is_there);
             assert!(!back, "seed {seed}: a deleted group is there");
         }
+        // What each device knows of each group that it has.
+        let mut known: BTreeMap<&String, Vec<Vec<Value>>> = BTreeMap::new();
+        for group in &groups {
+            for device in &devices {
+                if world.chat(*device, group).is_some() {
+                    let facts = facts(&mut world, *device, group);
+                    known.entry(group).or_default().push(facts);
+                }
+            }
+        }
         for (device, number) in devices.iter().zip([0, 1, 2, 3, 0]) {
             let mut old = world.stored(*device, OLD);
             old.sort();
@@ -713,13 +742,29 @@ fn storm(seed: u64) {
                 }
                 let facts = facts(&mut world, *device, group);
                 let went = |who| went.contains(&(group.clone(), who));
+                let came = last_came(&facts, &id(NAMES[number]));
                 // Who lost the group and was invited again has what fits in an invitation.
                 let start = facts.iter().find(|fact| fact["type"] == "group_create");
                 let is_first = start.is_some_and(|start| start["groupNameAt"] == start["at"]);
                 let is_new = lost.contains(group) && !is_first;
                 for claim in claims.iter().filter(|claim| claim.group == *group) {
-                    if is_new || went(number) || !claim.to.contains(&number) || over.contains(group)
-                    {
+                    if !claim.to.contains(&number) || over.contains(group) {
+                        continue;
+                    }
+                    let (by, writer) = (id(NAMES[claim.by]), id(NAMES[claim.writer]));
+                    if (is_new || went(number)) && claim.at - 500 < came {
+                        // From before their last invitation: what that has to give.
+                        let gives = |facts: &Vec<Value>| {
+                            admin_then(facts, claim.at) == by
+                                && has_stayed(facts, &writer, claim.at - 500)
+                        };
+                        let gives = !claim.deletes && known[group].iter().all(gives);
+                        assert!(
+                            !gives || stored.contains(&claim.text),
+                            "seed {seed}: {} misses {}",
+                            NAMES[number],
+                            claim.text
+                        );
                         continue;
                     }
                     // Who was invited anew after the writer went does not know them.
@@ -763,7 +808,11 @@ fn storm(seed: u64) {
                     let went_out = !went(sent.by)
                         || early.contains(&sent.text)
                         || world.stored(devices[sent.by], group).contains(&sent.text);
-                    let gets = went_out && sent.members.contains(&number) && !went(number);
+                    // An invitation has what is from who is still there. Who came back does
+                    // not know that somebody was out before that, but others do.
+                    let stayed = |facts: &Vec<Value>| has_stayed(facts, &id(NAMES[sent.by]), *at);
+                    let fits = !went(number) || *at >= came || known[group].iter().all(stayed);
+                    let gets = went_out && sent.members.contains(&number) && fits;
                     assert!(
                         has || !counts || !gets || over.contains(group),
                         "seed {seed}: {name} misses {}",

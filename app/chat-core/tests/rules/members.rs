@@ -4143,7 +4143,7 @@ fn grp_043_046_who_was_out_for_a_moment_misses_nothing() {
         world.command(anna, add(&group, &["dora"]));
         world.write(anna, &group, "for all of them");
         world.settle();
-        let late = world.now();
+        let late = world.now() + 1_000;
         let step = |world: &mut World| {
             world.settle();
             if restarts {
@@ -4179,7 +4179,7 @@ fn grp_043_046_who_was_out_for_a_moment_misses_nothing() {
         // What Carl wrote to her himself she would have anyway.
         let dora = world.device("dora");
         world.wait(20_000);
-        let expected = ["before", "ben", "for all of them"];
+        let expected = ["before", "for all of them", "ben"];
         assert_eq!(world.stored(dora, &group), expected, "{context}");
         let sent = sent_to(&world, "dora");
         world.restart(anna);

@@ -338,7 +338,9 @@ impl Message {
              SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?6 IS NULL AND ?11 IS NULL AND
                  ?7 > coalesce((SELECT elsewhere FROM read_position WHERE chat = ?2), 0)
                  AND NOT EXISTS (SELECT 1 FROM message WHERE id = ?1 AND chat = ?2 AND sender = ?3
-                     AND (text = ?5 OR edited_at IS NOT NULL)), ?11, ?12, ?13
+                     AND (text = ?5 OR edited_at IS NOT NULL)), ?11, coalesce(?12,
+                 (SELECT given_at FROM message WHERE id = ?1 AND chat = ?2),
+                 (SELECT given_at FROM outside WHERE id = ?1 AND chat = ?2)), ?13
              WHERE NOT EXISTS (SELECT 1 FROM deleted
                    WHERE what = 'message' AND id = ?1 AND chat = ?2)
                AND NOT EXISTS (SELECT 1 FROM deleted WHERE what = 'chat' AND id = ?2 AND at >= ?10)
