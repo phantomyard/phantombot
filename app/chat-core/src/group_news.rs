@@ -237,9 +237,11 @@ impl Core {
             // It waits for that invitation.
             false => goes.is_some(),
         };
-        if room.is_over(fact.at) && !has_gone {
-            self.ignore(envelope, out);
-            return self.invite_after_end(&room, &fact, out);
+        // One from before we were invited ends nothing, but see [`Self::invite_again`]. We may not
+        // know yet that we are the admin, or are out at this moment.
+        let is_end = matches!(fact.what, What::End);
+        if room.is_over(fact.at) && !has_gone && !is_end {
+            return self.ignore(envelope, out);
         }
         // Somebody else may say who knows of it too.
         let heard = room.facts.hears(&mut fact);
@@ -253,9 +255,8 @@ impl Core {
             let is_known = room.facts.list.contains(&fact)
                 || is_ours
                 || heard == Some(false) && also.is_none();
-            if is_known || is_older && !room.state.is_said && !is_better {
-                self.ignore(envelope, out);
-                return self.invite_after_end(&room, &fact, out);
+            if is_known || is_older && !room.state.is_said && !is_better && !is_end {
+                return self.ignore(envelope, out);
             }
             heard.is_some() || is_better || !is_older && room.facts.allows(&fact)
         } else {
@@ -341,13 +342,6 @@ impl Core {
         write.packets = packets;
         self.rooms.insert(room.entry.id.clone(), room.clone());
         self.keep(write, out);
-    }
-
-    /// A delete from before we were invited ends nothing either, but see [`Self::invite_again`].
-    fn invite_after_end(&mut self, room: &Room, fact: &Fact, out: &mut Outside) {
-        if matches!(fact.what, What::End) {
-            self.invite_again(room, fact, out);
-        }
     }
 
     /// An earlier admin who does not know it yet, or does not want to, deleted the group or

@@ -4650,10 +4650,14 @@ fn grp_046_who_lost_the_group_to_an_earlier_admin_is_invited_again() {
     }
 }
 
-/// The same if Gus was out himself for a while after the delete. It was seed 10237 of the storm.
+/// The same if Gus was out himself for a while after the delete, also if he hears of it before he
+/// knows that he is admin, or is back. Those were the seeds 10237 and 10536 of the storm.
 #[test]
 fn grp_046_a_delete_from_before_our_second_invitation_is_answered_too() {
-    for restarts in [false, true] {
+    for (restarts, known) in [false, true]
+        .into_iter()
+        .flat_map(|r| [2, 3, 4].map(|n| (r, n)))
+    {
         let (group, now) = (own_id("anna"), World::new().now());
         let to = |what: Value, at: u64| control("anna", "gus", &group, what, now + at);
         let everyone = ["anna", "ben", "gus"];
@@ -4665,9 +4669,10 @@ fn grp_046_a_delete_from_before_our_second_invitation_is_answered_too() {
             to(create("Harbour", &everyone), 4_000),
             to(handed("anna", "gus", &group, now + 6_000), 6_000),
         ];
-        let gus = hears(&mut world, "gus", &events);
-        for _ in 0..2 {
-            world.deliver(to(json!({"type": "group_delete"}), 2_000));
+        let gus = hears(&mut world, "gus", &events[..known]);
+        let end = to(json!({"type": "group_delete"}), 2_000);
+        for event in [&[end.clone()], &events[known..], &[end]].concat() {
+            world.deliver(event);
             world.wait(2_000);
             if restarts {
                 world.restart(gus);
@@ -4678,7 +4683,7 @@ fn grp_046_a_delete_from_before_our_second_invitation_is_answered_too() {
             assert_eq!(
                 controls_to(&world, who, "group_create"),
                 1,
-                "{who} {restarts}"
+                "{who} {restarts} {known}"
             );
         }
         let expected = faced("Harbour", "gus", &everyone);
