@@ -358,6 +358,8 @@ A message that has failed is not in memory any more; only "try again" brings it 
     with them, and the edit right behind it. A delete takes them at once.
   - **An edit that waits for its message:** only the writer can say that their own words are old. If their edit came before their message, and an admin says that there was a later one, the edit waits with its words in `early`: until the message, a
     later edit by the writer or a delete comes, and at most as long as we are in the group.
+  - **False words in the writer's own message:** somebody hands over, and after that sends a text from before our invitation on with words that its writer never said. If we hear that first, then get the text from its writer, and hear
+    of the hand-over last, the writer's message has the false words: the right ones were thrown away as the old words of an edit. It stays so until the writer edits or deletes the message. In every other order the right words are there.
   - Somebody who was admin and does not know of the hand-over deletes a message of somebody else for everyone: who hears of the delete first has lost the
     message, and who hears of the hand-over first keeps it. It is the same with somebody who had left and was made admin by one who did not know it.
   - The same goes for a group that they delete, and for us if they remove us: the content is gone. The admin of now invites again whoever lost it. But if the admin of now has lost it on all devices, nobody can,

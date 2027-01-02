@@ -6553,7 +6553,8 @@ fn grp_044_msg_100_an_edit_that_waits_takes_no_words_of_the_admin() {
 
 /// Ben was invited after Carl wrote, and has the text from the admin as Carl had changed it. Carl
 /// changes it once more: the words from before that are in no table. And what somebody says who was not
-/// admin any more is not in the writer's own copy, if Ben knows of the hand-over when that copy comes.
+/// admin any more is not in the writer's own copy. But if Ben hears of the hand-over only after that copy, it
+/// has the false words until Carl changes it: the first ones are gone (README.md).
 #[test]
 fn grp_043_044_msg_100_old_and_false_words_of_the_admin_stay_nowhere() {
     let (group, now) = (own_id("anna"), World::new().now());
@@ -6571,6 +6572,10 @@ fn grp_043_044_msg_100_old_and_false_words_of_the_admin_stay_nowhere() {
         let what = json!({"type": "group_edit_message", "targetEventId": number, "newText": words});
         by("carl", what, at)
     };
+    // The same in another envelope.
+    let (mut random, to) = (StdRng::seed_from_u64(1), keys("ben").public_key());
+    let first = unwrap_nip17(&own, &keys("ben")).unwrap();
+    let twice = envelope(&mut random, &first, &keys("carl"), &to, now + 3_500).unwrap();
     let once = gives("Oldword", 5_000, 11_000);
     let (new, newer) = (edit("New", 20_000), edit("Newer", 25_000));
     let hand = by("anna", handed("anna", "dora", &group, now + 12_000), 12_000);
@@ -6581,13 +6586,18 @@ fn grp_043_044_msg_100_old_and_false_words_of_the_admin_stay_nowhere() {
         (vec![&once, &new, &newer], "Newer", "Oldword"),
         (vec![&once, &new, &own], "New", "Oldword"),
         (vec![&wrong, &hand, &own], "First", "Falseword"),
+        (vec![&wrong, &hand, &own, &new], "New", "Falseword"),
+        (vec![&once, &own, &twice, &new], "New", "Oldword"),
     ] {
         let events: Vec<Event> = events.into_iter().cloned().collect();
         for (n, order) in orders(&events).into_iter().enumerate() {
             let place = |event: &Event| order.iter().position(|one| one.id == event.id);
-            if place(&wrong) < place(&own) && place(&own) < place(&hand) {
-                continue;
-            }
+            let is_late = place(&wrong) < place(&own) && place(&own) < place(&hand);
+            let (expected, gone) = if is_late && expected == "First" {
+                ("Falseword", "First")
+            } else {
+                (expected, gone)
+            };
             if expected == "Oldword" && place(&own) < place(&once) {
                 continue;
             }

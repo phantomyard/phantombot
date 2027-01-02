@@ -616,9 +616,7 @@ impl State {
                             times.insert(0, (left, true));
                         }
                     } else {
-                        // We know that they were out, and this says when they were back.
-                        let back = added.filter(|_| left.is_some());
-                        self.come(who, back.unwrap_or(fact.at), is_first);
+                        self.come(who, added.unwrap_or(fact.at), is_first);
                     }
                 }
                 let auto = *auto || is_session(group_kind) && group_name == UNNAMED;
