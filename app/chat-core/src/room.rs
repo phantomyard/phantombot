@@ -163,8 +163,8 @@ pub(crate) struct Facts {
     /// By date.
     pub(crate) list: Vec<Fact>,
     /// The dates of changes by earlier admins that counted for nothing, and after which we
-    /// invited whoever they took out once more.
-    pub(crate) answered: BTreeMap<u64, Vec<String>>,
+    /// invited whoever they took out once more: when, and whom.
+    pub(crate) answered: BTreeMap<u64, (u64, Vec<String>)>,
     /// Members who may not know of a change, by its key.
     pub(crate) missed: BTreeMap<String, Vec<String>>,
 }
@@ -220,7 +220,7 @@ pub(crate) fn is_group(id: &str) -> bool {
 }
 
 /// See [`State::behind`].
-pub(crate) type Behind = (String, u64, u64, bool, u64);
+pub(crate) type Behind = (String, u64, u64, bool, u64, u64);
 
 /// How old a message may be that reaches the admin after somebody was added, and still goes to
 /// them. What was written before this device `began` came in long ago at another one, which did
@@ -426,11 +426,19 @@ impl State {
     /// Who may miss messages, now that this is the state: of which time, and whether those are
     /// all of that time, because we did not know then that they were a member, or only those
     /// that count again. Of these not more from before they came than a new member gets.
-    pub(crate) fn behind(&self, before: &Self, me: &str, began: u64) -> Vec<Behind> {
+    pub(crate) fn behind(&self, before: &Self, facts: &Facts, began: u64) -> Vec<Behind> {
         let mut all = Vec::new();
-        for who in self.members().filter(|who| who != me) {
+        for who in self.members().filter(|who| *who != facts.me) {
             let since = self.since(&who).unwrap_or_default();
-            all.push((who.clone(), reaches(since, began), ALWAYS, false, since));
+            let invited = facts.invited(&who, since);
+            all.push((
+                who.clone(),
+                reaches(since, began),
+                ALWAYS,
+                false,
+                since,
+                invited,
+            ));
             let times = self.members[&who].iter().map(|(time, _)| *time);
             let before_times = before.members.get(&who).into_iter().flatten();
             let times: BTreeSet<u64> = times.chain(before_times.map(|(time, _)| *time)).collect();
@@ -438,7 +446,7 @@ impl State {
             for (from, until) in times.iter().copied().zip(ends) {
                 let knew = before.knows(&who) && before.had(&who, from);
                 if self.had(&who, from) && !knew {
-                    all.push((who.clone(), from, until, true, 0));
+                    all.push((who.clone(), from, until, true, 0, 0));
                 }
             }
         }
@@ -587,6 +595,14 @@ impl State {
 }
 
 impl Facts {
+    /// When we last gave them what a new member gets: when they came, or later, if they lost
+    /// the group by a change that counted for nothing.
+    fn invited(&self, who: &str, since: u64) -> u64 {
+        let all = self.answered.values();
+        let theirs = all.filter(|(_, all)| all.iter().any(|one| one == who));
+        theirs.map(|(at, _)| *at).fold(since, u64::max)
+    }
+
     pub(crate) fn until(&self, at: u64) -> State {
         self.first(self.list.partition_point(|fact| fact.at <= at))
     }
@@ -917,15 +933,16 @@ impl Room {
         self.state.members().collect()
     }
 
-    /// Whoever should have what was written at this time, and when they came. With who was
-    /// added, and that does not count now: it may count again.
-    pub(crate) fn readers(&self, at: u64, began: u64) -> Vec<(String, u64)> {
+    /// Whoever should have what was written at this time, when they came, and when we last
+    /// invited them. With who was added, and that does not count now: it may count again.
+    pub(crate) fn readers(&self, at: u64, began: u64) -> Vec<(String, u64, u64)> {
         let admin_since = (self.admin() == self.facts.me).then_some(began);
         let mut all = self.members();
         all.retain(|who| self.state.misses(who, at, admin_since));
         let since = |who: String| {
             let since = self.state.since(&who).unwrap_or_default();
-            (who, since)
+            let invited = self.facts.invited(&who, since);
+            (who, since, invited)
         };
         let mut all: Vec<_> = all.into_iter().map(since).collect();
         let went = self.state.went();
@@ -936,7 +953,7 @@ impl Room {
                 && went.get(&**who).is_none_or(|went| *went < fact.at)
                 && at >= reaches(fact.at, began) =>
             {
-                Some((who.clone(), fact.at))
+                Some((who.clone(), fact.at, fact.at))
             }
             _ => None,
         }));

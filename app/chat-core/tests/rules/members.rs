@@ -4300,7 +4300,7 @@ pub fn writes(by: &str, to: &str, group: &str, words: &str, others: &[&str], at:
 }
 
 /// How much of this kind this reader was sent.
-fn controls_to(world: &World, reader: &str, kind: &str) -> usize {
+pub fn controls_to(world: &World, reader: &str, kind: &str) -> usize {
     let events = world.relays.iter().flat_map(|relay| &relay.events);
     let opened = events.filter_map(|event| unwrap_nip17(event, &keys(reader)).ok());
     let content = opened.filter_map(|rumor| serde_json::from_str::<Value>(&rumor.content).ok());

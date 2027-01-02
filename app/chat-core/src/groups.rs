@@ -307,7 +307,8 @@ impl Core {
             }
         }
         if let How::Again(at) = how {
-            room.facts.answered.insert(at, members);
+            let now = self.next_time(out);
+            room.facts.answered.insert(at, (now, members));
         }
         self.save_room(room, packets, how, out);
     }
@@ -436,7 +437,7 @@ impl Core {
                 "INSERT INTO chat (id) VALUES (?1) ON CONFLICT DO NOTHING",
                 [id.into()],
             ));
-            let behind = room.state.behind(&before.state, &self.me(), self.began);
+            let behind = room.state.behind(&before.state, &room.facts, self.began);
             batch.extend(sort_out(id, &came, &behind, now));
             // An end that turned out to be false keeps nothing out.
             batch.push(Statement::new(
@@ -605,7 +606,7 @@ fn sort_out(group: &str, came: &[String], behind: &[Behind], now: u64) -> [State
                  AND NOT EXISTS (SELECT 1 FROM unconfirmed WHERE message = m.id AND reader = value ->> 0)
                  AND written_at >= value ->> 1 AND written_at < value ->> 2
                  AND (value ->> 3 OR m.id IN (SELECT id FROM outside WHERE chat = ?1)
-                     AND NOT ", too_old!("m", "value ->> 4"), ") ON CONFLICT DO NOTHING"),
+                     AND NOT (", too_old!("m", "value ->> 4", "value ->> 5"), ")) ON CONFLICT DO NOTHING"),
             [
                 group.into(),
                 (&*json!(behind).to_string()).into(),

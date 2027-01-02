@@ -40,9 +40,18 @@ macro_rules! counts {
 }
 pub(crate) use counts;
 
-/// Whether the message `$m` was too old for somebody who came at `$since`: more than a new
-/// member gets had been written after it. In the order of [`last`].
+/// Whether the message `$m` was too old for somebody who came at `$since`, and also when we last
+/// `$invited` them (see `Facts::invited`): more than a new member gets had been written after it.
+/// In the order of [`last`], which also counts old messages of others who are added in the same
+/// press. So this may give somebody a message more.
 macro_rules! too_old {
+    ($m:literal, $since:literal, $invited:literal) => {
+        concat!(
+            $crate::history::too_old!($m, $since),
+            " AND ",
+            $crate::history::too_old!($m, $invited)
+        )
+    };
     ($m:literal, $since:literal) => {
         concat!(
             "(SELECT count(*) > 400 OR total(size) > 32768 FROM (
@@ -156,13 +165,13 @@ impl Core {
         let (me, at) = (self.me(), rumor_instant(rumor));
         let named = named(rumor)?;
         let mut rows = Vec::new();
-        for (who, since) in room.readers(at, self.began) {
+        for (who, since, invited) in room.readers(at, self.began) {
             if who != me && who != rumor.pubkey && !named.contains(&who) {
-                rows.push((who, true, since));
+                rows.push((who, true, since, invited));
             }
         }
         let strangers = named.into_iter().filter(|who| !room.state.has(who));
-        rows.extend(strangers.map(|who| (who, false, 0)));
+        rows.extend(strangers.map(|who| (who, false, 0, 0)));
         if rows.is_empty() {
             return None;
         }
@@ -172,7 +181,7 @@ impl Core {
                  SELECT ?1, value ->> 0, ?2, iif(value ->> 1, ?3, 0) FROM json_each(?4)
                  WHERE EXISTS (SELECT 1 FROM live WHERE id = ?1) AND changes() > 0
                      AND NOT EXISTS (SELECT 1 FROM message AS m WHERE id = ?2 AND ",
-                too_old!("m", "value ->> 2"),
+                too_old!("m", "value ->> 2", "value ->> 3"),
                 ") ON CONFLICT DO NOTHING"
             ),
             [

@@ -351,7 +351,7 @@ impl Core {
             _ => return Vec::new(),
         };
         let invited = room.facts.answered.iter();
-        let invited = invited.filter(|(_, all)| all.contains(who));
+        let invited = invited.filter(|(_, (_, all))| all.contains(who));
         let invited = invited.map(|(at, _)| room.again_at(*at)).max();
         let invited = invited.filter(|at| *at > fact.at && room.state.has(who) == comes);
         let (Some(at), Some(reader)) = (invited, self.reader(who)) else {

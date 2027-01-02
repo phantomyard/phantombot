@@ -7,7 +7,7 @@ use phantomyard_chat_protocol::crypto::unwrap_nip17;
 use serde_json::{json, Value};
 
 use crate::groups::{control, create, text};
-use crate::members::{added, handed, history, own_id, removed, writes};
+use crate::members::{added, controls_to, handed, history, own_id, removed, writes};
 use crate::ticks::by_hand;
 use crate::world::{id, keys, World};
 
@@ -203,6 +203,23 @@ impl Harbour {
             serde_json::from_value::<Event>(event[1].clone()).ok()
         });
         texts(events.collect::<Vec<_>>().iter(), who)
+    }
+
+    /// Carl's "hidden" comes back, or a text that he wrote then and did not send to Dora gets
+    /// here. Returns how often she gets it.
+    fn gives_late(&mut self, waits: bool, at: u64) -> usize {
+        let late = if waits { "hidden 0" } else { "late 0" };
+        assert!(!self.got("dora").contains(&late.to_owned()));
+        if waits {
+            self.shows(0);
+        } else {
+            let (group, at) = (&self.groups[0], self.start + at);
+            let event = writes("carl", "anna", group, late, &["anna", "ben"], at);
+            self.hears(event);
+        }
+        self.world.wait(LONG);
+        let got = self.got("dora");
+        got.iter().filter(|text| *text == late).count()
     }
 
     /// Nothing waits, in the store or in an app that has just started.
@@ -721,23 +738,65 @@ fn grp_043_a_late_message_is_measured_as_an_invitation_does() {
             it.command(Command::RemoveMember { group, member });
             it.adds(0, &["dora"]);
             it.world.wait(LONG);
-            let late = match waits {
-                true => "hidden 0",
-                false => "late 0",
-            };
-            assert!(!it.got("dora").contains(&late.to_owned()));
-            if waits {
-                it.shows(0);
-            } else {
-                let others = ["anna", "ben"];
-                let at = it.start + 6_500;
-                let event = writes("carl", "anna", &it.groups[0], late, &others, at);
-                it.hears(event);
-            }
-            it.world.wait(LONG);
-            let got = it.got("dora").iter().filter(|text| *text == late).count();
+            let got = it.gives_late(waits, 6_500);
             let expected = usize::from(writer != "carl");
             assert_eq!(got, expected, "{writer} {waits} {many}");
+        }
+    }
+}
+
+/// Ben does not know that he handed over, and takes out Dora. That counts for nothing, but she
+/// has lost the group, so Anna invites her again. Emil wrote a lot before she first came, and
+/// left before that second invitation: so it does not have his texts, and a late one of Carl
+/// fits. It does not if it is Carl who wrote a lot. What is from after she first came she gets.
+#[test]
+fn grp_043_046_a_late_message_fits_in_the_last_invitation() {
+    for (writer, many, long) in [("emil", 400, 1), ("emil", 9, 4_000), ("carl", 400, 1)] {
+        for (waits, restarts) in [(true, false), (true, true), (false, false), (false, true)] {
+            let mut it = harbour(1);
+            if waits {
+                it.hides(0);
+            }
+            it.adds(0, &["emil"]);
+            let (group, now) = (it.groups[0].clone(), it.world.now());
+            let says = |it: &mut Harbour, n: u64| {
+                let words = "a".repeat(long);
+                it.world
+                    .deliver(text(writer, "anna", &group, &words, now + n));
+            };
+            (0..many).for_each(|n| says(&mut it, n));
+            it.world.wait(5_000);
+            it.adds(0, &["dora"]);
+            it.world.wait(5_000);
+            // While she is a member, and before all that Carl writes then.
+            let in_it = it.world.now() - it.start;
+            if writer == "carl" {
+                (20_000..20_000 + many).for_each(|n| says(&mut it, n));
+                it.world.wait(20_000);
+            }
+            let (chat, member) = (group.clone(), id("emil"));
+            it.command(Command::RemoveMember {
+                group: chat,
+                member,
+            });
+            it.world.wait(5_000);
+            let at = it.world.now() - it.start;
+            it.hears(it.news(0, removed("dora"), at));
+            it.world.wait(LONG);
+            assert_eq!(controls_to(&it.world, "dora", "group_create"), 2);
+            it.restart_if(restarts);
+            let expected = usize::from(writer == "emil");
+            let what = format!("{writer} {many} {waits} {restarts}");
+            assert_eq!(it.gives_late(waits, 6_500), expected, "{what}");
+            if !waits && writer == "carl" {
+                let late = |it: &Harbour| it.got("dora").contains(&"in it".to_owned());
+                assert!(!late(&it));
+                let at = it.start + in_it;
+                let event = writes("carl", "anna", &group, "in it", &["anna", "ben"], at);
+                it.hears(event);
+                it.world.wait(LONG);
+                assert!(late(&it), "{what}");
+            }
         }
     }
 }
