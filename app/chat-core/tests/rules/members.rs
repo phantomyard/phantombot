@@ -4804,6 +4804,39 @@ fn grp_045_046_who_was_taken_out_was_in_the_group_before() {
     }
 }
 
+/// Anna added Ben again and made him admin. Another device of hers gave the group a name before that,
+/// and this one hears of it last. Ben was out then, so it is for her to tell him, also if he has sent
+/// her a list of all members since. It was seed 10740 of the storm.
+#[test]
+fn grp_046_who_invited_somebody_tells_them_an_older_name() {
+    for has_list in [false, true] {
+        let (group, now) = (own_id("anna"), World::new().now());
+        let to = |by: &str, what: Value, at: u64| control(by, "anna", &group, what, now + at);
+        let everyone = ["anna", "ben", "carl"];
+        let mut world = World::new();
+        world.sleep(60_000);
+        let hand_over = handed("anna", "ben", &group, now + 6_000);
+        let mut list = create("Harbour", &everyone);
+        list["groupNameAt"] = now.into();
+        list["adminProofs"] = json!([hand_over["proof"]]);
+        list["addedAt"] = json!({ id("anna"): now, id("ben"): now + 4_000, id("carl"): now });
+        let mut events = vec![
+            to("anna", create("Harbour", &everyone), 0),
+            to("anna", removed("ben"), 2_000),
+            to("anna", added("ben"), 4_000),
+            to("anna", hand_over, 6_000),
+        ];
+        events.extend(has_list.then(|| to("ben", list, 6_000)));
+        let name = json!({"type": "group_info_update", "groupName": "Late"});
+        events.push(names("anna", "anna", &group, name, &everyone, now + 3_000));
+        let anna = hears(&mut world, "anna", &events);
+        world.wait(5_000);
+        assert_eq!(face(&world, anna, &group), faced("Late", "ben", &everyone));
+        let told = |who: &str| controls_to(&world, who, "group_info_update");
+        assert_eq!([told("ben"), told("carl")], [1, 0], "{has_list}");
+    }
+}
+
 /// Carl writes, changes and deletes something before he hears that Dora is there. The admin
 /// sends all of it on to her, and nothing that she has already.
 #[test]

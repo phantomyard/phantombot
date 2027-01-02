@@ -405,9 +405,11 @@ impl State {
 
     /// When they were last invited, if that was after this time.
     pub(crate) fn came_after(&self, who: &str, at: u64) -> Option<u64> {
-        let times = self.members.get(who)?.iter().rev();
-        let mut came = times.filter(|(_, here)| *here).map(|(time, _)| *time);
-        came.next().filter(|time| *time > at)
+        let added = self.added.range((who.to_owned(), at + 1)..);
+        let added = added.take_while(|(one, _)| one == who).last();
+        // Who is in a list has come before it.
+        let came = added.map(|(_, time)| *time).max(self.since(who));
+        came.filter(|time| *time > at)
     }
 
     /// Whether we know that they were added after this time. A list does not say that.
