@@ -265,9 +265,10 @@ CREATE TABLE early (
   rank INTEGER NOT NULL,
   text TEXT, -- of a delete in a group: who was told, as in `deleted`
   folded TEXT,
-  kept_since INTEGER, -- as in `outside`: a tick by somebody whom we do not know now
-  PRIMARY KEY (message, chat, what, sender)
-) STRICT, WITHOUT ROWID;
+  kept_since INTEGER -- as in `outside`: a tick by somebody whom we do not know now
+) STRICT;
+-- But each delete has its own: the last may turn out to be from who was not admin then.
+CREATE UNIQUE INDEX early_one ON early (message, chat, what, sender, iif(what = 'delete', rank, 0));
 
 CREATE TRIGGER message_edited AFTER INSERT ON message BEGIN
   UPDATE message SET text = early.text, folded = early.folded, edited_at = rank FROM early

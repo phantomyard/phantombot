@@ -230,7 +230,7 @@ pub(crate) fn delete(
              SELECT value, 'delete', ?3, ?2, ?4, ?5 FROM json_each(?1)
              WHERE NOT EXISTS (SELECT 1 FROM deleted
                  WHERE what = 'message' AND id = value AND chat = ?2 AND by IS NULL)
-             ON CONFLICT DO UPDATE SET rank = max(rank, excluded.rank)",
+             ON CONFLICT DO NOTHING",
             values(),
         ),
     ]

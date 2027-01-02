@@ -6404,3 +6404,42 @@ fn grp_043_044_msg_100_old_words_stay_nowhere() {
         assert_eq!(world.stored(ben, &group), ["First"]);
     }
 }
+
+/// Anna, the admin, deletes a text of Carl for everyone, hands over to Dora, and deletes it once more
+/// from a device that has not heard of that. What she did as the admin counts, in every order.
+#[test]
+fn grp_044_del_082_a_later_delete_takes_nothing_from_one_that_counts() {
+    let (group, now) = (own_id("anna"), World::new().now());
+    let by = |what: Value, at: u64| control("anna", "ben", &group, what, now + at);
+    let own = text("carl", "ben", &group, "First", now + 3_500);
+    let number = unwrap_nip17(&own, &keys("ben")).unwrap().id;
+    let deletes = || json!({"type": "group_delete_message", "eventIds": [number]});
+    let hand = handed("anna", "dora", &group, now + 7_000);
+    for (first, expected) in [(6_000, 0), (7_500, 1)] {
+        let events = [
+            own.clone(),
+            by(deletes(), first),
+            by(deletes(), 8_000),
+            by(hand.clone(), 7_000),
+        ];
+        for (n, order) in orders(&events).into_iter().enumerate() {
+            let mut world = World::new();
+            world.sleep(60_000);
+            let everyone = ["anna", "ben", "carl", "dora"];
+            let start = [by(create("Harbour", &everyone), 0)];
+            let ben = hears(&mut world, "ben", &start);
+            for event in &order {
+                world.deliver(event.clone());
+                world.settle();
+            }
+            let place = |event: &Event| order.iter().position(|one| one == event).unwrap();
+            // Who hears of a delete before the hand-over has lost the text (../../README.md).
+            let is_lost = place(&own) < place(&events[3])
+                && place(&events[1]).min(place(&events[2])) < place(&events[3]);
+            let left = world.stored(ben, &group).len();
+            if expected == 0 || !is_lost {
+                assert_eq!(left, expected, "{first}, order {n}");
+            }
+        }
+    }
+}
