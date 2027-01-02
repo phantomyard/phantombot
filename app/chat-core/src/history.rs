@@ -7,7 +7,7 @@ use phantomyard_chat_protocol::numbers::message_position;
 use serde_json::{json, Value as Json};
 
 use crate::groups::{text, AHEAD_MS};
-use crate::messages::{folded, named, tag, views, Message, State};
+use crate::messages::{named, tag, views, Message, State};
 use crate::relays::{Packet, DAY};
 use crate::room::{key, Room, ALWAYS};
 use crate::sending::no_old_words;
