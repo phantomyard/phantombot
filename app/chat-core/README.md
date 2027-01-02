@@ -356,6 +356,8 @@ A message that has failed is not in memory any more; only "try again" brings it 
   characters (MSG-006), and that always fits.
 - A device that knows a group only from the record of the account has who is in it now, and no dates. So nothing is shown of who left before, and all of who came back. The record has the form of today's app; with dates it would
   grow with every change.
+- Somebody is invited, and becomes admin after that. A message from before the invitation was not in it, because it reached the admin of then too late. That one gives it to them, even after handing over. If that one has left by then, or has
+  today's app, the new admin does not get it: others may have it, but older messages count only from who was admin (GRP-044). Otherwise any member could make up what others wrote.
 - An admin who sends on a false older message with the id of a real one in another group: the real one is missing there, until its writer sends it directly. They have to know that id. If they delete the false one, ticks for it that came before the message itself are lost, if the one who confirmed it is in that group too.
   To end that, every table would need the group beside the id of a message.
 
