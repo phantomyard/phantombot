@@ -145,13 +145,22 @@ fn was_in(facts: &[Value], who: &str, at: i64) -> bool {
     // When each coming was, and whether it is only a list. Who made that may not know that
     // they had left. And as of when each going was said, and when it was.
     let (mut comings, mut goings) = (Vec::new(), Vec::new());
-    for fact in facts {
+    for (n, fact) in facts.iter().enumerate() {
         let time = fact["at"].as_i64().unwrap();
         let real = fact["asOf"].as_i64().unwrap_or(time);
+        // Who hands over later, or gets it, was there: a removal before it counts for nothing, if
+        // they were not added again between the two.
+        let is_signed = fact["proof"].is_object();
+        let says = facts[n + 1..].iter().find_map(|later| {
+            let adds = later["type"] == "group_add_member" && later["targetPubkey"] == *who;
+            let gives = later["adminPubkey"].is_string();
+            let is_there = later["by"] == *who || later["adminPubkey"] == *who && !is_signed;
+            (adds || gives && is_there).then_some(gives)
+        });
         let named = fact["targetPubkey"] == *who;
         match fact["type"].as_str().unwrap() {
             "group_leave" if fact["by"] == *who => goings.push((time, time)),
-            "group_remove_member" if named => {
+            "group_remove_member" if named && says != Some(true) => {
                 goings.push((fact["saidAt"].as_i64().unwrap_or(time), real));
             }
             "group_add_member" if named => comings.push((real.min(time), false)),
