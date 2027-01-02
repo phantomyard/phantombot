@@ -572,7 +572,18 @@ impl State {
                 for who in member_pubkeys {
                     let added = added_at.get(who).copied();
                     match added.or(is_first.then_some(fact.at)) {
-                        Some(added) => self.added_last(who, added.min(fact.at)),
+                        // Who hands over, gets it or invites us was in it then.
+                        Some(added) => {
+                            let signed = admin_proofs.iter().filter(|proof| {
+                                proofs::tag(proof, "p") == Some(who)
+                                    || proof["pubkey"] == **who
+                                        && proofs::tag(proof, "left").is_none()
+                            });
+                            let was_in = signed.filter_map(proofs::at);
+                            let was_in = was_in.chain((*who == fact.by).then_some(fact.at));
+                            let last = was_in.fold(added, u64::max);
+                            self.added_last(who, last.min(fact.at));
+                        }
                         // They may have been added again since what we know.
                         None => drop(self.added_at.remove(who)),
                     }
