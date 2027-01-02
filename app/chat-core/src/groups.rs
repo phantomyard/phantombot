@@ -630,7 +630,7 @@ fn sort_out(group: &str, came: &[String], behind: &[Behind], now: u64) -> [State
                  AND NOT EXISTS (SELECT 1 FROM unconfirmed WHERE message = m.id AND reader = value ->> 0)
                  AND written_at >= value ->> 1 AND written_at < value ->> 2
                  AND (value ->> 3 OR EXISTS (SELECT 1 FROM outside
-                     WHERE id = m.id AND given_by IS m.given_by))
+                     WHERE id = m.id AND coalesce(given_by || given_at, '') = coalesce(m.given_by || m.given_at, '')))
                  AND NOT (", too_old!("m", "value ->> 4", "value ->> 5"), ")
                  -- What its writer sent to them they have, if they were not invited after it.
                  AND (written_at < value ->> 5 OR NOT EXISTS (SELECT 1 FROM older WHERE chat = ?1
@@ -644,7 +644,8 @@ fn sort_out(group: &str, came: &[String], behind: &[Behind], now: u64) -> [State
             ],
         ),
         new("DELETE FROM outside WHERE chat = ?1 AND EXISTS (SELECT 1 FROM message AS m
-                 WHERE m.id = outside.id AND (m.given_by IS NULL OR m.given_by = outside.given_by))"),
+                 WHERE m.id = outside.id AND (m.given_by IS NULL
+                     OR m.given_by = outside.given_by AND m.given_at = outside.given_at))"),
         // Nobody waits any more for those who went (GRP-009). What failed has to be with somebody.
         new("UPDATE message SET state = 2 WHERE state < 2 AND chat = ?1
                  AND EXISTS (SELECT 1 FROM unconfirmed WHERE message = id)

@@ -125,8 +125,8 @@ CREATE VIEW own_reign (chat, since, until) AS
   SELECT chat, since, until FROM reign WHERE who = (SELECT pubkey FROM account);
 -- What was written by somebody who was away then, or sent on by somebody who was not
 -- admin, or so it seems now: an older change to the group may still come, and then it goes
--- back to `message`. Nothing of it is shown, counted or found. If more than one sent it on, each
--- copy has a row: the one in `message` may turn out to be from who was not admin, and another not.
+-- back to `message`. Nothing of it is shown, counted or found. Each time that it was sent on has a
+-- row: the one in `message` may turn out to be from who was not admin then, and another not.
 CREATE TABLE outside (
   id TEXT NOT NULL,
   chat TEXT NOT NULL,
@@ -145,7 +145,7 @@ CREATE TABLE outside (
   kept_since INTEGER -- set at the next start of the app
 ) STRICT;
 CREATE INDEX outside_chat ON outside (chat);
-CREATE UNIQUE INDEX outside_copy ON outside (id, coalesce(given_by, ''));
+CREATE UNIQUE INDEX outside_copy ON outside (id, coalesce(given_by || given_at, ''));
 CREATE TRIGGER message_outside BEFORE INSERT ON message
 WHEN EXISTS (SELECT 1 FROM away WHERE chat = new.chat AND who = new.sender
     AND new.written_at >= since AND new.written_at < until)
@@ -158,15 +158,20 @@ BEGIN
     new.file, new.reply_to, new.edited_at, new.state, new.unread, new.given_by, new.given_at);
   SELECT RAISE(IGNORE);
 END;
--- The same admin sends it on again: what they say last.
-CREATE TRIGGER outside_again BEFORE INSERT ON outside
-WHEN EXISTS (SELECT 1 FROM outside WHERE id = new.id AND given_by IS new.given_by) BEGIN
-  UPDATE outside SET given_at = new.given_at, text = iif(is_newer, new.text, text),
-    folded = iif(is_newer, new.folded, folded), edited_at = iif(is_newer, new.edited_at, edited_at)
-  FROM (SELECT coalesce(new.edited_at, 0) >= coalesce(edited_at, 0) AS is_newer FROM outside
-    WHERE id = new.id AND given_by = new.given_by)
-  WHERE id = new.id AND given_by = new.given_by AND chat = new.chat AND given_at < new.given_at;
+-- With the same date, but it was edited since.
+CREATE TRIGGER outside_again BEFORE INSERT ON outside WHEN EXISTS (SELECT 1 FROM outside
+  WHERE id = new.id AND coalesce(given_by || given_at, '') = coalesce(new.given_by || new.given_at, ''))
+BEGIN
+  UPDATE outside SET text = new.text, folded = new.folded, edited_at = new.edited_at
+  WHERE id = new.id AND given_by = new.given_by AND given_at = new.given_at AND chat = new.chat
+    AND new.edited_at > coalesce(edited_at, 0);
   SELECT RAISE(IGNORE);
+END;
+-- A few are kept, however often somebody sends it.
+CREATE TRIGGER outside_full AFTER INSERT ON outside WHEN new.given_by IS NOT NULL BEGIN
+  DELETE FROM outside WHERE id = new.id AND given_by = new.given_by AND given_at < (
+    SELECT given_at FROM outside WHERE id = new.id AND given_by = new.given_by
+    ORDER BY given_at DESC LIMIT 1 OFFSET 9);
 END;
 CREATE TRIGGER outside_known BEFORE INSERT ON outside
 WHEN EXISTS (SELECT 1 FROM contact WHERE id IN (new.sender, new.given_by) AND entry ->> '$.deleted')
@@ -188,28 +193,44 @@ CREATE TRIGGER message_given BEFORE INSERT ON message WHEN new.given_by IS NOT N
 BEGIN
   INSERT INTO outside (id, chat, sender, written_at, position, text, folded, file,
     reply_to, edited_at, state, unread, given_by, given_at)
+  SELECT new.id, new.chat, new.sender, new.written_at, new.position, new.text, new.folded,
+    new.file, new.reply_to, new.edited_at, new.state, new.unread, new.given_by, new.given_at
+  WHERE EXISTS (SELECT 1 FROM message WHERE id = new.id AND chat = new.chat AND given_by IS NOT NULL);
+  -- From earlier, and edited later: an admin may not have known of the edit.
+  UPDATE message SET text = new.text, folded = new.folded, edited_at = new.edited_at
+  WHERE id = new.id AND chat = new.chat AND given_by IS NOT NULL
+    AND new.edited_at > coalesce(edited_at, 0) AND EXISTS (SELECT 1 FROM reign WHERE chat = new.chat
+      AND who = new.given_by AND new.given_at >= since AND new.given_at < until);
+  -- The writer's own copy stays as it is. It only has to outlast a removal that we hear later.
+  UPDATE message SET given_at = max(coalesce(given_at, 0), new.given_at)
+  WHERE id = new.id AND chat = new.chat AND given_by IS NULL;
+  SELECT RAISE(IGNORE);
+END;
+-- The last one that counts takes the place of the other: we may turn out to have been out between
+-- the two times. This has to run before `message_given`.
+CREATE TRIGGER message_given_last BEFORE INSERT ON message WHEN EXISTS (SELECT 1 FROM message
+    WHERE id = new.id AND chat = new.chat AND given_by IS NOT NULL
+      AND (given_at, given_by) <= (new.given_at, new.given_by))
+  AND EXISTS (SELECT 1 FROM reign WHERE chat = new.chat
+    AND who = new.given_by AND new.given_at >= since AND new.given_at < until)
+BEGIN
+  -- If the row of the one in `message` is still there, `sort_out` is just taking it back, and looks
+  -- for that row: then the row of the new one stays too.
+  DELETE FROM outside WHERE id = new.id AND given_by = new.given_by AND given_at = new.given_at
+    AND NOT EXISTS (SELECT 1 FROM message AS m JOIN outside AS o USING (id, given_by, given_at)
+      WHERE id = new.id);
+  INSERT INTO outside (id, chat, sender, written_at, position, text, folded, file,
+    reply_to, edited_at, state, unread, given_by, given_at)
   SELECT id, chat, sender, written_at, position, text, folded, file,
     reply_to, edited_at, state, unread, given_by, given_at FROM message
-  WHERE id = new.id AND chat = new.chat AND given_by != new.given_by
-  UNION ALL SELECT new.id, new.chat, new.sender, new.written_at, new.position, new.text, new.folded,
-    new.file, new.reply_to, new.edited_at, new.state, new.unread, new.given_by, new.given_at
-  WHERE EXISTS (SELECT 1 FROM message
-    WHERE id = new.id AND chat = new.chat AND given_by != new.given_by);
-  -- We may turn out to have been out between the two times at which it was sent on.
-  -- And it may have been edited by somebody who did not know us: then it may be a later admin who
+  WHERE id = new.id AND (given_at, given_by) != (new.given_at, new.given_by);
+  -- It may have been edited by somebody who did not know us: then it may be a later admin who
   -- says so.
   UPDATE message SET given_by = new.given_by, given_at = new.given_at, text = iif(is_newer, new.text, text),
     folded = iif(is_newer, new.folded, folded), edited_at = iif(is_newer, new.edited_at, edited_at)
   FROM (SELECT coalesce(new.edited_at, 0) >= coalesce(edited_at, 0) + (given_by != new.given_by)
     AS is_newer FROM message WHERE id = new.id)
-  WHERE id = new.id AND chat = new.chat AND given_at < new.given_at
-    AND given_by IS NOT NULL AND EXISTS (SELECT 1 FROM reign
-      WHERE chat = new.chat AND who = new.given_by AND new.given_at >= since AND new.given_at < until);
-  -- The writer's own copy stays as it is. It only has to outlast a removal that we hear later.
-  UPDATE message SET given_at = max(coalesce(given_at, 0), new.given_at)
-  WHERE id = new.id AND chat = new.chat AND given_by IS NULL;
-  DELETE FROM outside WHERE id = new.id
-    AND given_by = (SELECT given_by FROM message WHERE id = new.id);
+  WHERE id = new.id;
   SELECT RAISE(IGNORE);
 END;
 

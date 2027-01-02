@@ -5967,3 +5967,93 @@ fn grp_043_who_sends_an_older_text_on_has_it() {
         );
     }
 }
+
+/// Anna, the admin, sends Ben an older text of Carl, hands over to Dora, and sends it once more from a
+/// device that has not heard of that. What she sent as the admin counts, with its words, in every order.
+/// If Dora hands back to her, the later one counts too, if it is from after that.
+#[test]
+fn grp_043_044_what_comes_after_the_hand_over_takes_nothing_away() {
+    let (group, now) = (own_id("anna"), World::new().now());
+    let by = |who: &str, what: Value, at: u64| control(who, "ben", &group, what, now + at);
+    let first = text("carl", "ben", &group, "First", now + 3_500);
+    let number = unwrap_nip17(&first, &keys("ben")).unwrap().id;
+    let gives = |words: &str| history("ben", &[(&number, "carl", now + 3_500, words)]);
+    let hand = handed("anna", "dora", &group, now + 7_000);
+    let returns = handed_on(&hand, "dora", "anna", &group, now + 9_000);
+    for (is_out, is_back, again, expected) in [
+        (true, false, 8_000, "First"),
+        (false, false, 8_000, "First"),
+        (true, false, 6_500, "Second"),
+        (false, true, 8_000, "First"),
+        (false, true, 10_000, "Second"),
+    ] {
+        let mut events = vec![
+            by("anna", gives("First"), 6_000),
+            by("anna", gives("Second"), again),
+            by("anna", hand.clone(), 7_000),
+        ];
+        if is_out {
+            events.push(by("anna", added("carl"), 3_000));
+        }
+        if is_back {
+            events.push(by("dora", returns.clone(), 9_000));
+        }
+        for (n, order) in orders(&events).into_iter().enumerate() {
+            let mut world = World::new();
+            world.sleep(60_000);
+            let everyone = ["anna", "ben", "carl", "dora"];
+            let mut start = vec![by("anna", create("Harbour", &everyone), 0)];
+            if is_out {
+                start.push(by("anna", removed("carl"), 1_000));
+            }
+            let ben = hears(&mut world, "ben", &start);
+            for event in order {
+                world.deliver(event);
+                world.settle();
+                if n % 2 == 0 {
+                    world.restart(ben);
+                }
+            }
+            world.wait(5_000);
+            let when = format!("out {is_out}, back {is_back}, {again}, order {n}");
+            assert_eq!(world.stored(ben, &group), [expected], "{when}");
+        }
+    }
+}
+
+/// Anna sends Ben an older text of Carl with its edit, and later once more without it. He reads the
+/// edited one, whichever he hears first. And what Carl himself sent stays as it is.
+#[test]
+fn grp_043_044_the_words_do_not_depend_on_which_comes_first() {
+    let (group, now) = (own_id("anna"), World::new().now());
+    let by = |what: Value, at: u64| control("anna", "ben", &group, what, now + at);
+    let own = text("carl", "ben", &group, "Own", now + 3_500);
+    let number = unwrap_nip17(&own, &keys("ben")).unwrap().id;
+    let gives = |words: &str, edited: Option<u64>| {
+        let mut all = history("ben", &[(&number, "carl", now + 3_500, words)]);
+        let edited = edited.map(|at| now + at);
+        let words = json!({"type": "text", "content": words, "timestamp": now + 3_500,
+            "editedAt": edited});
+        all["historyItems"][0]["payload"] = words.to_string().into();
+        all
+    };
+    let one = by(gives("Edited", Some(3_800)), 4_000);
+    let two = by(gives("Before that", None), 5_000);
+    for (events, expected) in [
+        (vec![one.clone(), two.clone()], "Edited"),
+        (vec![one, two, own], "Own"),
+    ] {
+        for order in orders(&events) {
+            let mut world = World::new();
+            world.sleep(60_000);
+            let everyone = ["anna", "ben", "carl", "dora"];
+            let start = [by(create("Harbour", &everyone), 0)];
+            let ben = hears(&mut world, "ben", &start);
+            for event in order {
+                world.deliver(event);
+                world.settle();
+            }
+            assert_eq!(world.stored(ben, &group), [expected]);
+        }
+    }
+}
