@@ -25,7 +25,7 @@ const FOUND: [u64; 44] = [
     10740, 11172, 11369, 11461, 11620, 11837, 11957, 12003, 12116, 12319, 12365,
 ];
 
-/// Who was admin, by group, and who of them had which text.
+/// Who was admin, by group, and which device of them had which text.
 type Admins = (BTreeSet<(String, String)>, BTreeSet<(usize, String)>);
 
 struct Sent {
@@ -163,7 +163,7 @@ fn note_admins(world: &mut World, devices: &[usize], groups: &[String], admins: 
         for (device, number) in devices.iter().zip([0, 1, 2, 3, 0]) {
             if admins.0.contains(&(group.clone(), id(NAMES[number]))) {
                 let texts = world.stored(*device, group).into_iter();
-                admins.1.extend(texts.map(|text| (number, text)));
+                admins.1.extend(texts.map(|text| (*device, text)));
             }
         }
     }
@@ -856,11 +856,18 @@ fn storm(seed: u64) {
                 let facts = facts(&mut world, *device, group);
                 let went = |who| went.contains(&(group.clone(), who));
                 // What is from before their invitation counts only from who was admin (GRP-044). So
-                // who is admin now has it from an earlier one, if it reached one of those.
+                // who is admin now has it from an earlier one, if it reached one of those, or from
+                // their own other device, if that still has it.
                 let is_admin = face(&world, *device, group).unwrap().1 == id(NAMES[number]);
+                let own = |other: usize| NAMES[other % 4] == NAMES[number];
+                let others = (0..devices.len()).filter(|n| own(*n) && devices[*n] != *device);
+                let others = others.flat_map(|n| world.stored(devices[n], group));
+                let others: Vec<String> = others.collect();
                 let has_giver = |text: &String| {
-                    let mut all = admins.1.iter();
-                    !is_admin || all.any(|(who, one)| *who != number && one == text)
+                    let gave = |(other, one): &(usize, String)| {
+                        one == text && !own(devices.iter().position(|d| d == other).unwrap())
+                    };
+                    !is_admin || others.contains(text) || admins.1.iter().any(gave)
                 };
                 let came = last_came(&facts, &id(NAMES[number]));
                 // Who lost the group and was invited again has what fits in an invitation.
