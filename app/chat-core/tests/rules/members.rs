@@ -4760,6 +4760,38 @@ fn grp_043_046_what_comes_late_reaches_our_own_device_that_lost_the_group() {
     }
 }
 
+/// The same when a second old delete comes in while that is on its way. What Gus sends to his other
+/// device comes back to this one, and he does not send it again and again.
+#[test]
+fn grp_043_046_what_we_send_to_our_own_device_ends() {
+    for wait in [0, 500, 1_500, 4_000] {
+        let (group, now) = (own_id("anna"), World::new().now());
+        let to = |what: Value, at: u64| control("anna", "gus", &group, what, now + at);
+        let end = |at: u64| to(json!({"type": "group_delete"}), at);
+        let everyone = ["anna", "ben", "gus"];
+        let mut world = World::new();
+        world.sleep(60_000);
+        let events = [
+            to(create("Harbour", &everyone), 0),
+            to(handed("anna", "gus", &group, now + 6_000), 6_000),
+            end(4_000),
+        ];
+        hears(&mut world, "gus", &events);
+        world.wait(5_000);
+        world.relays[0].slow_yes_ms = 3_000;
+        // His other device has sent it on already.
+        let late = history("gus", &[(&"7".repeat(64), "ben", now + 1_000, "late")]);
+        world.deliver(control("gus", "gus", &group, late, now + 7_000));
+        world.wait(wait);
+        world.deliver(end(5_000));
+        world.wait(120_000);
+        let all = all_controls_to(&world, "gus");
+        let all = all.iter().filter(|all| all.to_string().contains("late"));
+        // It came in once, and goes once for each time that the group was lost.
+        assert!((2..=4).contains(&all.count()), "{wait}");
+    }
+}
+
 /// Ben had the group from Anna and gave it to Carl. She removes Ben with a date from before that,
 /// which counts for nothing. An invitation that Ben made while he was admin comes back from a relay,
 /// and it changes nothing either. It was seed 10353 of the storm.
