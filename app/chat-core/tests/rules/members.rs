@@ -4695,8 +4695,8 @@ fn grp_046_a_delete_from_before_our_second_invitation_is_answered_too() {
         ];
         let gus = hears(&mut world, "gus", &events[..known]);
         let end = to(json!({"type": "group_delete"}), 2_000);
-        for event in [&[end.clone()], &events[known..], &[end]].concat() {
-            world.deliver(event);
+        for event in [&end].into_iter().chain(&events[known..]).chain([&end]) {
+            world.deliver(event.clone());
             world.wait(2_000);
             if restarts {
                 world.restart(gus);
